@@ -38,9 +38,6 @@ pub(super) fn encode(format: &str, value: &Value) -> Result<String, String> {
             output.push('\n');
         }
     } else {
-        if format == Format::Native && matches!(value, Value::Vector(_) | Value::Dict(_)) {
-            output.push(':');
-        }
         write_value(&mut output, value, format, "$", 0)?;
     }
     Ok(output)
@@ -62,6 +59,10 @@ fn write_value(
         Value::Null => return Err(invalid("null")),
         Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
         Value::String(value) => write_string(output, value, format)?,
+        Value::Bytes(value) => {
+            let text = std::str::from_utf8(value).map_err(|_| invalid("invalid UTF-8 string"))?;
+            write_string(output, text, format)?;
+        }
         Value::Number(value) => {
             if !is_number(value) {
                 return Err(invalid("invalid decimal number"));
@@ -89,21 +90,31 @@ fn write_value(
             _ => return Err(invalid("non-finite number")),
         }),
         Value::Vector(values) => {
-            output.push('[');
+            let (open, close, separator) = if format == Format::Native {
+                ('(', ')', ' ')
+            } else {
+                ('[', ']', ',')
+            };
+            output.push(open);
             for (index, value) in values.iter().enumerate() {
                 if index != 0 {
-                    output.push(',');
+                    output.push(separator);
                 }
                 let path = format!("{path}[{}]", index + 1);
                 write_value(output, value, format, &path, depth + 1)?;
             }
-            output.push(']');
+            output.push(close);
         }
         Value::Dict(entries) => {
-            output.push('{');
+            let (open, close, separator) = if format == Format::Native {
+                ("{{", "}}", ' ')
+            } else {
+                ("{", "}", ',')
+            };
+            output.push_str(open);
             for (index, (key, value)) in entries.iter().enumerate() {
                 if index != 0 {
-                    output.push(',');
+                    output.push(separator);
                 }
                 match format {
                     Format::Toml => output.push_str(&toml_edit::Key::new(key).display_repr()),
@@ -118,7 +129,7 @@ fn write_value(
                 let path = format!("{path}.{key}");
                 write_value(output, value, format, &path, depth + 1)?;
             }
-            output.push('}');
+            output.push_str(close);
         }
     }
     Ok(())

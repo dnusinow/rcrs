@@ -1,5 +1,6 @@
 use super::{FunctionRequest, Kind, Predicate, Segment, Slot, Style, Theme};
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
 
 pub(super) fn check_name(word: &OsStr) -> Result<&str, String> {
@@ -270,13 +271,14 @@ pub(super) fn apply_structured(
 ) -> Result<(), String> {
     use crate::data::Value;
     let Value::Vector(records) = layout else {
-        return Err("theme layout must be a vector of dictionaries".into());
+        return Err("theme layout must be a list of dictionaries".into());
     };
     fn text(value: &Value) -> Result<OsString, String> {
-        if let Value::String(word) = value {
-            return Ok(word.into());
+        match value {
+            Value::String(word) => Ok(word.into()),
+            Value::Bytes(word) => Ok(OsString::from_vec(word.clone())),
+            _ => Err("expected a string".into()),
         }
-        Err("expected a string".into())
     }
     for (index, entry) in records.iter().enumerate() {
         let result = (|| {
@@ -313,7 +315,7 @@ pub(super) fn apply_structured(
                 if matches!(key.as_str(), "args" | "attrs") {
                     let option = if key == "args" { "arg" } else { "attr" };
                     let Value::Vector(values) = value else {
-                        return Err(format!("{key} must be a vector"));
+                        return Err(format!("{key} must be a list"));
                     };
                     for item in values {
                         words.push(option.into());

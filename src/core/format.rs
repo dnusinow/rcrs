@@ -1,6 +1,6 @@
 //! Render stored rc functions for inspection and export.
 use super::Dialect;
-use super::syntax::{BindSource, Command, Op, Redirect, RedirectKind, Word, WordKind};
+use super::syntax::{Command, Op, Redirect, RedirectKind, Word, WordKind};
 
 pub(super) fn function_body(command: &Command, dialect: Dialect) -> Vec<u8> {
     let mut output = Formatter {
@@ -56,6 +56,13 @@ impl Formatter {
         self.bytes.extend_from_slice(bytes);
     }
 
+    fn pipe_operator(&mut self, spelling: &[u8]) {
+        if self.bytes.last() == Some(&b':') {
+            self.append(b" ");
+        }
+        self.append(spelling);
+    }
+
     fn descriptor(&mut self, descriptor: i32) {
         self.append(descriptor.to_string().as_bytes());
     }
@@ -83,6 +90,18 @@ impl Formatter {
                 self.words(words);
                 self.append(b")");
             }
+            WordKind::Dict(entries) => {
+                self.append(b"{{");
+                for (index, (key, value)) in entries.iter().enumerate() {
+                    if index != 0 {
+                        self.append(b" ");
+                    }
+                    self.word(key);
+                    self.append(b" ");
+                    self.word(value);
+                }
+                self.append(b"}}");
+            }
             WordKind::Concat(left, right) => {
                 self.word(left);
                 self.append(b"^");
@@ -93,6 +112,7 @@ impl Formatter {
                     Op::Count => b"$#",
                     Op::Join if self.dialect == Dialect::Rakitzis => b"$^",
                     Op::Join => b"$\"",
+                    Op::Flatten => b"$_",
                     _ => b"$",
                 });
                 if let WordKind::List(words) = &name.kind
@@ -235,14 +255,6 @@ impl Formatter {
                     self.command(body);
                 }
             }
-            Command::Bind(name, source) => {
-                self.append(name);
-                self.append(b" := ");
-                match source {
-                    BindSource::Literal(word) => self.word(word),
-                    BindSource::Call(command) => self.command(command),
-                }
-            }
             Command::Redirect(command, redirects) => {
                 for (redirect, target) in redirects {
                     self.redirect(redirect, target.as_ref());
@@ -306,16 +318,16 @@ impl Formatter {
             }
             Command::And(left, right) | Command::Or(left, right) => {
                 self.command(left);
-                self.append(if matches!(command, Command::And(..)) {
-                    b"&&"
+                if matches!(command, Command::And(..)) {
+                    self.append(b"&&");
                 } else {
-                    b"||"
-                });
+                    self.pipe_operator(b"||");
+                }
                 self.command(right);
             }
             Command::Pipe(left, output, input, right) => {
                 self.command(left);
-                self.append(b"|");
+                self.pipe_operator(b"|");
                 if *output != 1 || *input != 0 {
                     self.append(b"[");
                     self.descriptor(*output);
@@ -325,6 +337,11 @@ impl Formatter {
                     }
                     self.append(b"]");
                 }
+                self.command(right);
+            }
+            Command::DataPipe(left, right) => {
+                self.command(left);
+                self.append(b" :| ");
                 self.command(right);
             }
             Command::Not(body) | Command::Subshell(body) => {

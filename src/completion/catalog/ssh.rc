@@ -135,7 +135,7 @@ if (~ $comp_command scp && ~ $jump no) {
     ending=:
     suffix=none
 }
-for (name in words{comp-ssh-config $config}) {
+for (name in words{comp-ssh-config $_config}) {
     if (! ~ $name '' '!'* -* *^'*'^* *^'?'^* *^'['^* *^']'^* *%* *^'@'^* *:* */* && comp-clean-word $name)
         comp-item $attached^$jump_prefix^$user^$name^$ending 'SSH hosts' '' $suffix
 }

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::{
     Dialect,
-    syntax::{Op, RedirectKind, Token, TokenKind, lex},
+    syntax::{Op, RedirectKind, Token, TokenKind, lex_with_data},
 };
 use crate::editor::{Choice, Completion};
 
@@ -26,6 +26,7 @@ pub struct Environment {
     pub variables: Vec<OsString>,
     pub builtins: Vec<OsString>,
     pub dialect: Dialect,
+    pub rc_compat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,13 +48,13 @@ pub struct Context {
     pub quoted: bool,
 }
 
-fn tolerant(source: &str, dialect: Dialect) -> Option<Vec<Token>> {
-    match lex(source.as_bytes(), dialect) {
+fn tolerant(source: &str, dialect: Dialect, structured: bool) -> Option<Vec<Token>> {
+    match lex_with_data(source.as_bytes(), dialect, structured) {
         Ok(tokens) => Some(tokens),
         Err(error) if error.is_incomplete() && error.message.contains("quote") => {
             let mut closed = source.to_owned();
             closed.push('\'');
-            let mut tokens = lex(closed.as_bytes(), dialect).ok()?;
+            let mut tokens = lex_with_data(closed.as_bytes(), dialect, structured).ok()?;
             tokens.last_mut()?.span.end = source.len();
             Some(tokens)
         }
@@ -61,7 +62,13 @@ fn tolerant(source: &str, dialect: Dialect) -> Option<Vec<Token>> {
     }
 }
 
-fn word(tokens: &[Token], span: Range<usize>, source: &str, dialect: Dialect) -> Option<String> {
+fn word(
+    tokens: &[Token],
+    span: Range<usize>,
+    source: &str,
+    dialect: Dialect,
+    structured: bool,
+) -> Option<String> {
     let mut raw = Vec::new();
     for token in tokens {
         let TokenKind::Word(value, _) = &token.kind else {
@@ -73,7 +80,7 @@ fn word(tokens: &[Token], span: Range<usize>, source: &str, dialect: Dialect) ->
         if token.span.end <= span.end {
             raw.extend(value);
         } else {
-            for fragment in tolerant(&source[token.span.start..span.end], dialect)? {
+            for fragment in tolerant(&source[token.span.start..span.end], dialect, structured)? {
                 if let TokenKind::Word(value, _) = fragment.kind {
                     raw.extend(value);
                 }
@@ -84,10 +91,19 @@ fn word(tokens: &[Token], span: Range<usize>, source: &str, dialect: Dialect) ->
 }
 
 pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context> {
+    context_with_mode(source, cursor, dialect, true)
+}
+
+fn context_with_mode(
+    source: &str,
+    cursor: usize,
+    dialect: Dialect,
+    structured: bool,
+) -> Option<Context> {
     if !source.is_char_boundary(cursor) {
         return None;
     }
-    let tokens = tolerant(source, dialect)?;
+    let tokens = tolerant(source, dialect, structured)?;
     let mut ctx = Context {
         cursor,
         replace: cursor..cursor,
@@ -99,6 +115,7 @@ pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context>
     };
     let mut pending_redirect = false;
     let mut variable_at = None;
+    let mut escaped_variable = false;
     let mut assignment = false;
     let mut last_end = 0;
     let mut index = 0;
@@ -128,11 +145,21 @@ pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context>
                     } else {
                         Position::Argument
                     };
-                    ctx.prefix = word(&tokens[begin..=index], start..cursor, source, dialect)?;
+                    ctx.prefix = word(
+                        &tokens[begin..=index],
+                        start..cursor,
+                        source,
+                        dialect,
+                        structured,
+                    )?;
                     ctx.replace = start..end;
                     ctx.quoted = tokens[begin..=index].iter().any(|token| {
                         matches!(token.kind, TokenKind::Word(_, true)) && token.span.start <= cursor
                     });
+                    if ctx.position == Position::Variable && escaped_variable && !ctx.quoted {
+                        let pairs = ctx.prefix.bytes().take_while(|&byte| byte == b'_').count() / 2;
+                        ctx.prefix.drain(..pairs);
+                    }
                     return Some(ctx);
                 }
                 if pending_redirect || assignment {
@@ -145,7 +172,13 @@ pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context>
                 }) {
                     assignment = true;
                 } else {
-                    let value = word(&tokens[begin..=index], start..end, source, dialect)?;
+                    let value = word(
+                        &tokens[begin..=index],
+                        start..end,
+                        source,
+                        dialect,
+                        structured,
+                    )?;
                     if ctx.command.is_none() {
                         ctx.command = Some(value);
                     } else {
@@ -155,6 +188,7 @@ pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context>
                 variable_at = None;
             }
             TokenKind::Pipe(..)
+            | TokenKind::DataPipe
             | TokenKind::Op(
                 Op::Semi
                 | Op::Newline
@@ -181,7 +215,10 @@ pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context>
                     return None;
                 }
             }
-            TokenKind::Op(Op::Var | Op::Join | Op::Count) => variable_at = Some(token.span.end),
+            TokenKind::Op(op @ (Op::Var | Op::Join | Op::Count | Op::Flatten)) => {
+                variable_at = Some(token.span.end);
+                escaped_variable = structured && matches!(op, Op::Var | Op::Flatten);
+            }
             _ => {}
         }
         // A cursor inside an operator has no editable word.
@@ -384,7 +421,7 @@ impl Registry {
 
     /// Decide whether this request requires work outside the editor loop.
     pub fn needs_worker(&self, source: &str, cursor: usize, env: &Environment) -> bool {
-        let Some(ctx) = context(source, cursor, env.dialect) else {
+        let Some(ctx) = context_with_mode(source, cursor, env.dialect, !env.rc_compat) else {
             return false;
         };
         if ctx.position != Position::Argument {
@@ -418,7 +455,7 @@ impl Registry {
         env: &Environment,
         allow_dynamic: bool,
     ) -> Option<Completion> {
-        let ctx = context(source, cursor, env.dialect)?;
+        let ctx = context_with_mode(source, cursor, env.dialect, !env.rc_compat)?;
         let mut matches = BTreeMap::new();
         if ctx.position == Position::Argument
             && let Some(command) = &ctx.command
@@ -474,7 +511,9 @@ impl Registry {
 }
 
 fn quote_candidate(value: &str, position: Position) -> String {
-    if position == Position::Variable && !value.bytes().all(crate::core::syntax::var_byte) {
+    if position == Position::Variable
+        && (value.starts_with('_') || !value.bytes().all(crate::core::syntax::var_byte))
+    {
         format!("'{}'", value.replace('\'', "''"))
     } else {
         quote(value)

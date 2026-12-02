@@ -94,18 +94,18 @@ fn git-options {
 
 fn git-refs {
     groups=(refs/heads refs/remotes)
-    if (~ $1 all) groups=($groups refs/tags)
+    if (~ $1 all) groups=($_groups refs/tags)
     prefix=words{comp-glob-prefix $comp_prefix}
     patterns=()
     for (group in $groups) {
         if (~ $prefix '' || { ~ $1 all && ~ HEAD $comp_prefix^* }) {
-            patterns=($patterns $group)
+            patterns=($_patterns $group)
         }
         if not {
-            patterns=($patterns $group^/^$prefix^'*' $group^/^$prefix^'*/**')
+            patterns=($_patterns $group^/^$prefix^'*' $group^/^$prefix^'*/**')
         }
     }
-    refs=words{comp-run line git $repository for-each-ref '--count=512' '--format=%(refname)' $patterns}
+    refs=words{comp-run line git $_repository for-each-ref '--count=512' '--format=%(refname)' $_patterns}
     for (ref in $refs) {
         switch ($ref) {
         case refs/heads/*
@@ -121,7 +121,7 @@ fn git-refs {
 }
 
 fn git-remotes {
-    comp-group remotes words{comp-run line git $repository remote}
+    comp-group remotes words{comp-run line git $_repository remote}
 }
 
 fn git-paths {
@@ -129,7 +129,7 @@ fn git-paths {
     dot=''
     if (~ $comp_prefix ./*) dot=./
     escaped=words{comp-glob-prefix $prefix}
-    for (path in words{comp-run nul git $repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
+    for (path in words{comp-run nul git $_repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
         if (~ $path $prefix^*) {
             tail=words{comp-drop-prefix $prefix $path}
             parts=words{comp-split-first / $tail}
@@ -149,10 +149,10 @@ while (~ $args(1) -*) {
     switch ($option) {
     case -C -c --git-dir --work-tree --namespace
         if (~ $#args 0) exit 0
-        if (! ~ $option -c) repository=($repository $option $args(1))
+        if (! ~ $option -c) repository=($_repository $option $args(1))
         args=$args(2-)
     case -C?* '--git-dir='* '--work-tree='* '--namespace='*
-        repository=($repository $option)
+        repository=($_repository $option)
     }
 }
 

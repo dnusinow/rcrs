@@ -201,7 +201,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         if shell.exited() {
             return shell
                 .finish()
-                .map_err(|error| shell_error(dialect, error, true));
+                .map_err(|error| shell_error(&shell, error, true));
         }
         let result = if editing {
             session.edit(&mut shell)
@@ -218,7 +218,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         }
         return shell
             .finish()
-            .map_err(|error| shell_error(dialect, error, true));
+            .map_err(|error| shell_error(&shell, error, true));
     }
 
     if !opts.check
@@ -240,7 +240,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         run_stdin(&mut shell, opts.flags.contains(&b'v'))?;
         return shell
             .finish()
-            .map_err(|error| shell_error(dialect, error, false));
+            .map_err(|error| shell_error(&shell, error, false));
     }
 
     let command_mode = opts.command.is_some();
@@ -279,10 +279,10 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         }
         shell
             .run(&source)
-            .map_err(|error| shell_error(dialect, error, opts.interactive == Some(true)))?;
+            .map_err(|error| shell_error(&shell, error, opts.interactive == Some(true)))?;
         shell
             .finish()
-            .map_err(|error| shell_error(dialect, error, false))
+            .map_err(|error| shell_error(&shell, error, false))
     }
 }
 
@@ -301,8 +301,8 @@ fn new_shell(
     shell
 }
 
-fn shell_error(dialect: Dialect, error: core::Error, interactive: bool) -> (u8, String) {
-    if dialect == Dialect::Rakitzis {
+fn shell_error(shell: &Shell, error: core::Error, interactive: bool) -> (u8, String) {
+    if shell.dialect() == Dialect::Rakitzis && !shell.structured_data() {
         (1, format!("rc: {}", error.rakitzis_message(interactive)))
     } else {
         (1, error.to_string())
@@ -326,12 +326,12 @@ fn run_stdin(shell: &mut Shell, verbose: bool) -> Result<i32, (u8, String)> {
         }
         match core::syntax::check_with_data(&source, shell.dialect(), shell.structured_data()) {
             Err(error) if error.is_incomplete() && consumed > 0 => continue,
-            Err(error) => return Err(shell_error(shell.dialect(), error, false)),
+            Err(error) => return Err(shell_error(shell, error, false)),
             Ok(()) => {}
         }
         status = shell
             .run(&source)
-            .map_err(|error| shell_error(shell.dialect(), error, false))?;
+            .map_err(|error| shell_error(shell, error, false))?;
         if shell.exited() || consumed == 0 {
             return Ok(status);
         }

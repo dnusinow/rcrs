@@ -1,5 +1,5 @@
 use super::{Dialect, Error};
-use crate::data::{self, Value};
+use crate::data::Value;
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,11 +11,11 @@ pub struct Token {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     Word(Vec<u8>, bool),
-    Data(Value),
     Project,
     Op(Op),
     Redirect(Redirect),
     Pipe(i32, i32),
+    DataPipe,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub enum Op {
     Var,
     Count,
     Join,
+    Flatten,
     Substitute,
     SplitSubstitute,
     Not,
@@ -89,31 +90,16 @@ pub fn lex_with_data(
         i += 1;
         let next = source.get(i).copied();
         let after_var = std::mem::take(&mut var);
-        if structured_data && starts_shell_word(&tokens, start) {
-            if ch == b':' && matches!(next, Some(b'[' | b'{')) {
-                let (value, consumed) = data::literal(&source[start..]).map_err(|error| {
-                    let offset = start + error.offset;
-                    if error.incomplete {
-                        Error::incomplete(offset, error.message)
-                    } else {
-                        Error::new(offset..(offset + 1).min(source.len()), error.message)
-                    }
-                })?;
-                i = start + consumed;
-                tokens.push(Token {
-                    kind: TokenKind::Data(value),
-                    span: start..i,
-                });
-                continue;
-            }
-            if source[start..].starts_with(b"words{") {
-                i = start + b"words".len();
-                tokens.push(Token {
-                    kind: TokenKind::Project,
-                    span: start..i,
-                });
-                continue;
-            }
+        if structured_data
+            && source[start..].starts_with(b"words{")
+            && starts_shell_word(&tokens, start)
+        {
+            i = start + b"words".len();
+            tokens.push(Token {
+                kind: TokenKind::Project,
+                span: start..i,
+            });
+            continue;
         }
         let op = match ch {
             0 => return Err(Error::new(start..i, "NUL in source")),
@@ -170,6 +156,14 @@ pub fn lex_with_data(
                 i += 1;
                 Op::Or
             }
+            b':' if structured_data && next == Some(b'|') => {
+                i += 1;
+                tokens.push(Token {
+                    kind: TokenKind::DataPipe,
+                    span: start..i,
+                });
+                continue;
+            }
             b'{' => Op::LeftBrace,
             b'}' => Op::RightBrace,
             b'(' => Op::LeftParen,
@@ -193,6 +187,10 @@ pub fn lex_with_data(
                     Some(b'^') if dialect == Dialect::Rakitzis => {
                         i += 1;
                         Op::Join
+                    }
+                    Some(b'_') if structured_data && leading_underscores(&source[i..]) % 2 == 1 => {
+                        i += 1;
+                        Op::Flatten
                     }
                     _ => Op::Var,
                 }
@@ -305,6 +303,7 @@ pub fn lex_with_data(
                     } else {
                         !word_delimiter(source[i])
                             && !(source[i] == b'\\' && source.get(i + 1) == Some(&b'\n'))
+                            && !(structured_data && source[i..].starts_with(b":|"))
                     }
                 {
                     i += 1;
@@ -336,8 +335,7 @@ fn starts_shell_word(tokens: &[Token], start: usize) -> bool {
             || !matches!(
                 previous.kind,
                 TokenKind::Word(..)
-                    | TokenKind::Data(_)
-                    | TokenKind::Op(Op::Var | Op::Count | Op::Join | Op::RightBrace)
+                    | TokenKind::Op(Op::Var | Op::Count | Op::Join | Op::Flatten | Op::RightBrace)
             )
     })
 }
@@ -392,7 +390,12 @@ fn here_marker(tokens: &[Token], redirect: usize) -> Result<(Vec<u8>, bool), Err
                     next.kind,
                     TokenKind::Word(..)
                         | TokenKind::Op(
-                            Op::Var | Op::Count | Op::Join | Op::Concat | Op::Substitute
+                            Op::Var
+                                | Op::Count
+                                | Op::Join
+                                | Op::Flatten
+                                | Op::Concat
+                                | Op::Substitute
                         )
                 )
         })
@@ -411,6 +414,10 @@ fn word_delimiter(ch: u8) -> bool {
     b" \t\r\n;{}()&|^=<>`$'".contains(&ch)
 }
 
+fn leading_underscores(word: &[u8]) -> usize {
+    word.iter().take_while(|&&byte| byte == b'_').count()
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Word {
     pub span: Range<usize>,
@@ -424,6 +431,7 @@ pub(super) enum WordKind {
     Lambda(Box<Command>),
     Words(Box<Command>),
     List(Vec<Word>),
+    Dict(Vec<(Word, Word)>),
     Concat(Box<Word>, Box<Word>),
     Variable(Op, Box<Word>, Option<Vec<Word>>),
     Substitute(Option<Box<Word>>, Box<Command>),
@@ -435,7 +443,6 @@ pub(super) enum Command {
     Simple(Vec<Word>, Vec<(Redirect, Option<Word>)>),
     List(Vec<Command>),
     Assign(Word, Word, Option<Box<Command>>),
-    Bind(Vec<u8>, BindSource),
     Redirect(Box<Command>, Vec<(Redirect, Option<Word>)>),
     If(Box<Command>, Box<Command>, Option<Box<Command>>),
     IfNot(Box<Command>),
@@ -447,15 +454,10 @@ pub(super) enum Command {
     And(Box<Command>, Box<Command>),
     Or(Box<Command>, Box<Command>),
     Pipe(Box<Command>, i32, i32, Box<Command>),
+    DataPipe(Box<Command>, Box<Command>),
     Not(Box<Command>),
     Subshell(Box<Command>),
     Background(Box<Command>),
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum BindSource {
-    Literal(Word),
-    Call(Box<Command>),
 }
 
 pub fn check(source: &[u8], dialect: Dialect) -> Result<(), Error> {
@@ -558,7 +560,12 @@ impl Parser<'_> {
                         next.kind,
                         TokenKind::Word(..)
                             | TokenKind::Op(
-                                Op::Var | Op::Count | Op::Join | Op::Concat | Op::Substitute
+                                Op::Var
+                                    | Op::Count
+                                    | Op::Join
+                                    | Op::Flatten
+                                    | Op::Concat
+                                    | Op::Substitute
                             )
                     )
             })
@@ -598,12 +605,6 @@ impl Parser<'_> {
             }
             let mut command = self.command(0)?;
             if self.take(Op::Background) {
-                if has_ungrouped_binding(&command) {
-                    return Err(Error::new(
-                        self.tokens[self.index - 1].span.clone(),
-                        "a structured binding cannot run in the background",
-                    ));
-                }
                 command = Command::Background(Box::new(command));
             } else if !self.take(Op::Semi) && !self.take(Op::Newline) {
                 if let Some(close) = close {
@@ -624,6 +625,7 @@ impl Parser<'_> {
             let (priority, operator) = match self.peek() {
                 Some(TokenKind::Op(op @ (Op::And | Op::Or))) => (1, TokenKind::Op(*op)),
                 Some(TokenKind::Pipe(from, to)) => (3, TokenKind::Pipe(*from, *to)),
+                Some(TokenKind::DataPipe) => (3, TokenKind::DataPipe),
                 _ => break,
             };
             if priority < min {
@@ -632,18 +634,47 @@ impl Parser<'_> {
             let operator_span = self.span();
             self.index += 1;
             self.newline();
-            let right = self.command(priority + 1)?;
+            let right = if operator == TokenKind::DataPipe {
+                // A leading redirect on a data stage belongs to that stage.
+                // Parse it before the ordinary prefix grammar can capture the chain.
+                let leading = self.redirects()?;
+                with_data_stage_redirects(self.command(priority + 1)?, leading)
+            } else {
+                self.command(priority + 1)?
+            };
             left = match operator {
                 TokenKind::Op(Op::And) => Command::And(Box::new(left), Box::new(right)),
                 TokenKind::Op(Op::Or) => Command::Or(Box::new(left), Box::new(right)),
                 TokenKind::Pipe(from, to) => {
-                    if has_ungrouped_binding(&left) || has_ungrouped_binding(&right) {
+                    if self.structured_data
+                        && (has_ungrouped_pipe(&left, true) || has_ungrouped_pipe(&right, true))
+                    {
                         return Err(Error::new(
                             operator_span,
-                            "a structured binding cannot be a pipeline stage",
+                            "group commands when mixing data and byte pipes",
                         ));
                     }
                     Command::Pipe(Box::new(left), from, to, Box::new(right))
+                }
+                TokenKind::DataPipe => {
+                    if has_ungrouped_pipe(&left, false) || has_ungrouped_pipe(&right, false) {
+                        return Err(Error::new(
+                            operator_span,
+                            "group commands when mixing data and byte pipes",
+                        ));
+                    }
+                    if let Command::Redirect(body, redirects) = left {
+                        left = with_data_stage_redirects(*body, redirects);
+                    }
+                    if !matches!(left, Command::DataPipe(..) | Command::Simple(..))
+                        || !matches!(right, Command::Simple(..))
+                    {
+                        return Err(Error::new(
+                            operator_span,
+                            "expected simple commands on both sides of the data pipe",
+                        ));
+                    }
+                    Command::DataPipe(Box::new(left), Box::new(right))
                 }
                 _ => unreachable!(),
             };
@@ -722,7 +753,13 @@ impl Parser<'_> {
             return Ok(Command::Switch(word, commands));
         }
         if self.keyword(b"fn") {
-            let names = self.words()?;
+            let mut names = Vec::new();
+            while self.peek() != Some(&TokenKind::Op(Op::LeftBrace))
+                && self.can_word()
+                && !self.at_end()
+            {
+                names.push(self.word()?);
+            }
             let body = if self.take(Op::LeftBrace) {
                 Some(Box::new(self.list(Some(Op::RightBrace))?))
             } else {
@@ -741,26 +778,13 @@ impl Parser<'_> {
                     2
                 })?
             };
-            return Ok(Command::Redirect(Box::new(cmd), redirects));
+            return Ok(if matches!(cmd, Command::DataPipe(..)) {
+                with_data_stage_redirects(cmd, redirects)
+            } else {
+                Command::Redirect(Box::new(cmd), redirects)
+            });
         }
         let first = self.word()?;
-        if self.structured_data
-            && let WordKind::Literal(name, false) = &first.kind
-            && bare_binding_name(name)
-            && self.take_binding_operator(first.span.end)
-        {
-            self.newline();
-            let source = if matches!(self.peek(), Some(TokenKind::Data(_))) || self.at_lambda() {
-                let literal = self.atom()?;
-                if !self.at_end() {
-                    return Err(self.error("unexpected word after structured literal binding"));
-                }
-                BindSource::Literal(literal)
-            } else {
-                BindSource::Call(Box::new(self.value_call()?))
-            };
-            return Ok(Command::Bind(name.clone(), source));
-        }
         if self.take(Op::Eq) {
             let value = self.word()?;
             let body = if self.at_end() {
@@ -800,35 +824,23 @@ impl Parser<'_> {
         Ok(Command::Simple(words, redirects))
     }
 
-    fn take_binding_operator(&mut self, name_end: usize) -> bool {
-        let Some([colon, eq]) = self.tokens.get(self.index..self.index + 2) else {
-            return false;
-        };
-        if matches!(&colon.kind, TokenKind::Word(text, false) if text == b":")
-            && eq.kind == TokenKind::Op(Op::Eq)
-            && colon.span.start > name_end
-            && self.source[name_end..colon.span.start]
-                .iter()
-                .all(u8::is_ascii_whitespace)
-            && colon.span.end == eq.span.start
-            && self
-                .source
-                .get(eq.span.end)
-                .is_none_or(u8::is_ascii_whitespace)
-        {
-            self.index += 2;
-            true
-        } else {
-            false
-        }
-    }
-
     fn at_lambda(&self) -> bool {
         self.structured_data
             && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b":fn")
             && matches!(
                 self.tokens.get(self.index + 1).map(|token| &token.kind),
                 Some(TokenKind::Op(Op::LeftBrace))
+            )
+    }
+
+    fn at_dictionary(&self) -> bool {
+        self.structured_data
+            && matches!(
+                self.tokens.get(self.index..self.index + 2),
+                Some([first, second])
+                    if first.kind == TokenKind::Op(Op::LeftBrace)
+                        && second.kind == TokenKind::Op(Op::LeftBrace)
+                        && first.span.end == second.span.start
             )
     }
 
@@ -850,6 +862,7 @@ impl Parser<'_> {
             self.peek(),
             None | Some(
                 TokenKind::Pipe(..)
+                    | TokenKind::DataPipe
                     | TokenKind::Op(
                         Op::Newline
                             | Op::Semi
@@ -908,13 +921,13 @@ impl Parser<'_> {
             self.peek(),
             Some(
                 TokenKind::Word(..)
-                    | TokenKind::Data(_)
                     | TokenKind::Project
                     | TokenKind::Op(
                         Op::LeftParen
                             | Op::Var
                             | Op::Count
                             | Op::Join
+                            | Op::Flatten
                             | Op::Substitute
                             | Op::SplitSubstitute
                             | Op::Not
@@ -922,7 +935,8 @@ impl Parser<'_> {
                             | Op::Match
                     )
             )
-        ) || self.process_substitution()
+        ) || self.at_dictionary()
+            || self.process_substitution()
     }
 
     fn words(&mut self) -> Result<Vec<Word>, Error> {
@@ -939,6 +953,7 @@ impl Parser<'_> {
             if !self.take(Op::Concat)
                 && !(self.can_word()
                     && self.span().start == word.span.end
+                    && !self.at_dictionary()
                     && (self.dialect == Dialect::Plan9Port && ends_in_substitute(&word)
                         || !matches!(
                             self.tokens[self.index - 1].kind,
@@ -960,13 +975,34 @@ impl Parser<'_> {
         };
         let can_process = self.process_substitution();
         let lambda = self.at_lambda();
+        let dictionary = self.at_dictionary();
         self.index += 1;
         let kind = match token.kind {
             TokenKind::Word(..) if lambda => {
                 self.expect(Op::LeftBrace, "expected lambda body")?;
                 WordKind::Lambda(Box::new(self.list(Some(Op::RightBrace))?))
             }
-            TokenKind::Data(value) => WordKind::Data(value),
+            TokenKind::Op(Op::LeftBrace) if dictionary => {
+                self.index += 1;
+                let mut entries = Vec::new();
+                loop {
+                    self.newline();
+                    if self.take(Op::RightBrace) {
+                        if self.tokens[self.index - 1].span.end != self.span().start {
+                            return Err(self.error("expected adjacent closing braces"));
+                        }
+                        self.expect(Op::RightBrace, "expected second closing brace")?;
+                        break;
+                    }
+                    let key = self.word()?;
+                    self.newline();
+                    if self.peek() == Some(&TokenKind::Op(Op::RightBrace)) {
+                        return Err(self.error("expected dictionary value after key"));
+                    }
+                    entries.push((key, self.word()?));
+                }
+                WordKind::Dict(entries)
+            }
             TokenKind::Project => {
                 self.expect(Op::LeftBrace, "expected words projection body")?;
                 self.newline();
@@ -990,8 +1026,25 @@ impl Parser<'_> {
                 }
                 WordKind::List(items)
             }
-            TokenKind::Op(op @ (Op::Var | Op::Count | Op::Join)) => {
-                let name = self.atom()?;
+            TokenKind::Op(op @ (Op::Var | Op::Count | Op::Join | Op::Flatten)) => {
+                if op == Op::Flatten
+                    && (self.peek().is_none() || self.span().start != token.span.end)
+                {
+                    return Err(self.error("expected variable name after $_"));
+                }
+                let mut name = self.atom()?;
+                if self.structured_data
+                    && matches!(op, Op::Var | Op::Flatten)
+                    && name.span.start == token.span.end
+                    && let WordKind::Literal(bytes, quoted @ false) = &mut name.kind
+                {
+                    let leading = leading_underscores(bytes);
+                    if leading > 0 {
+                        bytes.drain(..leading / 2);
+                        // Store the decoded literal spelling so formatting it quotes the name.
+                        *quoted = true;
+                    }
+                }
                 let subscript = if self.span().start == name.span.end && self.take(Op::LeftParen) {
                     let items = self.words()?;
                     self.expect(Op::RightParen, "expected ) after subscript")?;
@@ -1032,12 +1085,6 @@ impl Parser<'_> {
     }
 }
 
-fn bare_binding_name(name: &[u8]) -> bool {
-    name.first()
-        .is_some_and(|&first| var_byte(first) && first != b'*' && !first.is_ascii_digit())
-        && name.iter().all(|&byte| var_byte(byte) && byte != b'*')
-}
-
 fn is_simple_call(command: &Command) -> bool {
     match command {
         Command::Simple(..) => true,
@@ -1046,13 +1093,33 @@ fn is_simple_call(command: &Command) -> bool {
     }
 }
 
-fn has_ungrouped_binding(command: &Command) -> bool {
+fn with_data_stage_redirects(
+    command: Command,
+    mut leading: Vec<(Redirect, Option<Word>)>,
+) -> Command {
+    if leading.is_empty() {
+        return command;
+    }
     match command {
-        Command::Bind(..) => true,
-        Command::And(left, right) | Command::Or(left, right) => {
-            has_ungrouped_binding(left) || has_ungrouped_binding(right)
+        Command::Simple(words, mut trailing) => {
+            leading.append(&mut trailing);
+            Command::Simple(words, leading)
         }
-        Command::Redirect(body, _) | Command::Not(body) => has_ungrouped_binding(body),
+        Command::DataPipe(left, right) => {
+            Command::DataPipe(Box::new(with_data_stage_redirects(*left, leading)), right)
+        }
+        command => Command::Redirect(Box::new(command), leading),
+    }
+}
+
+fn has_ungrouped_pipe(command: &Command, data: bool) -> bool {
+    match command {
+        Command::DataPipe(..) => data,
+        Command::Pipe(..) => !data,
+        Command::Redirect(body, _)
+        | Command::Not(body)
+        | Command::Subshell(body)
+        | Command::Assign(_, _, Some(body)) => has_ungrouped_pipe(body, data),
         _ => false,
     }
 }
@@ -1078,34 +1145,183 @@ mod structured_tests {
     use super::*;
 
     #[test]
-    fn a_binding_precedes_boolean_operators_and_keeps_rhs_redirects() {
+    fn dictionaries_have_a_contextual_grammar() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            for source in [
+                b"cfg={{host localhost ports (80 443)}}".as_slice(),
+                b"get (port) {{host localhost port 80}}",
+                b"cfg=({{port 80}} {{host $hostname,}})",
+                b"cfg={{\n# comment\nserver {{port 80}}\n}}",
+                b"empty={{}}",
+            ] {
+                check_with_data(source, dialect, true).unwrap();
+                assert!(check_with_data(source, dialect, false).is_err());
+            }
+            for source in [
+                b"{{echo nested}}".as_slice(),
+                b"fn echo_nested {{echo nested}}",
+                b"prefix=''{{echo nested}}",
+                b"switch (x) {{case x; echo nested}}",
+            ] {
+                check_with_data(source, dialect, true).unwrap();
+                check_with_data(source, dialect, false).unwrap();
+            }
+            assert!(check_with_data(b"cfg={{missing}}", dialect, true).is_err());
+            assert!(check_with_data(b"cfg={{host localhost} }", dialect, true).is_err());
+            for source in [
+                b"cfg={{".as_slice(),
+                b"cfg={{host",
+                b"cfg={{host localhost}",
+            ] {
+                let error = check_with_data(source, dialect, true).unwrap_err();
+                assert!(error.is_incomplete(), "{source:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn underscores_decode_only_in_adjacent_variable_operands() {
+        let Command::List(commands) = parse_with_data(
+            b"echo $files $_files $__hiddenvar $___hiddenvar $____hiddenvar $_____hiddenvar $'_hiddenvar' $_'__hiddenvar' $\"_hiddenvar",
+            Dialect::Plan9Port,
+            true,
+        )
+        .unwrap() else {
+            panic!("expected top-level list");
+        };
+        let [Command::Simple(words, _)] = commands.as_slice() else {
+            panic!("expected a simple command");
+        };
+        let expected = [
+            b"files".as_slice(),
+            b"files",
+            b"_hiddenvar",
+            b"_hiddenvar",
+            b"__hiddenvar",
+            b"__hiddenvar",
+            b"_hiddenvar",
+            b"__hiddenvar",
+            b"_hiddenvar",
+        ];
+        let operators = [
+            Op::Var,
+            Op::Flatten,
+            Op::Var,
+            Op::Flatten,
+            Op::Var,
+            Op::Flatten,
+            Op::Var,
+            Op::Flatten,
+            Op::Join,
+        ];
+        assert_eq!(words.len(), 1 + expected.len());
+        for ((word, expected), operator) in words[1..].iter().zip(expected).zip(operators) {
+            assert!(
+                matches!(&word.kind, WordKind::Variable(op, name, _)
+                    if *op == operator
+                        && matches!(&name.kind, WordKind::Literal(name, _) if name == expected)),
+                "{word:?}"
+            );
+        }
+        assert!(check_with_data(b"echo $_", Dialect::Plan9Port, true).is_err());
+        assert!(check_with_data(b"echo $_ files", Dialect::Plan9Port, true).is_err());
+        check_with_data(b"echo $__", Dialect::Plan9Port, true).unwrap();
+    }
+
+    #[test]
+    fn data_pipes_require_simple_stages_and_grouping_with_byte_pipes() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let command = parse_with_data(
+                b"read json settings.json:| get (server port) :| emit json",
+                dialect,
+                true,
+            )
+            .unwrap();
+            let Command::List(commands) = command else {
+                panic!("expected top-level list");
+            };
+            assert!(matches!(
+                commands.as_slice(),
+                [Command::DataPipe(left, right)]
+                    if matches!(left.as_ref(), Command::DataPipe(..))
+                        && matches!(right.as_ref(), Command::Simple(..))
+            ));
+            for source in [
+                b"read json settings.json :| emit | cat".as_slice(),
+                b"cat settings.json | parse json :| emit",
+                b"parse json 42 :| { echo bad }",
+            ] {
+                assert!(
+                    check_with_data(source, dialect, true).is_err(),
+                    "{source:?}"
+                );
+            }
+            check_with_data(b"{ parse json 42 :| emit } | cat", dialect, true).unwrap();
+            check_with_data(b"parse json 42 :| >log type :| emit", dialect, true).unwrap();
+            check_with_data(b"echo ':|' | cat", dialect, true).unwrap();
+            assert!(
+                !lex(b"echo :|cat", dialect)
+                    .unwrap()
+                    .iter()
+                    .any(|token| token.kind == TokenKind::DataPipe)
+            );
+        }
+    }
+
+    #[test]
+    fn leading_redirections_belong_to_their_data_pipe_stage() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let Command::List(commands) = parse_with_data(
+                b">first producer >second :| >middle type :| emit >last",
+                dialect,
+                true,
+            )
+            .unwrap() else {
+                panic!("expected top-level command list");
+            };
+            let [Command::DataPipe(pair, last)] = commands.as_slice() else {
+                panic!("{dialect:?}: expected top-level data pipe, got {commands:?}");
+            };
+            let Command::DataPipe(first, middle) = pair.as_ref() else {
+                panic!("{dialect:?}: expected two earlier stages, got {pair:?}");
+            };
+            for (stage, expected) in [
+                (first, &[b"first".as_slice(), b"second"][..]),
+                (middle, &[b"middle".as_slice()][..]),
+                (last, &[b"last".as_slice()][..]),
+            ] {
+                let Command::Simple(_, redirects) = stage.as_ref() else {
+                    panic!("{dialect:?}: expected simple stage, got {stage:?}");
+                };
+                assert_eq!(redirects.len(), expected.len());
+                for ((_, target), path) in redirects.iter().zip(expected) {
+                    assert!(matches!(
+                        target,
+                        Some(Word { kind: WordKind::Literal(bytes, false), .. }) if bytes == path
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn formatting_preserves_a_literal_colon_before_pipe_operators() {
         let command = parse_with_data(
-            b"cfg := read json settings.json >log && printf ok",
+            b"echo literal: | cat; echo literal: || false",
             Dialect::Plan9Port,
             true,
         )
         .unwrap();
-        let Command::List(commands) = command else {
-            panic!("expected top-level list");
-        };
-        let [Command::And(left, right)] = commands.as_slice() else {
-            panic!("expected a single and-command");
-        };
-        let Command::Bind(name, BindSource::Call(body)) = left.as_ref() else {
-            panic!("expected command result binding before &&");
-        };
-        assert_eq!(name, b"cfg");
-        assert!(matches!(
-            body.as_ref(),
-            Command::Simple(_, redirects) if redirects.len() == 1
-        ));
-        assert!(matches!(right.as_ref(), Command::Simple(..)));
+        let printed = super::super::format::function_body(&command, Dialect::Plan9Port);
+        let tokens = lex_with_data(&printed, Dialect::Plan9Port, true).unwrap();
+        assert!(!tokens.iter().any(|token| token.kind == TokenKind::DataPipe));
+        check_with_data(&printed, Dialect::Plan9Port, true).unwrap();
     }
 
     #[test]
     fn a_lambda_body_is_one_word_in_a_value_position() {
         let command =
-            parse_with_data(b"map :fn { yield $1 } :[one two]", Dialect::Plan9Port, true).unwrap();
+            parse_with_data(b"map :fn { yield $1 } (one two)", Dialect::Plan9Port, true).unwrap();
         let Command::List(commands) = command else {
             panic!("expected top-level list");
         };
@@ -1124,7 +1340,7 @@ mod structured_tests {
                     ..
                 },
                 Word {
-                    kind: WordKind::Data(Value::Vector(..)),
+                    kind: WordKind::List(_),
                     ..
                 },
             ]

@@ -4,10 +4,11 @@ Status: proposed. This spec extends the [structured value model](structured-valu
 and the [data operations API](data-operations.md). Schema validation is deferred.
 
 Types belong to values. A name can be rebound to a value of any type. Ordinary
-rc words enter data operations as UTF-8 strings. For example, `type 443`
-returns `string`, while `parse json 443 :| type` returns `number`. Invalid UTF-8 is an error at this boundary. These
-operations are available in default rcrs mode and follow ordinary function
-and builtin lookup.
+rc words enter data operations as strings, preserving their original bytes.
+For example, `type 443` returns `string`, while `parse json 443 :| type`
+returns `number`. Text parsing and serialization require UTF-8.
+These operations are available in default rcrs mode and follow ordinary
+function and builtin lookup.
 
 ## Inspection
 

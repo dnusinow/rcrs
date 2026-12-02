@@ -16,13 +16,16 @@ fn lambda_captures_its_arguments_and_binding_once() {
                     local=$1
                     yield :fn { vector $local $1 }
                 }
-                f := wrap first
-                local=changed
-                copy=$f
-                f=overwritten
-                actual := $copy second
-                ~ words{get :[1] $actual} first &&
-                ~ words{get :[2] $actual} second
+                fn invoke {
+                    local=changed
+                    f=$2
+                    copy=$f
+                    f=overwritten
+                    $copy $1
+                }
+                fn same { 'eq?' (first second) $1 }
+                fn verify { wrap first :| invoke second :| same }
+                data test verify
             ",
         )
         .unwrap();
@@ -30,11 +33,14 @@ fn lambda_captures_its_arguments_and_binding_once() {
 }
 
 #[test]
-fn structured_bindings_preserve_previous_value_on_failure() {
+fn a_failed_dictionary_assignment_preserves_the_previous_binding() {
     let mut shell = shell(Dialect::Rakitzis);
-    shell.run(b"x := :[7]").unwrap();
-    assert_ne!(shell.run(b"x := false").unwrap(), 0);
-    assert_eq!(shell.run(b"~ words{get :[1] $x} 7").unwrap(), 0);
+    shell.run(b"x={{key original}}; duplicate=key").unwrap();
+    let error = shell
+        .run(b"x={{key replacement $duplicate other}}")
+        .unwrap_err();
+    assert!(error.to_string().contains("duplicate"), "{error}");
+    assert_eq!(shell.run(b"~ words{get key $x} original").unwrap(), 0);
 }
 
 #[test]
@@ -42,7 +48,7 @@ fn ordinary_shell_commands_reject_structures_as_argv() {
     let mut shell = shell(Dialect::Plan9Port);
     assert!(
         shell
-            .run(b"echo :[a b]")
+            .run(b"echo ((a b) c)")
             .unwrap_err()
             .to_string()
             .contains("structured")
@@ -79,18 +85,18 @@ fn structured_mode_preserves_rakitzis_redirection_isolation() {
 }
 
 #[test]
-fn a_redirected_value_capture_runs_its_callee_in_process() {
+fn a_redirected_data_pipe_stage_runs_its_callee_in_process() {
     let output = rakitzis_command(
-        "x=old; fn mutator { x=changed; { x=isolated } >/dev/null; vector answer }; result := mutator >/dev/null; echo $x words{get :[1] $result}",
+        "x=old; fn mutator { x=changed; { x=isolated } >/dev/null; vector answer }; mutator >/dev/null :| emit json; echo $x",
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"changed answer\n");
+    assert_eq!(output.stdout, b"[\"answer\"]\nchanged\n");
 }
 
 #[test]
 fn ordinary_functions_export_and_structured_definitions_stay_local() {
     let output = rakitzis_command(
-        "fn regular { echo okay }; fn localdata { x := :[one] }; fn localread { read json example }; /usr/bin/env",
+        "fn regular { echo okay }; fn localdata { x={{key one}} }; fn localread { read json example }; /usr/bin/env",
     );
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -110,7 +116,7 @@ fn read_treats_non_utf8_filenames_as_unix_paths() {
     let marker = format!("rcrs-missing-data-test-{}-", std::process::id());
     let path = std::env::temp_dir().join(OsString::from_vec([marker.as_bytes(), &[0xff]].concat()));
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
-        .args(["--structured-data", "-c", "cfg := read json $1"])
+        .args(["--structured-data", "-c", "read json $1 :| emit json"])
         .arg(path)
         .output()
         .unwrap();

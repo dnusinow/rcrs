@@ -760,8 +760,7 @@ fn suggestion_word<'a>(prefix: &str, suffix: &'a str) -> &'a str {
             matches!(
                 kind,
                 TokenKind::Word(..)
-                    | TokenKind::Data(_)
-                    | TokenKind::Op(Op::Concat | Op::Var | Op::Count | Op::Join)
+                    | TokenKind::Op(Op::Concat | Op::Var | Op::Count | Op::Join | Op::Flatten)
             )
         };
         let mut tokens = tokens.iter().filter(|token| token.span.end > prefix.len());

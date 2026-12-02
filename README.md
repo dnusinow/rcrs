@@ -69,23 +69,21 @@ matching candidates. Try `complete static mytool -- start stop status`.
 
 ## Structured data
 
-Structured data is available by default. Bind a literal or a command's result
-with `:=` and use `words{...}` to project a result to ordinary shell words.
-For a value already bound to `$foo`, `echo words{get :[] $foo}` projects
-the entire value.
+Use ordinary `=` assignment, parentheses for lists, and double braces for
+dictionaries. Lists can nest. Use `$_name` to splice all string leaves as
+separate shell words or `$"name` to join them into one string.
 
 ```rc
-cfg := parse json '{"server":{"host":"example.test"}}'
-host := get :[server host] $cfg
-printf '%s\n' words{get :[server host] $cfg}
+cfg={{server {{host example.test ports (80 443)}}}}
+printf '%s\n' words{get (server host) $cfg}
 emit $cfg
-emit json $cfg
+read json settings.json :| get (server ports) :| emit json
 ```
 
-`emit` writes to stdout and defaults to the native `rcrs` format, which shares
-its literal reader with inline collections. A bare structured value can
-also feed a stdout pipe directly, as in `$cfg | cat`. `read`, `parse`, and `emit` also
-support JSON, YAML, and TOML. See
+`:|` passes a structured result as the last argument of the next command.
+Use `emit` to write a value to stdout. It defaults to the native `rcrs`
+format, and `read`, `parse`, and `emit` also support JSON, YAML, and TOML.
+See
 [structured values](docs/specs/structured-values.md) and
 [data operations](docs/specs/data-operations.md) for syntax and format limits.
 

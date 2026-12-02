@@ -1,4 +1,4 @@
-use super::{MAX_INPUT_BYTES, Value, decimal_parts, encode, parse};
+use super::{MAX_INPUT_BYTES, NonFinite, Value, decimal_parts, encode, is_number, parse};
 use crate::core::Argument;
 use num_bigint::BigInt;
 use std::cmp::Ordering;
@@ -39,6 +39,14 @@ pub const OPERATIONS: &[&[u8]] = &[
     b"number?",
     b"boolean?",
     b"function?",
+    b"datetime?",
+    b"finite?",
+    b"integer?",
+    b"to-number",
+    b"to-integer",
+    b"to-boolean",
+    b"to-string",
+    b"to-datetime",
     b"map",
     b"filter",
     b"reduce",
@@ -54,10 +62,10 @@ pub fn is_operation(name: &[u8]) -> bool {
 pub fn as_value(argument: &Argument) -> Result<Value, String> {
     match argument {
         Argument::Value(value) => Ok(value.clone()),
-        Argument::Word(word) => word
-            .to_str()
-            .map(|s| Value::String(s.into()))
-            .ok_or_else(|| "a data string must be valid UTF-8".into()),
+        Argument::Word(word) => Ok(match word.to_str() {
+            Some(text) => Value::String(text.into()),
+            None => Value::Bytes(word.as_bytes().to_vec()),
+        }),
     }
 }
 
@@ -94,6 +102,7 @@ pub fn project(value: &Value) -> Result<Vec<Vec<u8>>, String> {
     fn scalar(value: &Value) -> Result<Vec<u8>, String> {
         let word = match value {
             Value::String(text) | Value::Number(text) | Value::DateTime(text) => text.as_bytes(),
+            Value::Bytes(bytes) => bytes,
             Value::Bool(true) => b"true",
             Value::Bool(false) => b"false",
             other => {
@@ -118,7 +127,7 @@ fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
-        Value::String(_) => "string",
+        Value::String(_) | Value::Bytes(_) => "string",
         Value::Number(_) | Value::NonFinite(_) => "number",
         Value::Vector(_) => "vector",
         Value::Dict(_) => "dictionary",
@@ -128,8 +137,13 @@ fn type_name(value: &Value) -> &'static str {
 }
 
 fn string(value: &Value) -> Result<&str, String> {
+    std::str::from_utf8(string_bytes(value)?).map_err(|_| "expected a valid UTF-8 string".into())
+}
+
+fn string_bytes(value: &Value) -> Result<&[u8], String> {
     match value {
-        Value::String(text) => Ok(text),
+        Value::String(text) => Ok(text.as_bytes()),
+        Value::Bytes(bytes) => Ok(bytes),
         other => Err(format!("expected string, got {}", type_name(other))),
     }
 }
@@ -155,7 +169,54 @@ fn function(value: &Value) -> Result<u64, String> {
     }
 }
 
+fn integral_number(value: &Value) -> bool {
+    let Value::Number(number) = value else {
+        return false;
+    };
+    decimal_parts(number)
+        .is_some_and(|(_, digits, power)| digits == "0" || power.sign() != num_bigint::Sign::Minus)
+}
+
+fn to_number(value: &Value) -> Option<Value> {
+    match value {
+        Value::Number(_) | Value::NonFinite(_) => Some(value.clone()),
+        _ => {
+            let text = string(value).ok()?;
+            is_number(text).then(|| Value::Number(text.into()))
+        }
+    }
+}
+
+fn to_string(value: &Value) -> Result<Value, String> {
+    let text = match value {
+        Value::String(_) | Value::Bytes(_) => return Ok(value.clone()),
+        Value::Number(text) | Value::DateTime(text) => text,
+        Value::Bool(true) => "true",
+        Value::Bool(false) => "false",
+        Value::Null => "null",
+        Value::NonFinite(NonFinite::NaN) => "nan",
+        Value::NonFinite(NonFinite::PositiveInfinity) => "inf",
+        Value::NonFinite(NonFinite::NegativeInfinity) => "-inf",
+        other => {
+            return Err(format!(
+                "to-string requires a scalar, got {}",
+                type_name(other)
+            ));
+        }
+    };
+    Ok(Value::String(text.into()))
+}
+
+fn unsigned_string(text: &str) -> Option<usize> {
+    (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| text.parse().unwrap_or(usize::MAX))
+}
+
 fn unsigned(value: &Value) -> Result<usize, String> {
+    if matches!(value, Value::String(_) | Value::Bytes(_)) {
+        return unsigned_string(string(value)?)
+            .ok_or_else(|| "expected a nonnegative integer".into());
+    }
     let Value::Number(number) = value else {
         return Err("expected a nonnegative integer".into());
     };
@@ -194,7 +255,7 @@ fn lookup<'a>(mut value: &'a Value, path: &[Value]) -> Result<Option<&'a Value>,
     let parts = path
         .iter()
         .map(|part| match part {
-            Value::String(key) => Ok(Part::Key(key)),
+            Value::String(_) | Value::Bytes(_) => string(part).map(Part::Key),
             Value::Number(_) => position(part).map(Part::Index),
             _ => Err("data path requires string keys or positive integer positions".to_owned()),
         })
@@ -202,13 +263,19 @@ fn lookup<'a>(mut value: &'a Value, path: &[Value]) -> Result<Option<&'a Value>,
     for part in parts {
         let next = match (value, part) {
             (Value::Vector(items), Part::Index(index)) => items.get(index),
+            (Value::Vector(items), Part::Key(index)) => {
+                let index = unsigned_string(index)
+                    .ok_or("vector path requires a positive integer position")?;
+                items.get(
+                    index
+                        .checked_sub(1)
+                        .ok_or("vector positions start at one")?,
+                )
+            }
             (Value::Dict(entries), Part::Key(key)) => entries
                 .iter()
                 .find(|(name, _)| name == key)
                 .map(|(_, item)| item),
-            (Value::Vector(_), _) => {
-                return Err("vector path requires a positive integer position".into());
-            }
             (Value::Dict(_), _) => return Err("dictionary path requires a string key".into()),
             (other, _) => return Err(format!("cannot traverse {}", type_name(other))),
         };
@@ -262,8 +329,11 @@ pub fn operate(
     mut invoke: impl FnMut(u64, Vec<Value>) -> Result<Value, String>,
 ) -> Result<Value, String> {
     match (name, args.as_slice()) {
-        (b"read", [format, path]) => read_file(string(format)?, string(path)?),
-        (b"parse", [format, text]) => parse(string(format)?, string(text)?.as_bytes()),
+        (b"read", [format, path]) => read_file(
+            string(format)?,
+            std::ffi::OsStr::from_bytes(string_bytes(path)?),
+        ),
+        (b"parse", [format, text]) => parse(string(format)?, string_bytes(text)?),
         (b"encode", [format, value]) => encode(string(format)?, value).map(Value::String),
         (b"get", [path, default @ .., value]) if default.len() <= 1 => {
             lookup(value, path_steps(path))?
@@ -394,16 +464,50 @@ pub fn operate(
         (b"null?", [value]) => Ok(Value::Bool(matches!(value, Value::Null))),
         (b"empty?", [value]) => Ok(Value::Bool(match value {
             Value::String(text) => text.is_empty(),
+            Value::Bytes(bytes) => bytes.is_empty(),
             Value::Vector(items) => items.is_empty(),
             Value::Dict(entries) => entries.is_empty(),
             other => return Err(format!("cannot test whether {} is empty", type_name(other))),
         })),
-        (b"vector?" | b"dict?" | b"string?" | b"number?" | b"boolean?" | b"function?", [value]) => {
+        (
+            b"vector?" | b"dict?" | b"string?" | b"number?" | b"boolean?" | b"function?"
+            | b"datetime?",
+            [value],
+        ) => {
             let name = &name[..name.len() - 1];
             let kind = type_name(value).as_bytes();
             Ok(Value::Bool(
                 name == kind || (name == b"dict" && kind == b"dictionary"),
             ))
+        }
+        (b"finite?", [value]) => Ok(Value::Bool(matches!(value, Value::Number(_)))),
+        (b"integer?", [value]) => Ok(Value::Bool(integral_number(value))),
+        (b"to-number" | b"to-integer", [value]) => {
+            let number = to_number(value).ok_or_else(|| {
+                format!(
+                    "{} requires a number or a string in JSON number notation",
+                    String::from_utf8_lossy(name)
+                )
+            })?;
+            if name == b"to-integer" && !integral_number(&number) {
+                return Err("to-integer requires a finite integral value".into());
+            }
+            Ok(number)
+        }
+        (b"to-boolean", [Value::Bool(value)]) => Ok(Value::Bool(*value)),
+        (b"to-boolean", [value]) => match string(value).ok() {
+            Some("true") => Ok(Value::Bool(true)),
+            Some("false") => Ok(Value::Bool(false)),
+            _ => Err("to-boolean requires a boolean or the string true or false".into()),
+        },
+        (b"to-string", [value]) => to_string(value),
+        (b"to-datetime", [value @ Value::DateTime(_)]) => Ok(value.clone()),
+        (b"to-datetime", [value]) => {
+            let text = string(value).map_err(|error| format!("to-datetime: {error}"))?;
+            let datetime = text
+                .parse::<toml_edit::Datetime>()
+                .map_err(|error| format!("to-datetime: expected a TOML date/time: {error}"))?;
+            Ok(Value::DateTime(datetime.to_string()))
         }
         (b"map" | b"filter", [callable, value]) => {
             let callable = function(callable)?;
@@ -478,7 +582,7 @@ pub fn operate(
 }
 
 enum SortKey {
-    Text(String),
+    Text(Vec<u8>),
     Number {
         sign: i8,
         magnitude: BigInt,
@@ -489,7 +593,8 @@ enum SortKey {
 impl SortKey {
     fn new(value: Value) -> Result<Self, String> {
         match value {
-            Value::String(text) => Ok(Self::Text(text)),
+            Value::String(text) => Ok(Self::Text(text.into_bytes())),
+            Value::Bytes(bytes) => Ok(Self::Text(bytes)),
             Value::Number(number) => {
                 let (negative, digits, power) =
                     decimal_parts(&number).ok_or("invalid decimal number")?;

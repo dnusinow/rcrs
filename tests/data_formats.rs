@@ -1,10 +1,13 @@
-use rcrs::data::{NonFinite, Value, encode, literal, parse};
+use rcrs::data::{NonFinite, Value, encode, parse};
 
 #[test]
-fn native_literals_keep_nested_lists_commas_and_quote_boundaries() {
-    let text = b":{name 'Bob''s, place', ports [, 80, 443,,], flags [true null '' 'false'],} tail";
-    let (value, end) = literal(text).expect("valid inline literal");
-    assert_eq!(&text[end..], b" tail");
+fn native_documents_keep_nested_lists_commas_and_quote_boundaries() {
+    let text = b"{{name 'Bob''s, place', ports (, 80, 443,,), flags (true null '' 'false'),}}";
+    let value = parse("rcrs", text).expect("valid native document");
+    assert_eq!(
+        encode("rcrs", &value).unwrap(),
+        "{{'name' 'Bob''s, place' 'ports' (80 443) 'flags' (true null '' 'false')}}"
+    );
     let Value::Dict(fields) = &value else {
         panic!("expected dictionary");
     };
@@ -32,17 +35,19 @@ fn native_literals_keep_nested_lists_commas_and_quote_boundaries() {
 }
 
 #[test]
-fn native_reader_reports_incomplete_and_malformed_inputs_separately() {
-    assert!(literal(b":[a {b 'missing").unwrap_err().incomplete);
-    assert!(!literal(b":[a } b]").unwrap_err().incomplete);
-    assert!(
-        literal(b":{a 1 'a' 2}")
-            .unwrap_err()
-            .message
-            .contains("duplicate")
-    );
-    assert!(literal(b":{a,}").unwrap_err().message.contains("missing"));
-    assert!(parse("rcrs", b":[a] :[b]").is_err());
+fn native_reader_reports_malformed_collections_and_trailing_values() {
+    for (input, message) in [
+        ("(a {{b 'missing", "unterminated quoted string"),
+        ("(a }} b)", "unexpected closing delimiter"),
+        ("{{a 1 'a' 2}}", "duplicate"),
+        ("{{a,}}", "missing value"),
+        ("{{a 1}", "adjacent closing braces"),
+        ("(a) (b)", "trailing content"),
+    ] {
+        let error = parse("rcrs", input.as_bytes()).unwrap_err();
+        assert!(error.contains("byte") && error.contains(message), "{error}");
+    }
+
     assert_eq!(
         parse("rcrs", b"# comment\n'42'").unwrap(),
         Value::String("42".into())
@@ -110,10 +115,10 @@ fn toml_preserves_order_exact_decimals_and_date_time_kinds() {
 
 #[test]
 fn equality_is_exact_and_order_independent_only_for_dictionaries() {
-    let left = parse("rcrs", b":{a 1.00, b [2 3]}").unwrap();
-    let right = parse("rcrs", b":{b [2 3], a 100e-2}").unwrap();
+    let left = parse("rcrs", b"{{a 1.00, b (2 3)}}").unwrap();
+    let right = parse("rcrs", b"{{b (2 3), a 100e-2}}").unwrap();
     assert_eq!(left, right);
-    assert_ne!(left, parse("rcrs", b":{b [3 2], a 1}").unwrap());
+    assert_ne!(left, parse("rcrs", b"{{b (3 2), a 1}}").unwrap());
     assert_ne!(
         parse("rcrs", b"9007199254740992").unwrap(),
         parse("rcrs", b"9007199254740993").unwrap()
@@ -152,4 +157,120 @@ fn readers_reject_oversized_documents_and_alias_expansion() {
             .unwrap_err()
             .contains("budget")
     );
+}
+
+#[test]
+fn shell_strings_preserve_non_utf8_bytes_until_serialization() {
+    use rcrs::core::Argument;
+    use rcrs::data::operations::{as_value, operate, project};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let filename = OsString::from_vec(b"a\xff b".to_vec());
+    let value = as_value(&Argument::Word(filename)).unwrap();
+    assert_eq!(value, Value::Bytes(b"a\xff b".to_vec()));
+    assert_eq!(project(&value).unwrap(), [b"a\xff b".to_vec()]);
+    assert_eq!(
+        operate(b"type", vec![value.clone()], |_, _| unreachable!()).unwrap(),
+        Value::String("string".into())
+    );
+    let document = Value::Dict(vec![("files".into(), Value::Vector(vec![value]))]);
+    for format in ["rcrs", "json", "yaml", "toml"] {
+        let diagnostic = encode(format, &document).unwrap_err();
+        assert!(diagnostic.contains("$.files[1]"), "{diagnostic}");
+        assert!(diagnostic.contains("invalid UTF-8"), "{diagnostic}");
+    }
+}
+
+#[test]
+fn decimal_string_selectors_use_the_container_type() {
+    use rcrs::data::operations::operate;
+
+    let document = parse("rcrs", b"{{items ({{2 selected}}) 2 root}}").unwrap();
+    let path = parse("rcrs", b"(items '1' '2')").unwrap();
+    let get = |selector, document| {
+        operate(b"get", vec![selector, document], |_, _| unreachable!()).unwrap()
+    };
+    assert_eq!(
+        get(path.clone(), document.clone()),
+        Value::String("selected".into())
+    );
+    assert_eq!(
+        get(Value::String("2".into()), document.clone()),
+        Value::String("root".into())
+    );
+    let new = Value::String("changed".into());
+    let changed = operate(
+        b"assoc",
+        vec![path.clone(), new.clone(), document],
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(get(path, changed), new);
+}
+
+#[test]
+fn scalar_conversions_preserve_types_spelling_and_precision() {
+    use rcrs::data::operations::operate;
+
+    let call = |name: &[u8], value| operate(name, vec![value], |_, _| unreachable!());
+    let numeric = Value::String("-9007199254740993.000e0".into());
+    let integer = call(b"to-integer", numeric.clone()).unwrap();
+    assert_eq!(integer, Value::Number("-9007199254740993".into()));
+    assert_eq!(call(b"to-string", integer).unwrap(), numeric);
+    assert_eq!(
+        call(b"integer?", Value::Number("4.43e2".into())).unwrap(),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        call(b"integer?", Value::Number("443.01".into())).unwrap(),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        call(b"finite?", Value::NonFinite(NonFinite::NaN)).unwrap(),
+        Value::Bool(false)
+    );
+    assert!(call(b"to-number", Value::String(" 80".into())).is_err());
+    assert!(call(b"to-integer", Value::Number("443.01".into())).is_err());
+
+    assert_eq!(
+        call(b"to-boolean", Value::String("false".into())).unwrap(),
+        Value::Bool(false)
+    );
+    assert!(call(b"to-boolean", Value::String("FALSE".into())).is_err());
+    let date = call(
+        b"to-datetime",
+        Value::String("2026-12-01T09:30:00-05:00".into()),
+    )
+    .unwrap();
+    assert_eq!(call(b"datetime?", date.clone()).unwrap(), Value::Bool(true));
+    assert_eq!(date, Value::DateTime("2026-12-01T09:30:00-05:00".into()));
+    assert!(call(b"to-datetime", Value::String("2026-02-30".into())).is_err());
+    assert!(call(b"to-string", Value::Vector(vec![])).is_err());
+}
+
+#[test]
+fn converted_date_times_round_trip_with_toml_readers_and_writers() {
+    use rcrs::data::operations::operate;
+
+    for (source, canonical) in [
+        ("07:32:00.1200", "07:32:00.12"),
+        ("2026-12-01t09:30:00z", "2026-12-01T09:30:00Z"),
+        ("2026-12-01 09:30:00-05:00", "2026-12-01T09:30:00-05:00"),
+    ] {
+        let converted = operate(
+            b"to-datetime",
+            vec![Value::String(source.into())],
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+        assert_eq!(converted, Value::DateTime(canonical.into()));
+        let document = Value::Dict(vec![("time".into(), converted)]);
+        let printed = encode("toml", &document).unwrap();
+        assert_eq!(parse("toml", printed.as_bytes()).unwrap(), document);
+        assert_eq!(
+            parse("toml", format!("time = {source}").as_bytes()).unwrap(),
+            document
+        );
+    }
 }

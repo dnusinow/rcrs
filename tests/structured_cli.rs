@@ -8,23 +8,44 @@ fn shell(source: &str) -> Output {
 }
 
 #[test]
+fn nesting_preserves_lists_and_dictionaries_with_ordinary_assignment() {
+    let output = shell(
+        r#"files=('one file' 'two files')
+args=(-v $files)
+cfg={{args $args outer {{items (a (b c) d)}}}}
+copy=$cfg
+emit json $copy"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        br#"{"args":["-v",["one file","two files"]],"outer":{"items":["a",["b","c"],"d"]}}
+"#,
+    );
+}
+
+#[test]
 fn filters_projects_and_emits_native_data() {
     let output = shell(
-        "tree := parse json '{\"items\":[{\"name\":\"two words\",\"active\":true},{\"name\":\"skip\",\"active\":false}]}'
-items := get :[items] $tree
-selected := filter :fn { get :[active] $1 } $items
-first := get :[1] $selected
-printf '<%s>\\n' words{get :[name] $first}
-data emit rcrs $selected",
+        r#"fn show {
+    printf '<%s>\n' words{get (1 name) $1}
+    emit $1
+}
+parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' :| get items :| filter :fn { get active $1 } :| show"#,
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    assert!(output.status.success(), "{output:?}");
+    let split = output
+        .stdout
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .unwrap();
+    let (shown, document) = output.stdout.split_at(split);
+    assert_eq!(shown, b"<two words>");
+    let selected = rcrs::data::parse("rcrs", document).unwrap();
+    assert_eq!(
+        selected,
+        rcrs::data::parse("json", br#"[{"name":"two words","active":true}]"#).unwrap()
     );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("<two words>\n:["));
-    assert!(!stdout.contains("skip"));
 }
 
 #[test]
@@ -32,7 +53,9 @@ fn successful_typed_calls_still_require_a_destination_in_scripts() {
     let output = shell("parse json 'null'");
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unconsumed structured value"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("byte 1: unconsumed structured value")
+    );
 
     let piped = shell("parse json '[1]' | cat");
     assert!(piped.stdout.is_empty());
@@ -46,11 +69,11 @@ fn emit_defaults_to_native_format_and_supports_stdout_capture() {
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c"])
             .arg(
-                "foo := :[a b c]\n\
+                "foo=(a b c)\n\
                  foostring=`{emit $foo}\n\
                  printf '<%s>\\n' $foostring\n\
                  emit json $foo | cat\n\
-                 phrase := :['two words']\n\
+                 phrase=('two words')\n\
                  foostring=``''{emit $phrase}\n\
                  printf '<%s>\\n' $foostring",
             )
@@ -60,7 +83,7 @@ fn emit_defaults_to_native_format_and_supports_stdout_capture() {
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(
             output.stdout,
-            b"<:['a','b','c']>\n[\"a\",\"b\",\"c\"]\n<:['two words']\n>\n"
+            b"<('a'>\n<'b'>\n<'c')>\n[\"a\",\"b\",\"c\"]\n<('two words')\n>\n"
         );
     }
 }
@@ -79,18 +102,19 @@ fn both_dialects_keep_ordinary_substitution_and_literal_projection() {
 }
 
 #[test]
-fn a_bare_value_feeds_native_text_to_a_byte_pipe() {
+fn flat_word_lists_and_callables_run_as_commands_in_byte_pipes() {
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c"])
             .arg(
-                "foo := :[a b]\n\
-                 $foo | cat\n\
-                 :{answer 42} | cat\n\
-                 printf '' | $foo | cat\n\
-                 fn say { echo hello }\n\
-                 $say | cat",
+                r#"command=(printf '%s\n' hello)
+$command there | cat
+(printf '%s\n' inline) | cat
+fn say { echo callable }
+$say | cat
+doc={{answer 42}}
+emit $doc | cat"#,
             )
             .output()
             .unwrap();
@@ -98,7 +122,7 @@ fn a_bare_value_feeds_native_text_to_a_byte_pipe() {
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(
             output.stdout,
-            b":[\x27a\x27,\x27b\x27]\n:{\x27answer\x27 42}\n:[\x27a\x27,\x27b\x27]\nhello\n"
+            b"hello\nthere\ninline\ncallable\n{{'answer' '42'}}\n"
         );
     }
 }
@@ -127,13 +151,20 @@ theme define flat (
     -- segment primary function name banner arg 'two words' arg ''
     -- segment continuation text value 'continue> '
 )
-layout := :[
-    {kind text, value 'shell '},
-    {kind function, name banner, args ['two words', '']},
-    {slot continuation, kind text, value 'continue> '},
-]
+base=(-- segment primary text value 'shell ')
+extras=(
+    -- segment primary function name banner arg 'two words' arg ''
+    -- segment continuation text value 'continue> '
+)
+theme define composed $base $extras
+layout=(
+    {{kind text value 'shell '}}
+    {{kind function name banner args ('two words' '')}}
+    {{slot continuation kind text value 'continue> '}}
+)
 theme define nested $layout
 theme preview flat
+theme preview composed
 theme preview nested
 "#,
         )
@@ -142,27 +173,32 @@ theme preview nested
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     let expected = "primary: shell two words|\ncontinuation: continue> \nright: \n";
-    assert_eq!(stdout, expected.repeat(2));
+    assert_eq!(stdout, expected.repeat(3));
 }
 
 #[test]
 fn higher_order_operations_use_named_and_anonymous_callables() {
     let output = shell(
-        r#"fn score { get :[score] $1 }
-items := :[{team b, score 1e27}, {team a, score -2}, {team a, score 1.25}]
-ordered := sort-by $score $items
-grouped := group-by :fn { get :[team] $1 } $ordered
-teams := keys $grouped
-data test 'eq?' $teams :[a b] || exit 1
-scores := map $score $ordered
-data test 'eq?' $scores :[-2, 1.25, 1e27] || exit 2
-copies := reduce :fn { conj $1 $2 } :[] $ordered
-data test 'eq?' $copies $ordered || exit 3
-revised := update $items :[1 team] :fn { yield z }
-name := get :[1 team] $revised
-data test 'eq?' $name z"#,
+        r#"fn score { get score $1 }
+fn scores { map $score $1 :| emit json }
+fn group { group-by :fn { get team $1 } $1 :| keys :| emit json }
+fn copies { reduce :fn { conj $1 $2 } () $1 :| emit json }
+fn revise { update $1 (1 team) :fn { yield z } :| get (1 team) :| emit json }
+fn items { parse json '[{"team":"b","score":1e27},{"team":"a","score":-2},{"team":"a","score":1.25}]' }
+items :| sort-by $score :| group
+items :| sort-by $score :| scores
+items :| sort-by $score :| copies
+items :| revise"#,
     );
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        br#"["a","b"]
+[-2,1.25,1e27]
+[{"team":"a","score":-2},{"team":"a","score":1.25},{"team":"b","score":1e27}]
+"z"
+"#,
+    );
 }
 
 #[test]
@@ -181,18 +217,21 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"value := :{x}\n")
+        .write_all(b"value={{x}}\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("missing value"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("dictionary value"),
+        "{output:?}"
+    );
 }
 
 #[test]
 fn structured_data_is_enabled_without_a_flag() {
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .env_remove("RCRS_COMPAT")
-        .args(["-c", "foo := :[a b c]; echo words{get :[] $foo}"])
+        .args(["-c", "cfg={{files (a b c)}}; echo words{get files $cfg}"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -216,37 +255,222 @@ fn classic_mode_keeps_separate_namespaces_in_nested_shells() {
 #[test]
 fn single_selectors_and_vector_membership_need_no_path_wrapper() {
     let output = shell(
-        r#"foo := :[a b c]
+        r#"foo=(a b c)
 data test 'has?' a $foo || exit 1
 data test 'has?' d $foo && exit 2
-data test 'has?' :[2] $foo || exit 3
-item := :{name sam, nullable null}
-data test 'has?' nullable $item || exit 4
-index := parse rcrs 2
-name := get name $item
-letter := get $index $foo
-changed := assoc name lee $item
-updated := update $changed name :fn { yield 'two words' }
-removed := dissoc nullable $updated
-data test 'has?' nullable $removed && exit 5
-data test 'has?' nullable $updated || exit 6
-printf '<%s>\n' words{get name $updated} words{get :[] $name} words{get :[] $letter}"#,
+data test 'has?' (2) $foo || exit 3
+fn has-nullable { 'has?' nullable $1 }
+fn check-null { parse json '{"nullable":null}' :| has-nullable }
+data test check-null || exit 4
+item={{name sam nullable word}}
+fn updated { assoc name lee $item :| update-name }
+fn update-name { update $1 name :fn { yield 'two words' } }
+updated :| dissoc nullable :| emit json
+printf '<%s>\n' words{get name $item} words{get (2) $foo}
+get (2) $foo :| emit json
+get 2 {{2 'key, not an index'}} :| emit json"#,
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"<two words>\n<sam>\n<b>\n");
+    assert_eq!(
+        output.stdout,
+        br#"{"name":"two words"}
+<sam>
+<b>
+"b"
+"key, not an index"
+"#,
+    );
 }
 
 #[test]
 fn get_takes_the_value_last_even_with_a_default() {
     let output = shell(
-        r#"cfg := :{server {port 443}, cert null}
-port := get :[server port] $cfg
-fallback := get absent 'backup' $cfg
-cert := get cert 'backup' $cfg
-emit $port
-emit $fallback
-emit $cert"#,
+        r#"fn cfg { parse json '{"server":{"port":443},"cert":null}' }
+cfg :| get (server port) :| emit
+cfg :| get absent 'backup' :| emit
+cfg :| get cert 'backup' :| emit"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"443\n'backup'\nnull\n");
+}
+
+#[test]
+fn preserves_empty_and_singleton_shapes() {
+    let output = shell(
+        r#"word=hello
+singleton=(hello)
+empty=''
+none=()
+doc={{word $word singleton $singleton empty $empty none $none mapping {{}}}}
+emit json $doc"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        br#"{"word":"hello","singleton":["hello"],"empty":"","none":[],"mapping":{}}
+"#,
+    );
+}
+
+#[test]
+fn nested_values_reach_functions_and_loop_bindings_whole() {
+    let output = shell(
+        r#"fn show { emit json $1 }
+rows=((a) (b c))
+show $rows
+show $rows(1)
+show $rows(1-2)
+for (row in $rows) show $row
+echo $#rows"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        br#"[["a"],["b","c"]]
+["a"]
+[["a"],["b","c"]]
+["a"]
+["b","c"]
+2
+"#,
+    );
+}
+
+#[test]
+fn nested_lists_require_projection_at_external_argv_boundary() {
+    let output = shell("files=(one two); args=(-v $files); /usr/bin/printf 'unexpected\\n' $args");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+
+    let output = shell("args=(first {{inside yes}}); /usr/bin/printf 'unexpected\\n' $_args");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn flat_lists_still_expand_in_here_documents() {
+    let output = shell(
+        "names=(alpha beta)\n_hidden=(yes (no))\ncat <<EOF\nnames=$names\nhidden=$___hidden\nEOF",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"names=alpha beta\nhidden=yes no\n");
+}
+
+#[test]
+fn recursive_splicing_preserves_empty_literal_and_non_utf8_words() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let filename = OsString::from_vec(b"non-utf8-\xff file".to_vec());
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-c"])
+        .arg(
+            r#"files=('two words' $1 ())
+args=(-v $files ('' '*' (last)))
+flat=$_args
+/usr/bin/printf '<%s>\n' $flat
+placed=(before $_files after)
+/usr/bin/printf '[%s]\n' $placed"#,
+        )
+        .arg(filename)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"<-v>\n<two words>\n<non-utf8-\xff file>\n<>\n<*>\n<last>\n[before]\n[two words]\n[non-utf8-\xff file]\n[after]\n",
+    );
+}
+
+#[test]
+fn leading_underscore_parity_matches_quoted_variable_names() {
+    let output = shell(
+        r#"_hiddenvar=(a (b c))
+__hiddenvar=(d (e f))
+emit json $__hiddenvar
+emit json $'_hiddenvar'
+emit json $____hiddenvar
+/usr/bin/printf '<%s>\n' $___hiddenvar
+/usr/bin/printf '<%s>\n' $_'_hiddenvar'
+/usr/bin/printf '<%s>\n' $_____hiddenvar
+/usr/bin/printf '<%s>\n' $"_hiddenvar"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        br#"["a",["b","c"]]
+["a",["b","c"]]
+["d",["e","f"]]
+<a>
+<b>
+<c>
+<a>
+<b>
+<c>
+<d>
+<e>
+<f>
+<a b c>
+"#,
+    );
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args([
+                "--rc-compat",
+                "--dialect",
+                dialect,
+                "-c",
+                "_files=(a (b c)); __files=two; echo $_files; echo $__files; {{echo groups}}",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"a b c\ntwo\ngroups\n");
+    }
+}
+
+#[test]
+fn native_output_uses_new_delimiters_and_keeps_scalar_types() {
+    let output = shell(
+        r#"parse json '[{"name":"80","value":80,"active":true,"none":null}]' :| emit
+parse rcrs '({{name "a" value 80 active true none null}},)' :| emit json"#,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        br#"({{'name' '80' 'value' 80 'active' true 'none' null}})
+[{"name":"\"a\"","value":80,"active":true,"none":null}]
+"#,
+    );
+}
+
+#[test]
+fn data_pipe_stops_when_a_stage_fails_or_returns_no_value() {
+    let failed = shell("false :| echo unexpected");
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+
+    let no_value = shell("echo ordinary-stdout :| echo unexpected");
+    assert!(!no_value.status.success(), "{no_value:?}");
+    assert_eq!(no_value.stdout, b"ordinary-stdout\n");
+    assert!(
+        String::from_utf8_lossy(&no_value.stderr).contains("no structured value"),
+        "{no_value:?}"
+    );
+
+    let typed = shell("{ parse json false :| emit json } | cat");
+    assert!(typed.status.success(), "{typed:?}");
+    assert_eq!(typed.stdout, b"false\n");
+}
+
+#[test]
+fn an_empty_data_pipe_stage_does_not_run_its_incoming_value() {
+    for variable in ["missing", "empty"] {
+        let output = shell(&format!(
+            "fn marker {{ echo unexpected }}; empty=(); parse json '\"marker\"' :| ${variable}"
+        ));
+        assert!(!output.status.success(), "{variable}: {output:?}");
+        assert!(output.stdout.is_empty(), "{variable}: {output:?}");
+    }
 }

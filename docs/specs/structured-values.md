@@ -1,7 +1,5 @@
 # Structured values and data readers
 
-Status: proposed revision. This is the target design for rcrs. The current
-implementation uses the earlier experimental collection and binding syntax.
 The [data operations spec](data-operations.md) covers functions, readers, and
 operations on these values.
 
@@ -26,7 +24,7 @@ shapes. `()` is an empty list, `{{}}` is an empty dictionary, and `''` is
 one empty string.
 
 A dictionary has alternating string keys and values. Keys use ordinary rc
-word quoting and must evaluate to one string. Values can be strings, lists,
+word quoting and must evaluate to one UTF-8 string. Values can be strings, lists,
 dictionaries, or other values the evaluator already holds. A missing value,
 a non-string key, or a duplicate key is an error. Reject duplicate keys after
 expansion and quote decoding. The literal `{{host localhost 'default port' 80}}`

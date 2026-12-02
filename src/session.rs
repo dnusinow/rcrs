@@ -7,6 +7,7 @@ use self::completion_worker::CompletionWorker;
 use self::terminal_integration::TerminalIntegration;
 use rcrs::completion::{Environment, Registry};
 use rcrs::core::{self, Argument, Dialect, Shell};
+use rcrs::data::Value;
 use rcrs::editor::{
     Completion, Editor, Highlight, Hooks, Keymap, Mode, Outcome, Prompt, Validation,
 };
@@ -61,6 +62,11 @@ impl Session {
                 return None;
             };
             if command != "theme" || subcommand != "define" {
+                return None;
+            }
+            if matches!(layout, Value::Vector(records) if records.iter().all(|record| {
+                matches!(record, Value::String(_) | Value::Bytes(_))
+            })) {
                 return None;
             }
             Some(match data_themes.borrow_mut().define_value(name, layout) {
@@ -562,6 +568,7 @@ impl Hooks for EditSession<'_> {
                 .collect(),
             builtins,
             dialect: self.shell.dialect(),
+            rc_compat: !self.shell.structured_data(),
         };
         let registry = self.session.completions.borrow();
         if registry.needs_worker(source, cursor, &environment)
@@ -631,6 +638,7 @@ impl Hooks for EditSession<'_> {
                         }
                     }
                     TokenKind::Pipe(..)
+                    | TokenKind::DataPipe
                     | TokenKind::Op(
                         core::syntax::Op::Semi
                         | core::syntax::Op::Newline

@@ -21,6 +21,29 @@ fn finds_pipeline_redirect_and_variable_contexts() {
 }
 
 #[test]
+fn completes_after_data_pipes_and_escaped_variable_prefixes() {
+    let env = Environment {
+        variables: vec!["files".into(), "_hidden".into()],
+        ..Default::default()
+    };
+    let ctx = context("parse json 1 :| em", 18, env.dialect).unwrap();
+    assert_eq!(ctx.position, Position::Command);
+    assert_eq!(ctx.prefix, "em");
+
+    let registry = Registry::default();
+    for (line, completed) in [
+        ("echo $_fi", "echo $_files "),
+        ("echo $__hi", "echo $'_hidden' "),
+        ("echo $___hi", "echo $_'_hidden' "),
+    ] {
+        let result = registry.complete(line, line.len(), &env).unwrap();
+        let mut source = line.to_owned();
+        source.replace_range(result.replace, &result.choices[0].value);
+        assert_eq!(source, completed);
+    }
+}
+
+#[test]
 fn quotes_literal_rc_words_and_completes_open_quote() {
     let env = Environment::default();
     assert_eq!(quote("safe-A.txt"), "safe-A.txt");

@@ -5,8 +5,6 @@ mod adapters;
 mod native;
 pub mod operations;
 
-pub use native::{LiteralError, literal};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NonFinite {
     NaN,
@@ -19,6 +17,8 @@ pub enum Value {
     Null,
     Bool(bool),
     String(String),
+    /// A shell string whose bytes may not be valid UTF-8.
+    Bytes(Vec<u8>),
     /// A finite number in JSON decimal notation, preserved without rounding.
     Number(String),
     Vector(Vec<Value>),
@@ -35,6 +35,10 @@ impl PartialEq for Value {
             (Self::Null, Self::Null) => true,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::String(a), Self::String(b)) | (Self::DateTime(a), Self::DateTime(b)) => a == b,
+            (Self::Bytes(a), Self::Bytes(b)) => a == b,
+            (Self::Bytes(a), Self::String(b)) | (Self::String(b), Self::Bytes(a)) => {
+                a == b.as_bytes()
+            }
             (Self::Number(a), Self::Number(b)) => {
                 a == b
                     || matches!((decimal_parts(a), decimal_parts(b)),
@@ -96,7 +100,7 @@ pub fn parse(format: &str, bytes: &[u8]) -> Result<Value, String> {
     }
     let text = std::str::from_utf8(bytes).map_err(|error| format!("{format}: {error}"))?;
     let value = match format {
-        "rcrs" => native::document(text.as_bytes()).map_err(|error| error.to_string()),
+        "rcrs" => native::document(text).map_err(|error| error.to_string()),
         "json" => adapters::json(text),
         "yaml" => adapters::yaml(text),
         "toml" => adapters::toml(text),

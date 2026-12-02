@@ -216,13 +216,9 @@ impl Shell {
 
     pub fn variable(&self, name: &[u8]) -> Option<Vec<OsString>> {
         if let Some(slots) = self.lookup_slots(name) {
-            return slots
-                .into_iter()
-                .map(|slot| match slot {
-                    Argument::Word(word) => Some(word),
-                    Argument::Value(_) => None,
-                })
-                .collect();
+            return structured::byte_arguments(&slots)
+                .ok()
+                .map(|words| words.into_iter().map(OsString::from_vec).collect());
         }
         self.lookup(name)
             .map(|values| values.into_iter().map(OsString::from_vec).collect())
@@ -234,7 +230,7 @@ impl Shell {
 
     pub fn restore_status(&mut self, code: i32, value: Vec<OsString>) {
         self.status = code;
-        self.vars.insert(
+        self.assign(
             b"status".to_vec(),
             value.into_iter().map(OsStringExt::into_vec).collect(),
         );
@@ -291,7 +287,10 @@ impl Shell {
             .structured
             .iter()
             .flat_map(|state| state.bindings.keys());
-        self.vars.keys().chain(typed).map(Vec::as_slice)
+        self.vars
+            .keys()
+            .chain(typed.filter(|name| !self.vars.contains_key(*name)))
+            .map(Vec::as_slice)
     }
 
     pub fn set_builtin_handler(
@@ -531,7 +530,7 @@ impl Shell {
         } else {
             values
         };
-        self.vars.insert(b"status".to_vec(), values);
+        self.assign(b"status".to_vec(), values);
     }
 
     pub fn set_status(&mut self, code: i32) {
@@ -566,9 +565,9 @@ impl Shell {
         match command {
             Command::List(commands) => self.eval_list(commands, &mut None)?,
             Command::Simple(words, redirects) => {
-                self.eval_simple(words, redirects, false, bind_result, false)?
+                self.eval_simple(words, redirects, false, bind_result)?
             }
-            Command::Bind(name, source) => self.bind_value(name, source)?,
+            Command::DataPipe(..) => self.eval_data_pipe(command)?,
             Command::Assign(name, value, body) => {
                 if self.expand(name)?.is_empty() {
                     return Err(Error::eval("null variable name"));
@@ -630,7 +629,7 @@ impl Shell {
             Command::For(name, values, body) => {
                 let name = self.name(name)?;
                 let values = match values {
-                    Some(words) => self.typed_arguments(words)?,
+                    Some(words) => self.iteration_arguments(words)?,
                     None => self.lookup_slots(b"*").unwrap_or_else(|| {
                         self.vars[b"*".as_slice()]
                             .iter()
@@ -677,10 +676,7 @@ impl Shell {
                 result?;
             }
             Command::Switch(subject, commands) => {
-                let values = self.expand(subject)?;
-                for value in &values {
-                    value.check_word()?;
-                }
+                let values = self.byte_fields(subject)?;
                 for (index, command) in commands.iter().enumerate() {
                     let Some(words) = case_patterns(command) else {
                         continue;
@@ -773,14 +769,13 @@ impl Shell {
                 } else {
                     let child = self.fork_eval(body, || Ok(()))?;
                     self.children.push((child, None));
-                    self.vars
-                        .insert(b"apid".to_vec(), vec![child.to_string().into_bytes()]);
+                    self.assign(b"apid".to_vec(), vec![child.to_string().into_bytes()]);
                     let pids = self
                         .children
                         .iter()
                         .map(|entry| entry.0.to_string().into_bytes())
                         .collect();
-                    self.vars.insert(b"apids".to_vec(), pids);
+                    self.assign(b"apids".to_vec(), pids);
                 }
             }
             Command::Pipe(..) => {
@@ -809,18 +804,12 @@ impl Shell {
         redirects: &Redirections,
         tail: bool,
         bind_result: bool,
-        pipe_stdout: bool,
     ) -> Result<(), Error> {
         if self.structured_data() {
             let args = self.typed_arguments(words)?;
             let mut saved = self.redirect(redirects)?;
             if matches!(args.as_slice(), [Argument::Word(command)] if command == "exec") {
                 saved.commit();
-            } else if pipe_stdout
-                && let [argument @ Argument::Value(value)] = args.as_slice()
-                && !matches!(value, Value::Function(_))
-            {
-                self.emit_document("rcrs", argument)?;
             } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
                 let words = args
                     .into_iter()
@@ -835,6 +824,7 @@ impl Shell {
                 self.eval_redirected_child(&Command::Simple(words, Vec::new()))?;
             } else {
                 self.execute_data(&args, tail)?;
+                self.mark_data_result(words);
             }
             drop(saved);
             self.errexit();
@@ -982,7 +972,7 @@ impl Shell {
     }
 
     fn name(&mut self, word: &Word) -> Result<Bytes, Error> {
-        let mut fields = self.expand(word)?;
+        let mut fields = self.byte_fields(word)?;
         if fields.len() != 1 {
             return Err(Error::new(
                 word.span.clone(),
@@ -1003,9 +993,36 @@ impl Shell {
     }
 
     fn word_fields(&mut self, words: &[Word]) -> Result<Vec<Field>, Error> {
-        let fields = self.fields(words)?;
-        for field in &fields {
-            field.check_word()?;
+        let mut fields = Vec::new();
+        for word in words {
+            fields.extend(self.byte_fields(word)?);
+        }
+        Ok(fields)
+    }
+
+    fn byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
+        // Delay glob expansion inside a list used as a pattern or caret operand.
+        if let WordKind::List(items) = &word.kind
+            && self.structured_data()
+        {
+            let fields = self.fields(items)?;
+            for field in &fields {
+                field.check_word()?;
+            }
+            return Ok(fields);
+        }
+        let mut fields = Vec::new();
+        for field in self.expand(word)? {
+            if let Some(Value::Vector(items)) = field.value {
+                fields.extend(
+                    structured::flat_words(&items)?
+                        .into_iter()
+                        .map(|word| Field::new(word, false)),
+                );
+            } else {
+                field.check_word()?;
+                fields.push(field);
+            }
         }
         Ok(fields)
     }
@@ -1022,16 +1039,18 @@ impl Shell {
     fn expand(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
         let fields = match &word.kind {
             WordKind::Literal(text, quoted) => vec![Field::new(text.clone(), !quoted)],
+            WordKind::List(words) if self.structured_data() => {
+                let arguments = self.typed_arguments(words)?;
+                vec![Field::typed(structured::list_value(arguments))]
+            }
             WordKind::List(words) => self.fields(words)?,
+            WordKind::Dict(pairs) => vec![Field::typed(self.dictionary(pairs)?)],
             WordKind::Data(value) => vec![Field::typed(value.clone())],
             WordKind::Lambda(body) => vec![Field::typed(self.lambda(body))],
             WordKind::Words(body) => self.project_command(body)?,
             WordKind::Concat(left, right) => {
-                let mut left = self.expand(left)?;
-                let mut right = self.expand(right)?;
-                for field in left.iter().chain(&right) {
-                    field.check_word()?;
-                }
+                let mut left = self.byte_fields(left)?;
+                let mut right = self.byte_fields(right)?;
                 if left.is_empty() || right.is_empty() {
                     if self.dialect == Dialect::Plan9Port && left.len() != right.len() {
                         return Err(Error::eval("null list in concatenation"));
@@ -1057,8 +1076,13 @@ impl Shell {
             }
             WordKind::Variable(operator, name, index) => {
                 let name = self.name(name)?;
-                if let Some(values) = self.lookup_slots(&name) {
-                    return self.expand_slots(values, *operator, index.as_deref());
+                if self.structured_data() {
+                    return self.expand_slots(
+                        self.lookup_slots(&name).unwrap_or_default(),
+                        *operator,
+                        index.as_deref(),
+                        name == b"*",
+                    );
                 }
                 let mut values = self.lookup(&name).unwrap_or_default();
                 if let Some(index) = index {
@@ -1088,7 +1112,7 @@ impl Shell {
                 let previous = self.lookup(b"status");
                 self.update_status(vec![status]);
                 if let Some(status) = self.lookup(b"status") {
-                    self.vars.insert(b"bqstatus".to_vec(), status);
+                    self.assign(b"bqstatus".to_vec(), status);
                 }
                 if self.dialect == Dialect::Rakitzis && !self.flags.contains(&b'e') {
                     self.restore(b"status".to_vec(), previous);
@@ -1224,15 +1248,27 @@ impl Shell {
             {
                 i += 1;
             }
-            if self
-                .lookup_slots(&bytes[start..i])
-                .is_some_and(|slots| slots.iter().any(|slot| matches!(slot, Argument::Value(_))))
-            {
-                return Err(Error::eval(
-                    "structured value requires explicit word projection",
-                ));
-            }
-            if let Some(values) = self.lookup(&bytes[start..i]) {
+            let name = &bytes[start..i];
+            if self.structured_data() {
+                let underscores = name.iter().take_while(|&&byte| byte == b'_').count();
+                let name = &name[underscores.div_ceil(2)..];
+                let flatten = underscores % 2 != 0;
+                if flatten && name.is_empty() {
+                    return Err(Error::eval("expected variable name after $_"));
+                }
+                if let Some(slots) = self.lookup_slots(name) {
+                    let values = if flatten {
+                        structured::flatten_arguments(&slots)?
+                    } else if name == b"*" {
+                        structured::byte_arguments(&[Argument::Value(structured::list_value(
+                            slots,
+                        ))])?
+                    } else {
+                        structured::byte_arguments(&slots)?
+                    };
+                    result.extend(values.join(&b' '));
+                }
+            } else if let Some(values) = self.lookup(name) {
                 result.extend(values.join(&b' '));
             }
             if bytes.get(i) == Some(&b'^') {
@@ -1261,8 +1297,7 @@ impl Shell {
         match started {
             Started::Foreground(statuses) => self.update_status(job_outcomes(statuses)),
             Started::Background { pid, .. } => {
-                self.vars
-                    .insert(b"apid".to_vec(), vec![pid.to_string().into_bytes()]);
+                self.assign(b"apid".to_vec(), vec![pid.to_string().into_bytes()]);
             }
         }
         Ok(())
@@ -1271,15 +1306,6 @@ impl Shell {
     fn fork_eval(
         &mut self,
         body: &Command,
-        setup: impl FnOnce() -> io::Result<()>,
-    ) -> Result<i32, Error> {
-        self.fork_eval_with_stdout_pipe(body, false, setup)
-    }
-
-    fn fork_eval_with_stdout_pipe(
-        &mut self,
-        body: &Command,
-        pipe_stdout: bool,
         setup: impl FnOnce() -> io::Result<()>,
     ) -> Result<i32, Error> {
         io::stdout().flush()?;
@@ -1294,7 +1320,7 @@ impl Shell {
                 .map_err(Error::from)
                 .and_then(|()| match body {
                     Command::Simple(words, redirects) => {
-                        self.eval_simple(words, redirects, true, false, pipe_stdout)
+                        self.eval_simple(words, redirects, true, false)
                     }
                     _ => self.eval(body),
                 })
@@ -1302,7 +1328,7 @@ impl Shell {
             let code = match evaluation {
                 Ok(()) => self.status,
                 Err(error) => {
-                    if self.dialect == Dialect::Rakitzis {
+                    if self.dialect == Dialect::Rakitzis && !self.structured_data() {
                         eprintln!("rc: {}", error.message);
                     } else {
                         eprintln!("rcrs: {error}");
@@ -1374,8 +1400,7 @@ impl Shell {
         let mut launch_error = None;
         let mut launch = self.jobs.as_ref().map(Jobs::prepare_launch).transpose()?;
         for (i, stage) in stages.iter().enumerate() {
-            let pipe_stdout = connections.get(i).is_some_and(|&(from, _)| from == 1);
-            let process = self.fork_eval_with_stdout_pipe(stage, pipe_stdout, || {
+            let process = self.fork_eval(stage, || {
                 if let Some(launch) = &mut launch {
                     launch.in_child()?;
                 }
@@ -1653,10 +1678,10 @@ impl Shell {
                 let mut names: Vec<_> = self.variables().collect();
                 names.sort();
                 for name in names {
-                    if let Some(values) = self.vars.get(name) {
+                    if !self.describe_typed_binding(&mut output, name)?
+                        && let Some(values) = self.vars.get(name)
+                    {
                         write_variable(&mut output, name, values)?;
-                    } else {
-                        self.describe_typed_binding(&mut output, name)?;
                     }
                 }
             }
@@ -1675,11 +1700,10 @@ impl Shell {
         for name in names {
             let mut found = false;
             if show(b'v') {
-                if let Some(values) = self.lookup(name) {
+                found = self.describe_typed_binding(&mut output, name)?;
+                if !found && let Some(values) = self.lookup(name) {
                     write_variable(&mut output, name, &values)?;
                     found = true;
-                } else {
-                    found = self.describe_typed_binding(&mut output, name)?;
                 }
             }
             if (show(b'f') || flags.contains(&b's') && name.starts_with(b"sig"))
@@ -1938,18 +1962,21 @@ impl Shell {
                     .iter()
                     .find_map(|path| std::fs::read(path).ok())
                     .ok_or_else(|| Error::eval("cannot open sourced file"))?;
-                let previous = self.vars.insert(b"*".to_vec(), args.to_vec());
-                let zero = (self.dialect == Dialect::Rakitzis)
-                    .then(|| self.vars.insert(b"0".to_vec(), vec![file.clone()]))
-                    .flatten();
+                let previous = self.binding(b"*");
+                self.assign(b"*".to_vec(), args.to_vec());
+                let zero = (self.dialect == Dialect::Rakitzis).then(|| {
+                    let previous = self.binding(b"0");
+                    self.assign(b"0".to_vec(), vec![file.clone()]);
+                    previous
+                });
                 let result = if interactive {
                     self.run_interactive_source(&source)
                 } else {
                     self.run_source(&source)
                 };
-                self.restore(b"*".to_vec(), previous);
-                if self.dialect == Dialect::Rakitzis {
-                    self.restore(b"0".to_vec(), zero);
+                self.restore_binding(b"*".to_vec(), previous);
+                if let Some(zero) = zero {
+                    self.restore_binding(b"0".to_vec(), zero);
                 }
                 result?;
             }

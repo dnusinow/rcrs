@@ -1,10 +1,11 @@
 use super::{Bytes, Field, Shell, Values, Word, glob, only_assignments, select};
-use crate::core::syntax::{BindSource, Command, Op};
+use crate::core::syntax::{Command, Op, WordKind};
 use crate::core::{Dialect, Error};
 use crate::data::{Value, operations};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::rc::Rc;
 
@@ -18,15 +19,91 @@ impl Argument {
     pub(super) fn bytes(&self) -> Result<&[u8], Error> {
         match self {
             Self::Word(word) => Ok(word.as_bytes()),
-            Self::Value(_) => Err(Error::eval(
-                "structured value requires explicit word projection",
-            )),
+            Self::Value(value) => word_bytes(value)
+                .ok_or_else(|| Error::eval("structured value requires explicit word projection")),
         }
     }
 }
 
 type Slots = Vec<Argument>;
 type TypedHandler = Box<dyn FnMut(&mut Shell, &[Argument]) -> Option<i32>>;
+
+fn word_bytes(value: &Value) -> Option<&[u8]> {
+    match value {
+        Value::String(word) => Some(word.as_bytes()),
+        Value::Bytes(word) => Some(word),
+        _ => None,
+    }
+}
+
+fn value_argument(value: Value) -> Argument {
+    match value {
+        Value::String(word) => Argument::Word(word.into()),
+        Value::Bytes(word) => Argument::Word(OsString::from_vec(word)),
+        value => Argument::Value(value),
+    }
+}
+
+pub(super) fn flat_words(items: &[Value]) -> Result<Values, Error> {
+    items
+        .iter()
+        .map(|value| {
+            word_bytes(value)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| Error::eval("structured value requires explicit word projection"))
+        })
+        .collect()
+}
+
+pub(super) fn byte_arguments(slots: &[Argument]) -> Result<Values, Error> {
+    let mut words = Vec::new();
+    for slot in slots {
+        match slot {
+            Argument::Value(Value::Vector(values)) => words.extend(flat_words(values)?),
+            argument => words.push(argument.bytes()?.to_vec()),
+        }
+    }
+    Ok(words)
+}
+
+fn into_value(argument: Argument) -> Value {
+    match argument {
+        Argument::Word(word) => match word.into_string() {
+            Ok(text) => Value::String(text),
+            Err(word) => Value::Bytes(word.into_vec()),
+        },
+        Argument::Value(value) => value,
+    }
+}
+
+pub(super) fn list_value(slots: Slots) -> Value {
+    Value::Vector(slots.into_iter().map(into_value).collect())
+}
+
+fn flatten_value(value: &Value, words: &mut Values) -> Result<(), Error> {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        if let Value::Vector(items) = value {
+            pending.extend(items.iter().rev());
+        } else if let Some(word) = word_bytes(value) {
+            words.push(word.to_vec());
+        } else {
+            return Err(Error::eval("list flattening requires string leaves"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn flatten_arguments(values: &[Argument]) -> Result<Values, Error> {
+    let mut words = Vec::new();
+    for slot in values {
+        match slot {
+            Argument::Word(word) => words.push(word.as_bytes().to_vec()),
+            Argument::Value(value) => flatten_value(value, &mut words)?,
+        }
+    }
+    Ok(words)
+}
 
 #[derive(Default)]
 pub(super) struct Structured {
@@ -36,6 +113,7 @@ pub(super) struct Structured {
     command_globals: Vec<HashMap<Bytes, u64>>,
     interactive: bool,
     pub(super) result: Option<Value>,
+    result_span: Option<Range<usize>>,
     hook: Option<TypedHandler>,
 }
 
@@ -169,12 +247,25 @@ impl Shell {
     }
 
     pub fn take_data_result(&mut self) -> Option<Value> {
-        self.structured.as_mut()?.result.take()
+        let state = self.structured.as_mut()?;
+        state.result_span = None;
+        state.result.take()
     }
 
     pub(crate) fn set_data_result(&mut self, value: Value) {
         if let Some(state) = &mut self.structured {
+            state.result_span = None;
             state.result = Some(value);
+        }
+    }
+
+    pub(super) fn mark_data_result(&mut self, words: &[Word]) {
+        if let Some(state) = &mut self.structured
+            && state.result.is_some()
+            && state.result_span.is_none()
+            && let (Some(first), Some(last)) = (words.first(), words.last())
+        {
+            state.result_span = Some(first.span.start..last.span.end);
         }
     }
 
@@ -191,15 +282,21 @@ impl Shell {
         if let Some(state) = &mut self.structured {
             state.interactive = false;
             state.result = None;
+            state.result_span = None;
             state.hook = None;
         }
     }
 
     pub(super) fn ensure_consumed(&mut self) -> Result<(), Error> {
-        if self.take_data_result().is_some() {
-            return Err(Error::eval(
-                "unconsumed structured value: bind with :=, emit it, or use data discard",
-            ));
+        if let Some(state) = &mut self.structured
+            && state.result.take().is_some()
+        {
+            let message =
+                "unconsumed structured value: use a data pipe, emit it, or use data discard";
+            return Err(match state.result_span.take() {
+                Some(span) => Error::new(span, message),
+                None => Error::eval(message),
+            });
         }
         Ok(())
     }
@@ -244,7 +341,7 @@ impl Shell {
             return Ok(false);
         }
         output.write_all(&super::format::quote_word(name))?;
-        output.write_all(b" = ")?;
+        output.write_all(b"=")?;
         for (index, argument) in arguments.iter().enumerate() {
             if index > 0 {
                 output.write_all(b" ")?;
@@ -387,7 +484,7 @@ impl Shell {
         })
     }
 
-    fn binding(&self, name: &[u8]) -> (Option<Values>, Option<Slots>) {
+    pub(super) fn binding(&self, name: &[u8]) -> (Option<Values>, Option<Slots>) {
         (
             self.vars.get(name).cloned(),
             self.structured
@@ -396,13 +493,14 @@ impl Shell {
         )
     }
 
-    fn restore_binding(&mut self, name: Bytes, old: (Option<Values>, Option<Slots>)) {
+    pub(super) fn restore_binding(&mut self, name: Bytes, old: (Option<Values>, Option<Slots>)) {
         self.restore(name.clone(), old.0);
-        let bindings = &mut self.structured.as_mut().expect("structured mode").bindings;
-        if let Some(values) = old.1 {
-            bindings.insert(name, values);
-        } else {
-            bindings.remove(&name);
+        if let Some(state) = &mut self.structured {
+            if let Some(values) = old.1 {
+                state.bindings.insert(name, values);
+            } else {
+                state.bindings.remove(&name);
+            }
         }
     }
 
@@ -411,7 +509,25 @@ impl Shell {
             .iter()
             .any(|value| matches!(value, Argument::Value(_)))
         {
-            self.vars.remove(&name);
+            // Retain the shape of an explicit flat list and keep its ordinary
+            // rc representation available to path lookup and environment export.
+            if name != b"*"
+                && let [Argument::Value(Value::Vector(items))] = values.as_slice()
+                && let Ok(words) = flat_words(items)
+            {
+                self.assign(name.clone(), words);
+            } else {
+                self.vars.remove(&name);
+                let pair: &[u8] = match name.as_slice() {
+                    b"path" => b"PATH",
+                    b"PATH" => b"path",
+                    _ => b"",
+                };
+                if !pair.is_empty() {
+                    self.vars.remove(pair);
+                    self.structured.as_mut().unwrap().bindings.remove(pair);
+                }
+            }
             self.structured
                 .as_mut()
                 .expect("structured mode")
@@ -437,7 +553,15 @@ impl Shell {
         value: &Word,
         body: Option<&Command>,
     ) -> Result<(), Error> {
-        let slots = self.typed_arguments(std::slice::from_ref(value))?;
+        let mut slots = self.typed_arguments(std::slice::from_ref(value))?;
+        if slots.len() != 1 || matches!(value.kind, WordKind::Variable(Op::Flatten, ..)) {
+            slots = vec![Argument::Value(list_value(slots))];
+        }
+        if name == b"*"
+            && let [Argument::Value(Value::Vector(items))] = slots.as_slice()
+        {
+            slots = items.iter().cloned().map(value_argument).collect();
+        }
         if let Some(body) = body.filter(|body| !only_assignments(body)) {
             let previous = self.binding(&name);
             let paired = match name.as_slice() {
@@ -466,36 +590,6 @@ impl Shell {
         Ok(())
     }
 
-    pub(super) fn bind_value(&mut self, name: &[u8], source: &BindSource) -> Result<(), Error> {
-        let result = match source {
-            BindSource::Literal(word) => {
-                let arguments = self.typed_arguments(std::slice::from_ref(word))?;
-                match arguments.as_slice() {
-                    [Argument::Value(value)] => Ok(value.clone()),
-                    _ => Err(Error::eval("binding requires one structured value")),
-                }
-            }
-            BindSource::Call(command) => self
-                .eval_mode(command, true)
-                .and_then(|()| self.require_result()),
-        };
-        match result {
-            Ok(value) => {
-                self.assign_slots(name.to_vec(), vec![Argument::Value(value)]);
-                self.set_status(0);
-            }
-            Err(error) => {
-                self.take_data_result();
-                eprintln!("rcrs: {error}");
-                if self.status == 0 {
-                    self.set_status(1);
-                }
-            }
-        }
-        self.errexit();
-        Ok(())
-    }
-
     fn require_result(&mut self) -> Result<Value, Error> {
         let value = self.take_data_result();
         if self.status != 0 {
@@ -521,10 +615,18 @@ impl Shell {
         mut values: Slots,
         operator: Op,
         index: Option<&[Word]>,
+        positional_list: bool,
     ) -> Result<Vec<Field>, Error> {
+        let mut list = positional_list || values.len() > 1;
+        if !positional_list && let [Argument::Value(Value::Vector(items))] = values.as_slice() {
+            list = true;
+            values = items.iter().cloned().map(value_argument).collect();
+        }
         if let Some(indices) = index {
+            let indices = self.arguments(indices)?;
+            list = !matches!(indices.as_slice(), [index] if !index.contains(&b'-'));
             let mut selected = Vec::new();
-            for index in self.arguments(indices)? {
+            for index in indices {
                 select(&index, &values, &mut selected)?;
             }
             values = selected;
@@ -535,20 +637,73 @@ impl Shell {
                 false,
             )]);
         }
-        if operator == Op::Join {
-            let bytes = values
-                .iter()
-                .map(Argument::bytes)
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(vec![Field::new(bytes.join(&b' '), false)]);
+        if matches!(operator, Op::Join | Op::Flatten) {
+            let mut words = flatten_arguments(&values)?;
+            if operator == Op::Join {
+                words = vec![words.join(&b' ')];
+            }
+            return Ok(words
+                .into_iter()
+                .map(|word| Field::new(word, false))
+                .collect());
+        }
+        if list {
+            return Ok(vec![Field::typed(list_value(values))]);
         }
         Ok(values
             .into_iter()
             .map(|slot| match slot {
                 Argument::Word(word) => Field::new(word.into_vec(), false),
-                Argument::Value(value) => Field::typed(value),
+                Argument::Value(value) => match word_bytes(&value) {
+                    Some(bytes) => Field::new(bytes.to_vec(), false),
+                    None => Field::typed(value),
+                },
             })
             .collect())
+    }
+
+    pub(super) fn dictionary(&mut self, pairs: &[(Word, Word)]) -> Result<Value, Error> {
+        let mut entries = Vec::with_capacity(pairs.len());
+        let mut keys = HashSet::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            let key_args = self.typed_arguments(std::slice::from_ref(key))?;
+            let [Argument::Word(key_arg)] = key_args.as_slice() else {
+                return Err(Error::new(
+                    key.span.clone(),
+                    "dictionary key must be one string",
+                ));
+            };
+            let key_text = key_arg
+                .to_str()
+                .ok_or_else(|| Error::new(key.span.clone(), "dictionary key must be UTF-8"))?;
+            if !keys.insert(key_text.to_owned()) {
+                return Err(Error::new(
+                    key.span.clone(),
+                    format!("duplicate dictionary key {key_text:?}"),
+                ));
+            }
+            let mut values = self.typed_arguments(std::slice::from_ref(value))?;
+            let value = if values.len() == 1 {
+                into_value(values.pop().unwrap())
+            } else {
+                list_value(values)
+            };
+            entries.push((key_text.to_owned(), value));
+        }
+        Ok(Value::Dict(entries))
+    }
+
+    pub(super) fn iteration_arguments(&mut self, words: &[Word]) -> Result<Slots, Error> {
+        let mut args = Vec::new();
+        for argument in self.typed_arguments(words)? {
+            match argument {
+                Argument::Value(Value::Vector(items)) => {
+                    args.extend(items.into_iter().map(value_argument))
+                }
+                other => args.push(other),
+            }
+        }
+        Ok(args)
     }
 
     pub(super) fn shift_data(&mut self, count: usize) -> Result<bool, Error> {
@@ -585,6 +740,32 @@ impl Shell {
     }
 
     pub(super) fn execute_data(&mut self, arguments: &[Argument], tail: bool) -> Result<(), Error> {
+        let normalized;
+        let arguments = if matches!(arguments.first(), Some(Argument::Value(Value::Vector(_)))) {
+            let mut operands = arguments.iter();
+            let mut command = Vec::new();
+            for first in operands.by_ref() {
+                match first {
+                    Argument::Value(Value::Vector(items)) => {
+                        command.extend(
+                            flat_words(items)?
+                                .into_iter()
+                                .map(|word| Argument::Word(OsString::from_vec(word))),
+                        );
+                        if command.is_empty() {
+                            continue;
+                        }
+                    }
+                    first => command.push(first.clone()),
+                }
+                break;
+            }
+            command.extend(operands.cloned());
+            normalized = command;
+            &normalized
+        } else {
+            arguments
+        };
         let Some((command, args)) = arguments.split_first() else {
             return Ok(());
         };
@@ -619,11 +800,53 @@ impl Shell {
         if self.structured_builtin(command, args)? {
             return Ok(());
         }
-        let words = arguments
-            .iter()
-            .map(|arg| arg.bytes().map(<[u8]>::to_vec))
-            .collect::<Result<Vec<_>, _>>()?;
+        let words = byte_arguments(arguments)?;
         self.execute(&words, tail)
+    }
+
+    pub(super) fn eval_data_pipe(&mut self, command: &Command) -> Result<(), Error> {
+        fn stages<'a>(command: &'a Command, out: &mut Vec<&'a Command>) {
+            if let Command::DataPipe(left, right) = command {
+                stages(left, out);
+                stages(right, out);
+            } else {
+                out.push(command);
+            }
+        }
+        let mut commands = Vec::new();
+        stages(command, &mut commands);
+        let mut incoming = None;
+        let last = commands.len() - 1;
+        for (index, stage) in commands.into_iter().enumerate() {
+            let Command::Simple(words, redirections) = stage else {
+                return Err(Error::eval("data pipe requires simple commands"));
+            };
+            let mut arguments = self.typed_arguments(words)?;
+            if arguments.iter().all(|argument| {
+                matches!(argument, Argument::Value(Value::Vector(items)) if items.is_empty())
+            }) {
+                return Err(Error::eval("data pipe stage has no command"));
+            }
+            if let Some(value) = incoming.take() {
+                arguments.push(value_argument(value));
+            }
+            let saved = self.redirect(redirections)?;
+            self.execute_data(&arguments, false)?;
+            self.mark_data_result(words);
+            drop(saved);
+            self.errexit();
+            if !matches!(self.flow, super::Flow::Normal) {
+                break;
+            }
+            if index != last {
+                if self.status != 0 {
+                    self.take_data_result();
+                    break;
+                }
+                incoming = Some(self.require_result()?);
+            }
+        }
+        Ok(())
     }
 
     fn structured_builtin(&mut self, command: &[u8], args: &[Argument]) -> Result<bool, Error> {
@@ -636,7 +859,7 @@ impl Shell {
                     return Err(Error::eval("yield requires one value"));
                 };
                 let value = operations::as_value(argument).map_err(Error::eval)?;
-                self.structured.as_mut().expect("structured mode").result = Some(value);
+                self.set_data_result(value);
                 self.set_status(0);
                 self.flow = super::Flow::Return;
             }
@@ -654,7 +877,7 @@ impl Shell {
                     operations::operate(command, values, |id, args| self.callback(id, args))
                 }
                 .map_err(Error::eval)?;
-                self.structured.as_mut().expect("structured mode").result = Some(result);
+                self.set_data_result(result);
                 self.set_status(0);
             }
             _ => return Ok(false),
@@ -727,12 +950,16 @@ fn uses_structured(command: &Command) -> bool {
     fn word_depends_on_data(word: &Word) -> bool {
         use super::WordKind::*;
         match &word.kind {
-            Data(_) | Lambda(_) | Words(_) => true,
+            Data(_) | Dict(_) | Lambda(_) | Words(_) => true,
             Literal(..) => false,
-            List(words) => words.iter().any(word_depends_on_data),
+            List(words) => words
+                .iter()
+                .any(|word| matches!(word.kind, List(_)) || word_depends_on_data(word)),
             Concat(left, right) => word_depends_on_data(left) || word_depends_on_data(right),
-            Variable(_, name, indices) => {
-                word_depends_on_data(name) || indices.iter().flatten().any(word_depends_on_data)
+            Variable(operator, name, indices) => {
+                *operator == Op::Flatten
+                    || word_depends_on_data(name)
+                    || indices.iter().flatten().any(word_depends_on_data)
             }
             Substitute(separator, body) => {
                 separator.as_deref().is_some_and(word_depends_on_data) || uses_structured(body)
@@ -751,7 +978,7 @@ fn uses_structured(command: &Command) -> bool {
     let optional_command =
         |body: &Option<Box<Command>>| body.as_deref().is_some_and(uses_structured);
     match command {
-        Command::Bind(..) => true,
+        Command::DataPipe(..) => true,
         Command::Simple(args, redirs) => {
             let typed_builtin = |word: &Word| {
                 matches!(&word.kind, super::WordKind::Literal(name, _) if
@@ -802,10 +1029,10 @@ mod tests {
         let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
         shell.set_structured_data(true);
         shell
-            .run(b"f := :fn { yield kept }; outer := :fn { yield :fn { value := $f; yield $value } }; alias := outer")
+            .run(b"f=:fn { yield kept }; outer=:fn { yield :fn { value=$f; yield $value } }; fn keep { alias=$1 }; outer :| keep")
             .unwrap();
-        assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 3);
-        shell.run(b"outer=(); f=(); result := $alias").unwrap();
+        assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 4);
+        shell.run(b"outer=(); f=(); keep=()").unwrap();
         assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 2);
         shell.run(b"alias=()").unwrap();
         assert!(shell.structured.as_ref().unwrap().functions.is_empty());
