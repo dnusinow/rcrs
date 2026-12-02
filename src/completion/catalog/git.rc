@@ -1,0 +1,212 @@
+# Git completion rules and descriptions.
+fn git-subcommands {
+    comp-item add subcommands 'Stage changes' space
+    comp-item bisect subcommands 'Find a commit that introduced a change' space
+    comp-item blame subcommands 'Show who last changed each line' space
+    comp-item branch subcommands 'List or manage branches' space
+    comp-item checkout subcommands 'Switch branches or restore paths' space
+    comp-item cherry-pick subcommands 'Apply the changes from a commit' space
+    comp-item clean subcommands 'Remove untracked files' space
+    comp-item clone subcommands 'Copy a repository' space
+    comp-item commit subcommands 'Record changes' space
+    comp-item config subcommands 'Read or change configuration' space
+    comp-item diff subcommands 'Show differences' space
+    comp-item fetch subcommands 'Download refs and objects' space
+    comp-item grep subcommands 'Search tracked files' space
+    comp-item init subcommands 'Create a repository' space
+    comp-item log subcommands 'Show commit history' space
+    comp-item merge subcommands 'Combine histories' space
+    comp-item mv subcommands 'Move a tracked path' space
+    comp-item pull subcommands 'Fetch and integrate changes' space
+    comp-item push subcommands 'Send refs and objects' space
+    comp-item rebase subcommands 'Replay commits on another base' space
+    comp-item remote subcommands 'Manage remote repositories' space
+    comp-item reset subcommands 'Reset the index or HEAD' space
+    comp-item restore subcommands 'Restore paths' space
+    comp-item revert subcommands 'Reverse the changes from a commit' space
+    comp-item rm subcommands 'Remove tracked paths' space
+    comp-item show subcommands 'Show an object' space
+    comp-item stash subcommands 'Save working-tree changes' space
+    comp-item status subcommands 'Show working-tree status' space
+    comp-item switch subcommands 'Switch branches' space
+    comp-item tag subcommands 'List or manage tags' space
+    comp-item worktree subcommands 'Manage linked working trees' space
+}
+
+fn git-global-options {
+    comp-item --help options 'Show command help' space
+    comp-item --version options 'Print the Git version' space
+    comp-item --git-dir options 'Use the given repository directory' space
+    comp-item --work-tree options 'Use the given work tree' space
+    comp-item -C options 'Run from a different directory' space
+    comp-item -c options 'Set configuration for this invocation' space
+}
+
+fn git-options {
+    switch ($1) {
+    case status
+        comp-item --branch options 'Show branch and tracking information' space
+        comp-item --ignored options 'Show ignored files' space
+        comp-item --long options 'Show status in long format' space
+        comp-item --porcelain options 'Use stable script output' space
+        comp-item --short options 'Use compact output' space
+        comp-item --untracked-files options 'Configure display of untracked files' space
+        comp-item -b options 'Show branch information' space
+        comp-item -s options 'Use compact output' space
+    case add
+        comp-group options --all --dry-run --force --interactive --patch --update -A -f -n -p -u
+    case branch
+        comp-group options --all --contains --delete --list --move --remotes --show-current -a -d -D \
+            -m -r
+    case checkout
+        comp-group options --detach --force --orphan --patch --track -b -B -f -p -t
+    case clone
+        comp-group options --bare --branch --depth --filter --recurse-submodules --single-branch -b
+    case commit
+        comp-group options --all --amend --dry-run --message --no-edit --signoff --verbose -a -m -s \
+            -v
+    case diff
+        comp-group options --cached --check --color --name-only --name-status --staged --stat \
+            --word-diff
+    case fetch
+        comp-group options --all --depth --dry-run --force --prune --tags -p
+    case log
+        comp-group options --all --author --decorate --format --graph --max-count --oneline --since \
+            --stat --until -n -p
+    case merge
+        comp-group options --abort --continue --ff-only --no-ff --squash
+    case pull
+        comp-group options --ff-only --no-rebase --prune --rebase --tags
+    case push
+        comp-group options --all --delete --dry-run --force-with-lease --set-upstream --tags -u
+    case rebase
+        comp-group options --abort --continue --interactive --onto --skip -i
+    case restore
+        comp-group options --patch --source --staged --worktree -p -s -S -W
+    case switch
+        comp-group options --create --detach --force-create --orphan --track -c -C -t
+    case tag
+        comp-group options --annotate --delete --list --message --sign -a -d -l -m
+    case *
+        comp-group options --help
+    }
+}
+
+fn git-refs {
+    groups=(refs/heads refs/remotes)
+    if (~ $1 all) groups=($groups refs/tags)
+    prefix=words{comp-glob-prefix $comp_prefix}
+    patterns=()
+    for (group in $groups) {
+        if (~ $prefix '' || { ~ $1 all && ~ HEAD $comp_prefix^* }) {
+            patterns=($patterns $group)
+        }
+        if not {
+            patterns=($patterns $group^/^$prefix^'*' $group^/^$prefix^'*/**')
+        }
+    }
+    refs=words{comp-run line git $repository for-each-ref '--count=512' '--format=%(refname)' $patterns}
+    for (ref in $refs) {
+        switch ($ref) {
+        case refs/heads/*
+            comp-item words{comp-drop-prefix refs/heads/ $ref} branches '' space
+        case refs/remotes/*/HEAD
+        case refs/remotes/*
+            comp-item words{comp-drop-prefix refs/remotes/ $ref} 'remote branches' '' space
+        case refs/tags/*
+            comp-item words{comp-drop-prefix refs/tags/ $ref} tags '' space
+        }
+    }
+    if (~ $1 all && ! ~ $#refs 0 && ~ HEAD $comp_prefix^*) comp-item HEAD '' '' space
+}
+
+fn git-remotes {
+    comp-group remotes words{comp-run line git $repository remote}
+}
+
+fn git-paths {
+    prefix=words{comp-drop-prefix ./ $comp_prefix}
+    dot=''
+    if (~ $comp_prefix ./*) dot=./
+    escaped=words{comp-glob-prefix $prefix}
+    for (path in words{comp-run nul git $repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
+        if (~ $path $prefix^*) {
+            tail=words{comp-drop-prefix $prefix $path}
+            parts=words{comp-split-first / $tail}
+            candidate=$dot^$prefix^$parts(1)
+            if (~ $#parts 1) comp-item $candidate 'repository paths' '' space
+            if not comp-item $candidate 'repository paths' '' slash
+        }
+    }
+}
+
+comp_env=('GIT_OPTIONAL_LOCKS=0' 'GIT_TERMINAL_PROMPT=0')
+repository=()
+args=$comp_args
+while (~ $args(1) -*) {
+    option=$args(1)
+    args=$args(2-)
+    switch ($option) {
+    case -C -c --git-dir --work-tree --namespace
+        if (~ $#args 0) exit 0
+        if (! ~ $option -c) repository=($repository $option $args(1))
+        args=$args(2-)
+    case -C?* '--git-dir='* '--work-tree='* '--namespace='*
+        repository=($repository $option)
+    }
+}
+
+if (~ $#args 0) {
+    if (~ $comp_prefix -*) git-global-options
+    if not git-subcommands
+    exit 0
+}
+
+subcommand=$args(1)
+args=$args(2-)
+last=''
+if (! ~ $#args 0) last=$args($#args)
+if (~ -- $args) {
+    git-paths
+    exit 0
+}
+if (~ $comp_prefix -*) {
+    git-options $subcommand
+    exit 0
+}
+
+switch ($subcommand) {
+case add rm mv clean
+    git-paths
+case restore
+    if (~ $last -s --source) git-refs all
+    if not git-paths
+case checkout
+    if (! ~ $last -b -B --orphan) git-refs all
+case switch
+    if (! ~ $last -c -C --create --force-create --orphan) git-refs branches
+case branch
+    branches_only=no
+    for (option in $args) {
+        if (~ $option -d -D -m -M --delete --move) branches_only=yes
+    }
+    if (~ $branches_only yes) git-refs branches
+    if not git-refs all
+case cherry-pick diff log merge rebase reset revert show tag
+    git-refs all
+case fetch pull push
+    have_remote=no
+    for (operand in $args) {
+        if (! ~ $operand -*) have_remote=yes
+    }
+    if (~ $have_remote yes) git-refs branches
+    if not git-remotes
+case remote
+    if (~ $#args 0) comp-group subcommands add get-url prune remove rename set-head set-url show update
+    if not if (~ $args(1) get-url prune remove rename set-head set-url show update) git-remotes
+case stash
+    if (~ $#args 0) comp-group subcommands apply branch clear drop list pop push show
+case worktree
+    if (~ $#args 0) comp-group subcommands add list lock move prune remove repair unlock
+}
+exit 0

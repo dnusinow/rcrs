@@ -1,0 +1,174 @@
+//! Host interface for the bundled rcrs completion scripts.
+mod ssh_config;
+
+use super::{Candidate, Context, Environment, Position, Suffix, paths, provider};
+use crate::core::{Dialect, Shell};
+use crate::data::{Value, operations::as_value};
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::process::Command;
+use std::rc::Rc;
+
+const GIT: &[u8] = include_bytes!("catalog/git.rc");
+const SSH: &[u8] = include_bytes!("catalog/ssh.rc");
+const STATIC: &[u8] = include_bytes!("catalog/static.rc");
+
+fn script(ctx: &Context) -> Option<&'static [u8]> {
+    if ctx.position != Position::Argument {
+        return None;
+    }
+    match ctx.command.as_deref()? {
+        "git" => Some(GIT),
+        "ssh" | "scp" => Some(SSH),
+        "cargo" | "gh" | "brew" | "mkdir" | "cp" | "mv" | "rm" | "ls" | "cat" | "grep" | "find"
+        | "docker" | "kubectl" | "npm" | "apt" | "dnf" => Some(STATIC),
+        _ => None,
+    }
+}
+
+pub(super) fn is_dynamic(ctx: &Context) -> bool {
+    ctx.position == Position::Argument
+        && matches!(ctx.command.as_deref(), Some("git" | "ssh" | "scp"))
+}
+
+pub(super) fn candidates(ctx: &Context, env: &Environment) -> Vec<Candidate> {
+    let Some(script) = script(ctx) else {
+        return Vec::new();
+    };
+    let mut shell = Shell::new(Dialect::Plan9Port, "rcrs-completion".into(), Vec::new());
+    shell.discard_imported_functions();
+    shell.set_structured_data(true);
+    shell.set_words(
+        b"comp_command",
+        ctx.command.iter().map(OsString::from).collect(),
+    );
+    shell.set_words(b"comp_prefix", vec![ctx.prefix.as_str().into()]);
+    shell.set_words(
+        b"comp_args",
+        ctx.arguments.iter().map(OsString::from).collect(),
+    );
+    let candidates = Rc::new(RefCell::new(Vec::new()));
+    let output = Rc::clone(&candidates);
+    let env = env.clone();
+    let ctx = ctx.clone();
+    shell.set_data_builtin_handler(move |shell, words| {
+        let (command, args) = words.split_first()?;
+        let Value::String(command) = as_value(command).ok()? else {
+            return None;
+        };
+        if !command.starts_with("comp-") {
+            return None;
+        }
+        let args: Vec<_> = args
+            .iter()
+            .map(|word| match as_value(word) {
+                Ok(Value::String(word)) => Some(word),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        let words: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut result = output.borrow_mut();
+        let value = match (command.as_str(), words.as_slice()) {
+            ("comp-group", [group, values @ ..]) => {
+                result.extend(
+                    values
+                        .iter()
+                        .filter(|value| value.starts_with(&ctx.prefix))
+                        .map(|value| Candidate {
+                            group: Some((*group).into()),
+                            ..Candidate::word(*value)
+                        }),
+                );
+                return Some(0);
+            }
+            ("comp-item", [value, group, description, suffix]) => {
+                let suffix = match *suffix {
+                    "space" => Suffix::Space,
+                    "slash" => Suffix::Slash,
+                    "none" => Suffix::None,
+                    _ => return Some(2),
+                };
+                if value.starts_with(&ctx.prefix) {
+                    result.push(Candidate {
+                        group: (!group.is_empty()).then(|| (*group).into()),
+                        description: (!description.is_empty()).then(|| (*description).into()),
+                        suffix,
+                        ..Candidate::word(*value)
+                    });
+                }
+                return Some(0);
+            }
+            ("comp-paths", []) => {
+                result.extend(paths(&ctx, &env));
+                return Some(0);
+            }
+            ("comp-run", [delimiter @ ("line" | "nul"), program, args @ ..]) => {
+                let mut command = Command::new(program);
+                let path = std::env::join_paths(&env.path).ok()?;
+                command.env("PATH", path).args(args);
+                for entry in shell.variable(b"comp_env").unwrap_or_default() {
+                    if let Some((name, value)) =
+                        entry.to_str().and_then(|entry| entry.split_once('='))
+                    {
+                        command.env(name, value);
+                    }
+                }
+                let output = provider::exchange(&mut command, &[], &env).unwrap_or_default();
+                let separator = if *delimiter == "line" { b'\n' } else { 0 };
+                vector(
+                    output
+                        .split(|&byte| byte == separator)
+                        .filter(|word| !word.is_empty())
+                        .filter_map(|word| std::str::from_utf8(word).ok()),
+                )
+            }
+            ("comp-ssh-config", [] | [_]) => {
+                vector(ssh_config::host_patterns(&env, words.first().copied()))
+            }
+            ("comp-drop-prefix", [prefix, text]) => {
+                Value::String(text.strip_prefix(prefix).unwrap_or(text).into())
+            }
+            ("comp-split-first", [separator, text]) => vector(
+                text.split_once(separator)
+                    .map_or(vec![*text], |(a, b)| vec![a, b]),
+            ),
+            ("comp-split-last", [separator, text]) => vector(
+                text.rsplit_once(separator)
+                    .map_or(vec![*text], |(a, b)| vec![a, b]),
+            ),
+            ("comp-characters", [text]) => vector(text.chars().map(|ch| ch.to_string())),
+            ("comp-glob-prefix", [text]) => {
+                let mut escaped = String::new();
+                for ch in text.chars() {
+                    if "\\*?[]".contains(ch) {
+                        escaped.push('\\');
+                    }
+                    escaped.push(ch);
+                }
+                Value::String(escaped)
+            }
+            ("comp-clean-word", [text]) => {
+                return Some(i32::from(
+                    text.chars().any(|ch| ch.is_whitespace() || ch.is_control()),
+                ));
+            }
+            _ => return Some(2),
+        };
+        shell.set_data_result(value);
+        Some(0)
+    });
+    let status = shell.run(script);
+    if !matches!(status, Ok(0)) {
+        return Vec::new();
+    }
+    std::mem::take(&mut *candidates.borrow_mut())
+}
+
+fn vector(values: impl IntoIterator<Item = impl Into<String>>) -> Value {
+    Value::Vector(
+        values
+            .into_iter()
+            .map(|word| Value::String(word.into()))
+            .collect(),
+    )
+}

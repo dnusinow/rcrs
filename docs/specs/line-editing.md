@@ -1,0 +1,16 @@
+# Line editing
+
+Depends on the [incremental parser](core.md). The editor owns the editable buffer, cursor, keymap and rendering. It returns a submitted command, interrupt, or EOF to the session. The session owns evaluation and decides which prompts, [history](history.md), and [completion](completion.md) providers to use.
+
+## Behavior
+
+- Use UTF-8 byte indices for edit spans and grapheme boundaries for cursor motion and deletion. Measure terminal-cell width independently. Preserve original input across wrapping, terminal resize, wide characters, combining marks, and multiline edits. Define and test a fallback display for non-UTF-8 completion candidates.
+- Enter submits a complete command. Incomplete input inserts a newline and shows the continuation prompt. A definite parse error reports its span without executing the command. On empty input Ctrl-D exits, while on a nonempty buffer it performs forward delete when possible. Ctrl-C clears pending input and gives the session an interrupt outcome.
+- Support configurable Emacs and vi keymaps. Initial actions include word and line movement, insert/delete, kill/yank, undo, history navigation and incremental search. Vi mode includes insert and normal modes, mode indication, and modal movement/deletion. Paste inserts text without submission. Menus and search overlays can be canceled while preserving the edit.
+- Acquire raw input mode only while editing, restore terminal settings on suspension, exit and foreground handoff, and redraw when [job notifications](job-control.md) arrive. Nonterminal invocation uses the script entry point. Consume styled [prompt segments](themes.md) and parser spans for syntax highlighting.
+
+## Implementation and acceptance
+
+1. Prototype a Rust editor library against multiline continuation, custom actions, async redraw, and terminal handoff. Adopt the library if it can meet those contracts, otherwise implement the missing interaction behind the editor interface.
+2. Unit-test edit actions and viewport calculations, then add pseudo-terminal tests for resize, paste containing escape sequences and newlines, Emacs and vi actions, Ctrl-C, Ctrl-D, and clean restoration on exit.
+3. In Linux and macOS pseudo-terminals, submit a multiline function, cancel a history search and a completion menu, then run an interactive child and verify the prompt is usable on its return.

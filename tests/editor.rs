@@ -1,0 +1,541 @@
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use rcrs::editor::{Choice, Completion, Keymap, Mode, State};
+
+#[test]
+fn deletes_whole_graphemes() {
+    let mut state = State::new(Keymap::Emacs);
+    state.insert("a🧑‍💻e\u{301}");
+    assert!(state.backspace());
+    assert_eq!(state.source(), "a🧑‍💻");
+    assert!(state.backspace());
+    assert_eq!(state.source(), "a");
+}
+
+#[test]
+fn vi_mode_starts_in_insert() {
+    let state = State::new(Keymap::Vi);
+    assert_eq!(state.mode(), Mode::ViInsert);
+}
+
+#[test]
+fn completion_replaces_only_its_word() {
+    let mut state = State::new(Keymap::Emacs);
+    state.insert("echo he after");
+    let menu = Completion {
+        replace: 5..7,
+        common: None,
+        choices: vec![Choice {
+            value: "'hello there'".into(),
+            display: "hello there".into(),
+            description: None,
+            group: None,
+        }],
+    };
+    state.apply_completion(&menu, 0);
+    assert_eq!(state.source(), "echo 'hello there' after");
+}
+
+#[test]
+fn editor_pty_child() {
+    use rcrs::editor::{Editor, Hooks, Outcome, Prompt, Validation};
+    use std::mem::MaybeUninit;
+
+    if std::env::var_os("RCRS_TEST_EDITOR_CHILD").is_none() {
+        return;
+    }
+
+    struct TestHooks;
+    impl Hooks for TestHooks {
+        fn prompt(&mut self, continuation: bool, mode: Mode) -> Prompt {
+            Prompt {
+                left: if continuation {
+                    "more> ".to_owned()
+                } else {
+                    format!("{mode:?}> ")
+                },
+                right: "right-prompt".to_owned(),
+            }
+        }
+
+        fn check(&mut self, source: &str) -> Validation {
+            if source.starts_with('{') && !source.ends_with('}') {
+                Validation::Incomplete
+            } else {
+                Validation::Complete
+            }
+        }
+
+        fn history(&mut self) -> Vec<String> {
+            [
+                "echo ALPHA older",
+                "echo alpha\nbeta",
+                "history-entry",
+                "echo alpha\nbeta",
+            ]
+            .map(str::to_owned)
+            .into()
+        }
+
+        fn suggestion(&self, prefix: &str) -> Option<&str> {
+            "echo 'snow 雪' next"
+                .strip_prefix(prefix)
+                .filter(|suffix| !suffix.is_empty())
+        }
+
+        fn complete(&mut self, _: &str, cursor: usize) -> Option<Completion> {
+            Some(Completion {
+                replace: cursor..cursor,
+                common: None,
+                choices: [
+                    "option-a", "option-b", "option-c", "option-d", "option-e", "option-f",
+                    "option-g", "option-h", "option-i", "option-j",
+                ]
+                .into_iter()
+                .map(|value| Choice {
+                    value: value.into(),
+                    display: value.into(),
+                    description: (value == "option-j").then(|| "Remote branch".into()),
+                    group: None,
+                })
+                .collect(),
+            })
+        }
+    }
+
+    fn flags() -> libc::tcflag_t {
+        let mut result = MaybeUninit::<libc::termios>::uninit();
+        // tcgetattr initializes the value on success.
+        assert_eq!(
+            unsafe { libc::tcgetattr(libc::STDIN_FILENO, result.as_mut_ptr()) },
+            0
+        );
+        (unsafe { result.assume_init() }.c_lflag)
+            & (libc::ISIG | libc::ICANON | libc::ECHO | libc::IEXTEN)
+    }
+
+    let initial = flags();
+    let mut editor = Editor::new(Keymap::Vi);
+    editor
+        .set_bindings(&["vi-normal".into(), "H".into(), "beginning-of-line".into()])
+        .unwrap();
+    assert!(
+        editor
+            .set_bindings(&["vi-normal".into(), "H".into(), "missing-action".into()])
+            .is_err()
+    );
+    let mut hooks = TestHooks;
+
+    let submission = editor.read(&mut hooks).unwrap();
+    println!("SUBMISSION={submission:?}");
+    assert_eq!(
+        submission,
+        Outcome::Submitted("{\nfirst\x1b[31m\nsecond}".into())
+    );
+    assert_eq!(flags(), initial);
+
+    let submission = editor.read(&mut hooks).unwrap();
+    println!("VI_RESULT={submission:?}");
+    assert_eq!(submission, Outcome::Submitted("xbc".into()));
+    assert_eq!(flags(), initial);
+
+    let submission = editor.read(&mut hooks).unwrap();
+    println!("FILTER_RESULT={submission:?}");
+    assert_eq!(submission, Outcome::Submitted("option-j".into()));
+    assert_eq!(flags(), initial);
+
+    let submission = editor.read(&mut hooks).unwrap();
+    println!("HISTORY_RESULT={submission:?}");
+    assert_eq!(submission, Outcome::Submitted("echo alpha\nbeta!".into()));
+
+    let submission = editor.read(&mut hooks).unwrap();
+    println!("SUGGESTION_RESULT={submission:?}");
+    assert_eq!(submission, Outcome::Submitted("echo 'snow 雪' next".into()));
+
+    let submission = editor.read(&mut hooks).unwrap();
+    println!("UNACCEPTED_RESULT={submission:?}");
+    assert_eq!(submission, Outcome::Submitted("echo ".into()));
+
+    assert_eq!(editor.read(&mut hooks).unwrap(), Outcome::Interrupted);
+    assert_eq!(flags(), initial);
+    println!("INTERRUPTED_STILL_COOKED");
+
+    assert_eq!(editor.read(&mut hooks).unwrap(), Outcome::Eof);
+    assert_eq!(flags(), initial);
+    println!("EOF_STILL_COOKED");
+}
+
+fn read_until(tty: &mut File, received: &mut Vec<u8>, fragment: &str) -> Vec<u8> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut chunk = [0; 4096];
+    loop {
+        if let Some(index) = received
+            .windows(fragment.len())
+            .position(|window| window == fragment.as_bytes())
+        {
+            return received.drain(..index + fragment.len()).collect();
+        }
+        let mut poll = libc::pollfd {
+            fd: tty.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert!(
+            Instant::now() < deadline,
+            "waiting for {fragment:?}: {:?}",
+            String::from_utf8_lossy(received)
+        );
+        // poll prevents a blocking read when an assertion in the child fails.
+        if unsafe { libc::poll(&mut poll, 1, 20) } > 0 {
+            let count = tty.read(&mut chunk).expect("read editor PTY");
+            assert!(
+                count > 0,
+                "editor PTY closed waiting for {fragment:?}: {:?}",
+                String::from_utf8_lossy(received)
+            );
+            received.extend_from_slice(&chunk[..count]);
+        }
+    }
+}
+
+fn editor_pty() -> (File, File) {
+    let mut master = -1;
+    let mut slave = -1;
+    let mut size = libc::winsize {
+        ws_row: 24,
+        ws_col: 48,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // openpty returns two owned descriptors on success, and size stays live here.
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::addr_of_mut!(size),
+            )
+        },
+        0
+    );
+    unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
+}
+
+#[test]
+fn pty_preserves_paste_and_restores_terminal_modes() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "editor_pty_child", "--nocapture"])
+        .env("RCRS_TEST_EDITOR_CHILD", "1")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "right-prompt");
+        tty.write_all(b"{\r").unwrap();
+        read_until(&mut tty, &mut received, "more> ");
+        tty.write_all(b"\x1b[200~first\x1b[31m\nsecond}\x1b[201~\r")
+            .unwrap();
+        read_until(
+            &mut tty,
+            &mut received,
+            "SUBMISSION=Submitted(\"{\\nfirst\\u{1b}[31m\\nsecond}\")",
+        );
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"abc\x12history\x07\t").unwrap();
+        read_until(&mut tty, &mut received, "option-a");
+        tty.write_all(b"\x06option-b").unwrap();
+        read_until(&mut tty, &mut received, "Filter (1): option-b");
+        tty.write_all(b"\x07").unwrap();
+        tty.write_all(b"\x1b").unwrap();
+        std::thread::sleep(Duration::from_millis(70));
+        read_until(&mut tty, &mut received, "ViNormal> ");
+        tty.write_all(b"Hxi x").unwrap();
+        tty.write_all(b"\x01\x04\r").unwrap();
+        read_until(&mut tty, &mut received, "VI_RESULT=Submitted(\"xbc\")");
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\t").unwrap();
+        read_until(&mut tty, &mut received, "Ctrl-F filter");
+        tty.write_all(b"\x06rEmOtEx").unwrap();
+        read_until(&mut tty, &mut received, "No matches");
+        tty.write_all(b"\r\x7f").unwrap();
+        read_until(&mut tty, &mut received, "Remote branch");
+        tty.write_all(b"\r\r").unwrap();
+        read_until(
+            &mut tty,
+            &mut received,
+            "FILTER_RESULT=Submitted(\"option-j\")",
+        );
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\x12alpha").unwrap();
+        read_until(&mut tty, &mut received, "History (2): alpha");
+        read_until(&mut tty, &mut received, "> echo alpha ↵ beta");
+        tty.write_all(b"\x12").unwrap();
+        read_until(&mut tty, &mut received, "> echo ALPHA older");
+        tty.write_all(b" BETA").unwrap();
+        read_until(&mut tty, &mut received, "History (1): alpha BETA");
+        tty.write_all(b"\r!\r").unwrap();
+        read_until(
+            &mut tty,
+            &mut received,
+            "HISTORY_RESULT=Submitted(\"echo alpha\\nbeta!\")",
+        );
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"echo ").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[2m'snow 雪' next");
+        tty.write_all(b"\x1b[1;3C").unwrap();
+        read_until(&mut tty, &mut received, "echo 'snow 雪'\x1b[0m\x1b[2m next");
+        tty.write_all(b"\x1b[C\r").unwrap();
+        read_until(
+            &mut tty,
+            &mut received,
+            "SUGGESTION_RESULT=Submitted(\"echo 'snow 雪' next\")",
+        );
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"echo ").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[2m'snow 雪' next");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[K\r\n");
+        read_until(
+            &mut tty,
+            &mut received,
+            "UNACCEPTED_RESULT=Submitted(\"echo \")",
+        );
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "INTERRUPTED_STILL_COOKED");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\x04").unwrap();
+        read_until(&mut tty, &mut received, "EOF_STILL_COOKED");
+        assert!(child.wait().unwrap().success());
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn ghostty_marks_commands_and_redraws_the_same_prompt_on_resize() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--rc-compat", "-p"])
+        .env("TERM_PROGRAM", "ghostty")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env_remove("RCRS_TERMINAL_INTEGRATION")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+    let opening = format!("\x1b]133;A;redraw=1;aid={}\x07", child.id());
+    let failed = format!("\x1b]133;D;1;aid={}\x07", child.id());
+    let succeeded = format!("\x1b]133;D;0;aid={}\x07", child.id());
+    let command_start = "\x1b]133;C;\x07";
+    let primary = "\x1b]133;P;k=i\x07";
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        let bytes = read_until(&mut tty, &mut received, primary);
+        let first_prompt = String::from_utf8_lossy(&bytes);
+        assert!(first_prompt.contains("\x1b]7;file://"));
+        assert!(first_prompt.contains(&opening));
+
+        let mut size = libc::winsize {
+            ws_row: 24,
+            ws_col: 60,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // The master updates the same terminal size the editor reads on its tick.
+        assert_eq!(
+            unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCSWINSZ, &mut size) },
+            0
+        );
+        let bytes = read_until(&mut tty, &mut received, primary);
+        assert!(!String::from_utf8_lossy(&bytes).contains(&opening));
+
+        tty.write_all(b"{\r").unwrap();
+        let bytes = read_until(&mut tty, &mut received, "\x1b]133;P;k=s\x07");
+        let continuation = String::from_utf8_lossy(&bytes);
+        assert!(!continuation.contains(&opening));
+        assert!(!continuation.contains(command_start));
+        tty.write_all(b"false}\r").unwrap();
+        let bytes = read_until(&mut tty, &mut received, &failed);
+        assert!(String::from_utf8_lossy(&bytes).contains(command_start));
+
+        read_until(&mut tty, &mut received, primary);
+        tty.write_all(b"echo canceled\x03").unwrap();
+        let bytes = read_until(&mut tty, &mut received, &opening);
+        let canceled = String::from_utf8_lossy(&bytes);
+        assert!(canceled.contains("^C"));
+        assert!(!canceled.contains(command_start));
+        assert!(!canceled.contains("\x1b]133;D;"));
+        read_until(&mut tty, &mut received, primary);
+
+        tty.write_all(b"echo stdout\r").unwrap();
+        let bytes = read_until(&mut tty, &mut received, &succeeded);
+        assert!(String::from_utf8_lossy(&bytes).contains(command_start));
+        read_until(&mut tty, &mut received, primary);
+        tty.write_all(b"\x04").unwrap();
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(stdout, "stdout\n");
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn session_delivers_async_completion_and_drops_stale_results() {
+    use std::fs::{self, File};
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn wait_for(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(
+                Instant::now() < deadline,
+                "interactive completion timed out"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("rcrs-async-completion-{}", std::process::id()));
+    fs::create_dir_all(dir.join("config/rcrs")).unwrap();
+    fs::write(
+        dir.join("config/rcrs/rc"),
+        "complete external echo fast -- /bin/sh provider.sh fast\n\
+         complete external echo stale -- /bin/sh provider.sh stale\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("provider.sh"),
+        "if [ \"$1\" = stale ]; then\n\
+             : >provider-started\n\
+             while [ ! -f provider-release ]; do sleep 0.01; done\n\
+         fi\n\
+         printf 'candidate\\000\\000\\000space\\000'\n",
+    )
+    .unwrap();
+
+    let (mut master, mut slave) = (-1, -1);
+    let mut size = libc::winsize {
+        ws_row: 24,
+        ws_col: 160,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::addr_of_mut!(size),
+            )
+        },
+        0
+    );
+    let (mut tty, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .arg("-i")
+        .current_dir(&dir)
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        fn read_queued(tty: &mut File, received: &mut Vec<u8>) {
+            let mut chunk = [0; 4096];
+            let mut poll = libc::pollfd {
+                fd: tty.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut poll, 1, 20) } > 0 {
+                let count = tty.read(&mut chunk).expect("read completion PTY");
+                assert!(count > 0, "completion PTY closed: {received:?}");
+                received.extend_from_slice(&chunk[..count]);
+            }
+        }
+        fn read_until(tty: &mut File, received: &mut Vec<u8>, fragment: &str) {
+            wait_for(|| {
+                if let Some(index) = received
+                    .windows(fragment.len())
+                    .position(|bytes| bytes == fragment.as_bytes())
+                {
+                    received.drain(..index + fragment.len());
+                    return true;
+                }
+                read_queued(tty, received);
+                false
+            });
+        }
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"echo fast \t").unwrap();
+        read_until(&mut tty, &mut received, "echo fast candidate");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "fast candidate\r\n");
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"echo stale \t").unwrap();
+        wait_for(|| {
+            read_queued(&mut tty, &mut received);
+            dir.join("provider-started").is_file()
+        });
+        tty.write_all(b"x").unwrap();
+        fs::write(dir.join("provider-release"), "").unwrap();
+        read_until(&mut tty, &mut received, "echo stale x");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "stale x\r\n");
+
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\x04").unwrap();
+        assert!(child.wait().unwrap().success());
+    }));
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    fs::remove_dir_all(dir).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}

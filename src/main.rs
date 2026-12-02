@@ -1,0 +1,378 @@
+mod config;
+mod session;
+
+use rcrs::core::{self, Dialect, Shell};
+use rcrs::history::{History, HistoryConfig};
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str =
+    "Usage: rcrs [--dialect=plan9port|rakitzis] [--rc-compat] [-eIilnpsvx] [-c COMMAND | SCRIPT] [ARG ...]
+       rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --check FILE
+       rcrs --init
+       rcrs --import-zsh-history FILE
+       rcrs --help | --version";
+
+fn main() -> ExitCode {
+    let mut args = env::args_os();
+    let executable = args.next().unwrap_or_else(|| "rcrs".into());
+    let args: Vec<_> = args.collect();
+    if args == ["--version"] {
+        println!("rcrs {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if args == ["--help"] || args == ["-h"] {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match run(executable, &args) {
+        Ok(code) => ExitCode::from(code as u8),
+        Err((status, message)) => {
+            if message.starts_with("rc:") {
+                eprintln!("{message}");
+            } else {
+                eprintln!("rcrs: {message}");
+            }
+            ExitCode::from(status)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    dialect: Option<OsString>,
+    check: bool,
+    structured_data: Option<bool>,
+    interactive: Option<bool>,
+    command: Option<OsString>,
+    flags: Vec<u8>,
+}
+
+fn options<'a>(
+    args: &'a [OsString],
+    inherited: Option<&OsStr>,
+) -> Result<(Options, &'a [OsString]), String> {
+    let mut opts = Options::default();
+    let mut rest = args;
+    while let [arg, tail @ ..] = rest {
+        if arg == "--" {
+            return Ok((opts, tail));
+        }
+        if arg == "-" || !arg.as_bytes().starts_with(b"-") {
+            break;
+        }
+        rest = tail;
+        if arg == "--dialect" {
+            let [name, tail @ ..] = rest else {
+                return Err("--dialect requires a name".into());
+            };
+            opts.dialect = Some(name.clone());
+            rest = tail;
+        } else if let Some(name) = arg.as_bytes().strip_prefix(b"--dialect=") {
+            opts.dialect = Some(OsStr::from_bytes(name).into());
+        } else if arg == "--structured-data" {
+            opts.structured_data = Some(true);
+        } else if arg == "--rc-compat" {
+            opts.structured_data = Some(false);
+        } else if arg == "--check" {
+            let [name] = rest else {
+                return Err("--check requires one file".into());
+            };
+            opts.check = true;
+            return Ok((opts, std::slice::from_ref(name)));
+        } else {
+            let rakitzis = opts.dialect.as_deref().or(inherited) == Some(OsStr::new("rakitzis"));
+            let flags = &arg.as_bytes()[1..];
+            for (index, flag) in flags.iter().enumerate() {
+                match flag {
+                    b'i' => opts.interactive = Some(true),
+                    b'I' => opts.interactive = Some(false),
+                    b'd' | b'e' | b'l' | b'o' | b'p' | b's' | b'v' | b'x' => opts.flags.push(*flag),
+                    b'n' => opts.check = true,
+                    b'c' => {
+                        let attached = &flags[index + 1..];
+                        if !attached.is_empty() {
+                            opts.command = Some(OsStr::from_bytes(attached).into());
+                            return Ok((opts, rest));
+                        }
+                        let [command, tail @ ..] = rest else {
+                            let message = if rakitzis {
+                                "rc: option requires an argument -- c"
+                            } else {
+                                "-c requires a command"
+                            };
+                            return Err(message.into());
+                        };
+                        opts.command = Some(command.clone());
+                        return Ok((opts, tail));
+                    }
+                    _ if rakitzis => return Err(format!("rc: bad option: -{}", char::from(*flag))),
+                    _ => return Err(format!("unknown option {}", arg.to_string_lossy())),
+                }
+            }
+        }
+    }
+    Ok((opts, rest))
+}
+
+fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
+    if args.first().is_some_and(|arg| arg == "--init") {
+        if args.len() != 1 {
+            return Err((2, "--init takes no arguments".into()));
+        }
+        let path = config::path().ok_or_else(|| {
+            (
+                1,
+                "set HOME or XDG_CONFIG_HOME to locate the rc file".into(),
+            )
+        })?;
+        let created =
+            config::init(&path).map_err(|error| (1, format!("{}: {error}", path.display())))?;
+        if created {
+            println!("Created {}", path.display());
+        } else {
+            println!("Using existing configuration at {}", path.display());
+        }
+        return Ok(0);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--import-zsh-history")
+    {
+        let [_, file] = args else {
+            return Err((2, "--import-zsh-history requires one file".into()));
+        };
+        let count = History::new(HistoryConfig::from_env())
+            .import_zsh(Path::new(file))
+            .map_err(|error| (1, format!("history import: {error}")))?;
+        let noun = if count == 1 { "entry" } else { "entries" };
+        println!("Imported {count} Zsh history {noun}.");
+        return Ok(0);
+    }
+    let inherited = env::var_os("RCRS_DIALECT");
+    let (opts, operands) = options(args, inherited.as_deref()).map_err(|message| (2, message))?;
+    let dialect = match opts.dialect.as_deref().or(inherited.as_deref()) {
+        None => Dialect::Plan9Port,
+        Some(name) if name == "plan9port" => Dialect::Plan9Port,
+        Some(name) if name == "rakitzis" => Dialect::Rakitzis,
+        Some(name) => return Err((2, format!("unknown dialect {}", name.to_string_lossy()))),
+    };
+
+    let structured_data = opts
+        .structured_data
+        .unwrap_or_else(|| env::var_os("RCRS_COMPAT").as_deref() != Some(OsStr::new("1")));
+    let terminal = io::stdin().is_terminal();
+    let stdin_flag = dialect == Dialect::Rakitzis && opts.flags.contains(&b's');
+    let interactive = !opts.check
+        && opts.command.is_none()
+        && opts
+            .interactive
+            .unwrap_or(terminal && (operands.is_empty() || stdin_flag));
+    if interactive {
+        let file = if stdin_flag { None } else { operands.first() };
+        let argv0 = file.cloned().unwrap_or(executable);
+        let positional = if file.is_some() {
+            &operands[1..]
+        } else {
+            operands
+        };
+        let editing = terminal && file.is_none();
+        let mut shell = new_shell(
+            dialect,
+            argv0,
+            positional.to_vec(),
+            &opts.flags,
+            structured_data,
+        );
+        if editing {
+            shell
+                .set_terminal(Some(libc::STDIN_FILENO))
+                .map_err(|error| (1, error.to_string()))?;
+        }
+        let session = session::Session::new(&mut shell, editing);
+        if editing && !opts.flags.contains(&b'p') {
+            session.startup(&mut shell);
+        }
+        if shell.exited() {
+            return shell
+                .finish()
+                .map_err(|error| shell_error(dialect, error, true));
+        }
+        let result = if editing {
+            session.edit(&mut shell)
+        } else if let Some(path) = file.filter(|path| *path != "-") {
+            let file = fs::File::open(path)
+                .map_err(|error| (1, format!("{}: {error}", path.to_string_lossy())))?;
+            session.read(&mut shell, BufReader::new(file))
+        } else {
+            session.read(&mut shell, BufReader::with_capacity(1, ScriptStdin))
+        };
+        let status = result.map_err(|error| (1, error.to_string()))?;
+        if status != shell.status() {
+            shell.set_status(status);
+        }
+        return shell
+            .finish()
+            .map_err(|error| shell_error(dialect, error, true));
+    }
+
+    if !opts.check
+        && opts.command.is_none()
+        && (stdin_flag || operands.is_empty() || operands.first().is_some_and(|arg| arg == "-"))
+    {
+        let positional = if stdin_flag || operands.is_empty() {
+            operands
+        } else {
+            &operands[1..]
+        };
+        let mut shell = new_shell(
+            dialect,
+            executable,
+            positional.to_vec(),
+            &opts.flags,
+            structured_data,
+        );
+        run_stdin(&mut shell, opts.flags.contains(&b'v'))?;
+        return shell
+            .finish()
+            .map_err(|error| shell_error(dialect, error, false));
+    }
+
+    let command_mode = opts.command.is_some();
+    let (argv0, positional, source) = if let Some(command) = opts.command {
+        (executable, operands, command.as_bytes().to_vec())
+    } else if stdin_flag {
+        let source = stdin_source().map_err(|error| (1, error.to_string()))?;
+        (executable, operands, source)
+    } else if let Some((file, positional)) = operands.split_first() {
+        let source = if file == "-" {
+            stdin_source().map_err(|error| (1, error.to_string()))?
+        } else {
+            fs::read(file).map_err(|error| (1, format!("{}: {error}", file.to_string_lossy())))?
+        };
+        (file.clone(), positional, source)
+    } else {
+        let source = stdin_source().map_err(|error| (1, error.to_string()))?;
+        (executable, operands, source)
+    };
+
+    if opts.check {
+        core::syntax::check_with_data(&source, dialect, structured_data)
+            .map_err(|error| (1, error.to_string()))?;
+        Ok(0)
+    } else {
+        let mut shell = new_shell(
+            dialect,
+            argv0,
+            positional.to_vec(),
+            &opts.flags,
+            structured_data,
+        );
+        shell.set_flag(b'c', command_mode);
+        if opts.flags.contains(&b'v') {
+            let _ = io::stderr().write_all(&source);
+        }
+        shell
+            .run(&source)
+            .map_err(|error| shell_error(dialect, error, opts.interactive == Some(true)))?;
+        shell
+            .finish()
+            .map_err(|error| shell_error(dialect, error, false))
+    }
+}
+
+fn new_shell(
+    dialect: Dialect,
+    argv0: OsString,
+    positional: Vec<OsString>,
+    flags: &[u8],
+    structured_data: bool,
+) -> Shell {
+    let mut shell = Shell::new(dialect, argv0, positional);
+    shell.set_structured_data(structured_data);
+    for flag in flags {
+        shell.set_flag(*flag, true);
+    }
+    shell
+}
+
+fn shell_error(dialect: Dialect, error: core::Error, interactive: bool) -> (u8, String) {
+    if dialect == Dialect::Rakitzis {
+        (1, format!("rc: {}", error.rakitzis_message(interactive)))
+    } else {
+        (1, error.to_string())
+    }
+}
+
+fn run_stdin(shell: &mut Shell, verbose: bool) -> Result<i32, (u8, String)> {
+    let mut input = BufReader::with_capacity(1, ScriptStdin);
+    let mut source = Vec::new();
+    let mut status = shell.status();
+    loop {
+        let prev_len = source.len();
+        let consumed = input
+            .read_until(b'\n', &mut source)
+            .map_err(|error| (1, error.to_string()))?;
+        if consumed == 0 && source.is_empty() {
+            return Ok(status);
+        }
+        if verbose {
+            let _ = io::stderr().write_all(&source[prev_len..]);
+        }
+        match core::syntax::check_with_data(&source, shell.dialect(), shell.structured_data()) {
+            Err(error) if error.is_incomplete() && consumed > 0 => continue,
+            Err(error) => return Err(shell_error(shell.dialect(), error, false)),
+            Ok(()) => {}
+        }
+        status = shell
+            .run(&source)
+            .map_err(|error| shell_error(shell.dialect(), error, false))?;
+        if shell.exited() || consumed == 0 {
+            return Ok(status);
+        }
+        source.clear();
+    }
+}
+
+struct ScriptStdin;
+
+impl Read for ScriptStdin {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let read =
+                unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if read >= 0 {
+                return Ok(read as usize);
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => {
+                    let mut fd = libc::pollfd {
+                        fd: libc::STDIN_FILENO,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    if unsafe { libc::poll(&mut fd, 1, -1) } < 0 {
+                        let error = io::Error::last_os_error();
+                        if error.kind() != io::ErrorKind::Interrupted {
+                            return Err(error);
+                        }
+                    }
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+}
+
+fn stdin_source() -> io::Result<Vec<u8>> {
+    let mut source = Vec::new();
+    io::stdin().read_to_end(&mut source)?;
+    Ok(source)
+}

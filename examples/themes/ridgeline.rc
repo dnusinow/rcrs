@@ -1,0 +1,14 @@
+# An rcrs demo inspired by Powerlevel10k's multiline and right-side layouts.
+# https://github.com/romkatv/powerlevel10k
+theme define ridgeline (
+    -- style directory fg cyan attr bold
+    -- style branch fg yellow
+    -- style alert fg bright-red attr bold
+    -- style accent fg bright-blue
+    -- segment primary cwd components 3 style directory
+    -- segment primary git prefix '  git:' style branch
+    -- segment primary line_break
+    -- segment primary text value '› ' style accent
+    -- segment continuation text value '· ' style accent
+    -- segment right status when failure prefix 'exit ' style alert
+)

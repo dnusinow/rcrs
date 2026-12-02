@@ -1,0 +1,92 @@
+# Static subcommands and options. The editor supplies comp_command, comp_args, and comp_prefix.
+if (~ -- $comp_args) exit 0
+first=''
+second=''
+if (! ~ $#comp_args 0) {
+    if (! ~ $comp_args(1) -*) {
+        first=$comp_args(1)
+        if (! ~ $#comp_args 1 && ! ~ $comp_args(2) -*) second=$comp_args(2)
+    }
+}
+if (~ $comp_prefix -*) {
+    switch ($comp_command^':'^$first^':'^$second) {
+    case cargo:build:* cargo:run:* cargo:check:* cargo:test:* cargo:clippy:*
+        comp-group options --all-features --bin --features --help --locked --manifest-path \
+            --no-default-features --offline --package --release --target --verbose --workspace -F -p -q \
+            -v
+    case cargo:*
+        comp-group options --help --list --locked --offline --verbose --version
+    case gh:pr:list gh:issue:list
+        comp-group options --assignee --author --json --label --limit --repo --search --state
+    case gh:pr:create gh:issue:create
+        comp-group options --assignee --body --body-file --label --repo --title --web
+    case gh:*
+        comp-group options --help --repo --version
+    case brew:install:*
+        comp-group options --cask --debug --dry-run --formula --verbose
+    case brew:*
+        comp-group options --help --version
+    case mkdir:*
+        comp-group options -m -p -v
+    case cp:*
+        comp-group options -R -f -i -n -p -v
+    case mv:*
+        comp-group options -f -i -n -v
+    case rm:*
+        comp-group options -R -f -i -r -v
+    case ls:*
+        comp-group options -A -R -a -d -h -l -t -1
+    case cat:*
+        comp-group options -b -e -n -s -t -v
+    case grep:*
+        comp-group options -E -F -R -e -i -l -n -r -v
+    case find:*
+        comp-group options -exec -iname -maxdepth -mindepth -name -print -print0 -type
+    case docker:*
+        comp-group options --context --help --host --version
+    case kubectl:*
+        comp-group options --context --dry-run --help --kubeconfig --namespace -n
+    case npm:*
+        comp-group options --global --help --ignore-scripts --save-dev --version
+    case apt:* dnf:*
+        comp-group options --help --quiet --version -y
+    }
+    exit 0
+}
+switch ($comp_command^':'^$first^':'^$second) {
+case cargo::
+    comp-group subcommands add build check clean clippy doc fetch fix fmt init install metadata new \
+        publish remove run search test tree uninstall update
+case gh::
+    comp-group subcommands api auth browse completion gist issue pr release repo run search workflow
+case gh:pr:
+    comp-group subcommands checkout close create diff edit list merge review status view
+case gh:issue:
+    comp-group subcommands close comment create edit list reopen status view
+case gh:repo:
+    comp-group subcommands clone create fork list sync view
+case gh:auth:
+    comp-group subcommands login logout refresh status switch token
+case brew::
+    comp-group subcommands autoremove cleanup deps doctor formulae info install list outdated search \
+        services tap uninstall update upgrade
+case brew:services:
+    comp-group subcommands cleanup info list restart run start stop
+case docker::
+    comp-group subcommands build compose container exec image inspect logs ps pull push run stop \
+        volume
+case docker:compose:
+    comp-group subcommands build config down exec logs ps pull run start stop up
+case kubectl::
+    comp-group subcommands apply config create delete describe exec get logs port-forward rollout \
+        scale top
+case kubectl:get: kubectl:describe: kubectl:delete:
+    comp-group subcommands configmaps daemonsets deployments jobs namespaces nodes pods secrets \
+        services statefulsets
+case npm::
+    comp-group subcommands audit ci exec init install link list outdated pack publish run test \
+        uninstall update
+case apt:: dnf::
+    comp-group subcommands autoremove clean install list remove search upgrade
+}
+exit 0

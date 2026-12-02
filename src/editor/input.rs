@@ -1,0 +1,260 @@
+use std::io::{self, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::RawFd;
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Event {
+    Tick,
+    End,
+    Enter,
+    Interrupt,
+    Escape,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    LineEnd,
+    Tab,
+    BackTab,
+    Text(String),
+    Paste(String),
+    Alt(u8),
+    Ctrl(u8),
+}
+
+enum Byte {
+    Value(u8),
+    Tick,
+    End,
+}
+
+pub(super) struct Terminal {
+    fd: RawFd,
+    saved: libc::termios,
+    raw: libc::termios,
+}
+
+impl Terminal {
+    pub(super) fn new(fd: RawFd) -> io::Result<Self> {
+        let mut saved = MaybeUninit::<libc::termios>::uninit();
+        // The termios value is read only after tcgetattr initializes it.
+        if unsafe { libc::tcgetattr(fd, saved.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        let saved = unsafe { saved.assume_init() };
+        let mut raw = saved;
+        unsafe { libc::cfmakeraw(&mut raw) };
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        let terminal = Self { fd, saved, raw };
+        terminal.set_raw(true)?;
+        paste_mode(true);
+        Ok(terminal)
+    }
+
+    pub(super) fn viewport(&self) -> (usize, usize) {
+        let mut value = MaybeUninit::<libc::winsize>::uninit();
+        // TIOCGWINSZ initializes winsize on success.
+        if unsafe { libc::ioctl(self.fd, libc::TIOCGWINSZ, value.as_mut_ptr()) } == -1 {
+            return (80, 24);
+        }
+        let value = unsafe { value.assume_init() };
+        (
+            if value.ws_col > 0 {
+                value.ws_col.into()
+            } else {
+                80
+            },
+            if value.ws_row > 0 {
+                value.ws_row.into()
+            } else {
+                24
+            },
+        )
+    }
+
+    fn set_raw(&self, enable: bool) -> io::Result<()> {
+        let mode = if enable { &self.raw } else { &self.saved };
+        loop {
+            if unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, mode) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    pub(super) fn suspend(&self, output: &mut impl Write) -> io::Result<()> {
+        write!(output, "\x1b[?2004l\r\n")?;
+        output.flush()?;
+        self.set_raw(false)?;
+        // Stop only the shell. Its parent restores foreground ownership before resuming.
+        if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.set_raw(true)?;
+        write!(output, "\x1b[?2004h")?;
+        output.flush()
+    }
+
+    fn byte(&self, timeout_ms: i32) -> io::Result<Byte> {
+        let mut poll = libc::pollfd {
+            fd: self.fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut poll, 1, timeout_ms) };
+        if ready == 0 {
+            return Ok(Byte::Tick);
+        }
+        if ready == -1 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::Interrupted {
+                Ok(Byte::Tick)
+            } else {
+                Err(error)
+            };
+        }
+        let mut value = 0u8;
+        // The read length equals the size of the single byte buffer.
+        let count = unsafe { libc::read(self.fd, (&mut value as *mut u8).cast(), 1) };
+        match count {
+            0 => Ok(Byte::End),
+            1 => Ok(Byte::Value(value)),
+            _ => {
+                let error = io::Error::last_os_error();
+                match error.kind() {
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => Ok(Byte::Tick),
+                    _ if error.raw_os_error() == Some(libc::EIO) => Ok(Byte::End),
+                    _ => Err(error),
+                }
+            }
+        }
+    }
+
+    pub(super) fn read_event(&self) -> io::Result<Event> {
+        Ok(match self.byte(50)? {
+            Byte::Tick => Event::Tick,
+            Byte::End => Event::End,
+            Byte::Value(b'\r' | b'\n') => Event::Enter,
+            Byte::Value(3) => Event::Interrupt,
+            Byte::Value(b'\t') => Event::Tab,
+            Byte::Value(8 | 127) => Event::Backspace,
+            Byte::Value(27) => self.escape()?,
+            Byte::Value(code @ 1..=26) => Event::Ctrl(code + b'a' - 1),
+            Byte::Value(code @ 28..=31) => Event::Ctrl(code + 64),
+            Byte::Value(byte) if byte >= 32 => Event::Text(self.text(byte)?),
+            Byte::Value(_) => Event::Tick,
+        })
+    }
+
+    fn text(&self, first: u8) -> io::Result<String> {
+        let count = match first {
+            0x00..=0x7f => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return Ok(format!("\\x{first:02x}")),
+        };
+        let mut bytes = vec![first];
+        for _ in 1..count {
+            match self.byte(50)? {
+                Byte::Value(byte) => bytes.push(byte),
+                Byte::Tick | Byte::End => break,
+            }
+        }
+        Ok(display_bytes(&bytes))
+    }
+
+    fn escape(&self) -> io::Result<Event> {
+        let Some(introducer) = (match self.byte(30)? {
+            Byte::Value(byte) => Some(byte),
+            _ => None,
+        }) else {
+            return Ok(Event::Escape);
+        };
+        if !matches!(introducer, b'[' | b'O') {
+            return Ok(Event::Alt(introducer));
+        }
+        let mut bytes = Vec::new();
+        for _ in 0..24 {
+            let Byte::Value(byte) = self.byte(30)? else {
+                return Ok(Event::Escape);
+            };
+            bytes.push(byte);
+            if (0x40..=0x7e).contains(&byte) {
+                break;
+            }
+        }
+        Ok(match bytes.as_slice() {
+            b"A" => Event::Up,
+            b"B" => Event::Down,
+            b"C" => Event::Right,
+            b"D" => Event::Left,
+            b"H" | b"1~" | b"7~" => Event::Home,
+            b"F" | b"4~" | b"8~" => Event::LineEnd,
+            b"3~" => Event::Delete,
+            b"Z" => Event::BackTab,
+            b"1;5C" | b"1;3C" => Event::Alt(b'f'),
+            b"1;5D" | b"1;3D" => Event::Alt(b'b'),
+            b"200~" => self.paste()?,
+            _ => Event::Tick,
+        })
+    }
+
+    fn paste(&self) -> io::Result<Event> {
+        let mut bytes = Vec::new();
+        loop {
+            match self.byte(2000)? {
+                Byte::Value(byte) => {
+                    bytes.push(byte);
+                    if bytes.ends_with(b"\x1b[201~") {
+                        bytes.truncate(bytes.len() - 6);
+                        break;
+                    }
+                }
+                Byte::Tick => break,
+                Byte::End => return Ok(Event::End),
+            }
+        }
+        Ok(Event::Paste(
+            display_bytes(&bytes)
+                .replace("\r\n", "\n")
+                .replace('\r', "\n"),
+        ))
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        paste_mode(false);
+        let _ = self.set_raw(false);
+    }
+}
+
+fn paste_mode(enable: bool) {
+    let bytes = if enable {
+        b"\x1b[?2004h"
+    } else {
+        b"\x1b[?2004l"
+    };
+    // Send this directly so terminal-mode cleanup also works during unwinding.
+    unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+}
+
+fn display_bytes(bytes: &[u8]) -> String {
+    let mut output = String::new();
+    for chunk in bytes.utf8_chunks() {
+        output.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            use std::fmt::Write;
+            let _ = write!(&mut output, "\\x{byte:02x}");
+        }
+    }
+    output
+}

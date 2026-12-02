@@ -1,0 +1,2378 @@
+use super::process::{self, Outcome};
+use super::syntax::{self, Command, Op, Redirect, RedirectKind, Word, WordKind};
+use super::{Dialect, Error};
+mod structured;
+use super::{environment, format};
+use crate::data::Value;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+pub use structured::Argument;
+use structured::Structured;
+
+use crate::jobs::{Jobs, Started, WaitOutcome};
+
+type Bytes = Vec<u8>;
+type Values = Vec<Bytes>;
+type BuiltinHandler = Box<dyn FnMut(&mut Shell, &[OsString]) -> Option<i32>>;
+type Redirections = Vec<(Redirect, Option<Word>)>;
+
+#[derive(Clone)]
+struct Field {
+    bytes: Bytes,
+    wild: Vec<bool>,
+    value: Option<Value>,
+}
+
+impl Field {
+    fn new(bytes: Bytes, pattern: bool) -> Self {
+        let wild = bytes
+            .iter()
+            .map(|b| pattern && b"*?[".contains(b))
+            .collect();
+        Self {
+            bytes,
+            wild,
+            value: None,
+        }
+    }
+
+    fn typed(value: Value) -> Self {
+        Self {
+            bytes: Vec::new(),
+            wild: Vec::new(),
+            value: Some(value),
+        }
+    }
+
+    fn check_word(&self) -> Result<(), Error> {
+        if self.value.is_some() {
+            return Err(Error::eval(
+                "structured value requires explicit word projection",
+            ));
+        }
+        Ok(())
+    }
+
+    fn concat(mut self, other: Self) -> Self {
+        self.bytes.extend(other.bytes);
+        self.wild.extend(other.wild);
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Flow {
+    Normal,
+    Exit,
+    Return,
+    Break,
+    Continue,
+}
+
+pub struct Shell {
+    dialect: Dialect,
+    vars: HashMap<Bytes, Values>,
+    functions: HashMap<Bytes, Command>,
+    invalid_functions: HashSet<Bytes>,
+    flags: HashSet<u8>,
+    status: i32,
+    flow: Flow,
+    hook: Option<BuiltinHandler>,
+    children: Vec<(i32, Option<Outcome>)>,
+    substitutions: Vec<(i32, OwnedFd)>,
+    test_depth: usize,
+    function_depth: usize,
+    loop_depth: usize,
+    in_child: bool,
+    jobs: Option<Jobs>,
+    current_source: String,
+    conditional: Option<bool>,
+    signal_handlers: HashMap<i32, libc::sighandler_t>,
+    structured: Option<Structured>,
+    entry_depth: usize,
+}
+
+impl Shell {
+    pub fn new(dialect: Dialect, argv0: OsString, args: Vec<OsString>) -> Self {
+        let mut vars = HashMap::new();
+        let mut functions = HashMap::new();
+        let mut invalid_functions = HashSet::new();
+        for (key, value) in std::env::vars_os() {
+            let name = environment::decode_name(key.as_bytes(), dialect);
+            if let Some(name) = name.strip_prefix(environment::function_prefix(dialect)) {
+                let raw = [b"fn _imported ".as_slice(), value.as_bytes()].concat();
+                match syntax::parse(&raw, dialect) {
+                    Ok(Command::List(commands))
+                        if matches!(commands.as_slice(), [Command::Function(_, Some(_))]) =>
+                    {
+                        let Command::Function(_, Some(body)) = commands.into_iter().next().unwrap()
+                        else {
+                            unreachable!()
+                        };
+                        functions.insert(name.to_vec(), *body);
+                    }
+                    _ => {
+                        invalid_functions.insert(name.to_vec());
+                    }
+                }
+            } else {
+                vars.insert(name, environment::decode_words(value.as_bytes(), dialect));
+            }
+        }
+        if let Some(path) = vars.get(b"PATH".as_slice()).cloned() {
+            vars.entry(b"path".to_vec()).or_insert_with(|| {
+                path.clone()
+                    .concat()
+                    .split(|&b| b == b':')
+                    .map(<[u8]>::to_vec)
+                    .collect()
+            });
+        }
+        if let Some(home) = vars.get(b"HOME".as_slice()).cloned() {
+            vars.entry(b"home".to_vec()).or_insert(home);
+        }
+        vars.entry(b"path".to_vec())
+            .or_insert_with(|| vec![b"/bin".to_vec(), b"/usr/bin".to_vec()]);
+        vars.entry(b"ifs".to_vec())
+            .or_insert_with(|| vec![b" \t\n".to_vec()]);
+        vars.entry(b"prompt".to_vec()).or_insert_with(|| {
+            if dialect == Dialect::Plan9Port {
+                vec![b"% ".to_vec(), b" ".to_vec()]
+            } else {
+                vec![b"; ".to_vec(), Vec::new()]
+            }
+        });
+        vars.insert(
+            b"pid".to_vec(),
+            vec![std::process::id().to_string().into_bytes()],
+        );
+        vars.insert(b"0".to_vec(), vec![argv0.into_vec()]);
+        vars.insert(
+            b"*".to_vec(),
+            args.into_iter().map(OsStringExt::into_vec).collect(),
+        );
+        vars.insert(
+            b"RCRS_DIALECT".to_vec(),
+            vec![if dialect == Dialect::Plan9Port {
+                b"plan9port".to_vec()
+            } else {
+                b"rakitzis".to_vec()
+            }],
+        );
+        vars.insert(
+            b"version".to_vec(),
+            vec![env!("CARGO_PKG_VERSION").as_bytes().to_vec()],
+        );
+        let mut shell = Self {
+            dialect,
+            vars,
+            functions,
+            invalid_functions,
+            flags: HashSet::new(),
+            status: 0,
+            flow: Flow::Normal,
+            hook: None,
+            children: Vec::new(),
+            substitutions: Vec::new(),
+            test_depth: 0,
+            function_depth: 0,
+            loop_depth: 0,
+            in_child: false,
+            jobs: None,
+            current_source: String::new(),
+            conditional: None,
+            signal_handlers: HashMap::new(),
+            structured: None,
+            entry_depth: 0,
+        };
+        shell.update_status(vec![Outcome::Exit(0)]);
+        shell
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    pub(crate) fn discard_imported_functions(&mut self) {
+        self.functions.clear();
+        self.invalid_functions.clear();
+    }
+
+    pub(crate) fn set_words(&mut self, name: &[u8], values: Vec<OsString>) {
+        self.assign(
+            name.to_vec(),
+            values.into_iter().map(OsStringExt::into_vec).collect(),
+        );
+    }
+
+    pub fn variable(&self, name: &[u8]) -> Option<Vec<OsString>> {
+        if let Some(slots) = self.lookup_slots(name) {
+            return slots
+                .into_iter()
+                .map(|slot| match slot {
+                    Argument::Word(word) => Some(word),
+                    Argument::Value(_) => None,
+                })
+                .collect();
+        }
+        self.lookup(name)
+            .map(|values| values.into_iter().map(OsString::from_vec).collect())
+    }
+
+    pub fn status(&self) -> i32 {
+        self.status
+    }
+
+    pub fn restore_status(&mut self, code: i32, value: Vec<OsString>) {
+        self.status = code;
+        self.vars.insert(
+            b"status".to_vec(),
+            value.into_iter().map(OsStringExt::into_vec).collect(),
+        );
+    }
+
+    pub fn set_terminal(&mut self, tty: Option<i32>) -> io::Result<()> {
+        self.jobs = Some(Jobs::new(tty)?);
+        Ok(())
+    }
+
+    pub fn detach_interactive(&mut self) {
+        self.jobs = None;
+        self.hook = None;
+        self.in_child = true;
+        self.children.clear();
+        self.detached_data();
+    }
+
+    pub fn job_count(&self) -> usize {
+        self.jobs.as_ref().map_or(0, Jobs::active_count)
+    }
+
+    pub fn stopped_job_count(&self) -> usize {
+        self.jobs.as_ref().map_or(0, Jobs::stopped_count)
+    }
+
+    pub fn poll_jobs(&mut self) -> io::Result<Vec<String>> {
+        self.jobs
+            .as_mut()
+            .map_or_else(|| Ok(Vec::new()), Jobs::poll)
+    }
+
+    pub fn can_exit(&mut self) -> bool {
+        self.jobs.as_mut().is_none_or(Jobs::can_exit)
+    }
+
+    pub fn hang_up_jobs(&mut self) -> io::Result<()> {
+        self.jobs.as_mut().map_or(Ok(()), Jobs::hang_up)
+    }
+
+    pub fn functions(&self) -> impl Iterator<Item = &[u8]> {
+        let legacy = self.functions.keys().filter(|_| !self.structured_data());
+        let typed = self.structured.iter().flat_map(|state| {
+            state
+                .bindings
+                .keys()
+                .filter(|name| state.callable_name(name).is_some())
+        });
+        legacy.chain(typed).map(Vec::as_slice)
+    }
+
+    pub fn variables(&self) -> impl Iterator<Item = &[u8]> {
+        let typed = self
+            .structured
+            .iter()
+            .flat_map(|state| state.bindings.keys());
+        self.vars.keys().chain(typed).map(Vec::as_slice)
+    }
+
+    pub fn set_builtin_handler(
+        &mut self,
+        handler: impl FnMut(&mut Shell, &[OsString]) -> Option<i32> + 'static,
+    ) {
+        self.hook = Some(Box::new(handler));
+    }
+
+    pub fn set_flag(&mut self, flag: u8, enabled: bool) {
+        if enabled {
+            self.flags.insert(flag);
+        } else {
+            self.flags.remove(&flag);
+        }
+    }
+
+    pub fn exited(&self) -> bool {
+        matches!(self.flow, Flow::Exit)
+    }
+
+    pub fn finish(&mut self) -> Result<i32, Error> {
+        if !self.in_child && self.has_function(b"sigexit") {
+            self.flow = Flow::Normal;
+            self.run_function(b"sigexit", &[])?;
+            self.ensure_consumed()?;
+            self.remove_callable(b"sigexit");
+            self.functions.remove(b"sigexit".as_slice());
+        }
+        Ok(self.status)
+    }
+
+    fn run_entry<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.entry_depth += 1;
+        let result = operation(self);
+        self.entry_depth -= 1;
+        // Only an outer entry can prove no temporary function arguments or
+        // closure snapshots are suspended in the evaluator's call stack.
+        if self.entry_depth == 0
+            && let Some(state) = &mut self.structured
+        {
+            state.collect_functions();
+        }
+        result
+    }
+
+    pub fn run(&mut self, source: &[u8]) -> Result<i32, Error> {
+        self.run_entry(|shell| {
+            shell.take_data_result();
+            if let Err(error) = shell
+                .run_source(source)
+                .and_then(|()| shell.retain_top_level_value())
+            {
+                shell.take_data_result();
+                if shell.structured_data() {
+                    shell.set_status(1);
+                }
+                return Err(error);
+            }
+            Ok(shell.status)
+        })
+    }
+
+    fn run_source(&mut self, source: &[u8]) -> Result<(), Error> {
+        let source = if self.dialect == Dialect::Rakitzis && source.contains(&0) {
+            let mut line = 1;
+            let mut previous_warning = 0;
+            Cow::Owned(
+                source
+                    .iter()
+                    .filter_map(|byte| match *byte {
+                        0 => {
+                            if line != previous_warning {
+                                eprintln!("rc: line {line}: warning: null character ignored");
+                                previous_warning = line;
+                            }
+                            None
+                        }
+                        b'\n' => {
+                            line += 1;
+                            Some(*byte)
+                        }
+                        _ => Some(*byte),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            Cow::Borrowed(source)
+        };
+        let command = syntax::parse_with_data(&source, self.dialect, self.structured_data())?;
+        self.reap();
+        let previous_source = std::mem::replace(
+            &mut self.current_source,
+            String::from_utf8_lossy(&source).trim().to_owned(),
+        );
+        let result = if let Command::List(commands) = &command {
+            let mut conditional = self.conditional.take();
+            let result = self.eval_list(commands, &mut conditional);
+            self.conditional = conditional;
+            result
+        } else {
+            self.eval(&command)
+        };
+        self.current_source = previous_source;
+        result
+    }
+
+    pub fn run_function(&mut self, name: &[u8], args: &[OsString]) -> Result<Option<i32>, Error> {
+        if self.structured_data() {
+            return self.run_entry(|shell| {
+                let args = args.iter().cloned().map(Argument::Word).collect();
+                let called = shell.call_data_name(name, args)?;
+                Ok(called.then_some(shell.status))
+            });
+        }
+        if !self.has_function(name) {
+            return Ok(None);
+        }
+        self.call_function(
+            name,
+            args.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
+        )?;
+        Ok(Some(self.status))
+    }
+
+    pub fn capture_function(
+        &mut self,
+        name: &[u8],
+        args: &[OsString],
+    ) -> Result<Option<Vec<u8>>, Error> {
+        if self.structured_data() {
+            if !self.has_function(name) {
+                return Ok(None);
+            }
+            let words = std::iter::once(name)
+                .chain(args.iter().map(|word| word.as_bytes()))
+                .map(|bytes| Word {
+                    span: 0..0,
+                    kind: WordKind::Literal(bytes.to_vec(), true),
+                })
+                .collect();
+            let (mut output, status) = self.capture(&Command::Simple(words, Vec::new()))?;
+            if status.code() != 0 {
+                return Ok(None);
+            }
+            if output.last() == Some(&b'\n') {
+                output.pop();
+            }
+            return Ok(Some(output));
+        }
+        let Some(body) = self.functions.get(name).cloned() else {
+            return Ok(None);
+        };
+        let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
+        let previous = self.vars.insert(b"*".to_vec(), args);
+        let result = self.capture(&body);
+        self.restore(b"*".to_vec(), previous);
+        let (mut output, status) = result?;
+        if status.code() != 0 {
+            return Ok(None);
+        }
+        if output.last() == Some(&b'\n') {
+            output.pop();
+        }
+        Ok(Some(output))
+    }
+
+    fn lookup(&self, name: &[u8]) -> Option<Values> {
+        if name != b"0"
+            && let Ok(number) = std::str::from_utf8(name).unwrap_or("").parse::<usize>()
+        {
+            return Some(
+                self.vars
+                    .get(b"*".as_slice())
+                    .and_then(|args| args.get(number.saturating_sub(1)))
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        self.vars.get(name).cloned()
+    }
+
+    fn restore(&mut self, name: Bytes, previous: Option<Values>) {
+        if let Some(value) = previous {
+            self.vars.insert(name, value);
+        } else {
+            self.vars.remove(&name);
+        }
+    }
+
+    fn assign(&mut self, name: Bytes, values: Values) {
+        if let Some(state) = &mut self.structured {
+            state.bindings.remove(&name);
+            if name == b"path" {
+                state.bindings.remove(b"PATH".as_slice());
+            } else if name == b"PATH" {
+                state.bindings.remove(b"path".as_slice());
+            }
+        }
+        if name == b"path" {
+            self.vars.insert(b"PATH".to_vec(), vec![values.join(&b':')]);
+        } else if name == b"PATH" {
+            self.vars.insert(
+                b"path".to_vec(),
+                values
+                    .join(&b':')
+                    .split(|&c| c == b':')
+                    .map(<[u8]>::to_vec)
+                    .collect(),
+            );
+        }
+        self.vars.insert(name, values);
+    }
+
+    fn update_status(&mut self, outcomes: Vec<Outcome>) {
+        let last_failure = outcomes.iter().rev().find(|outcome| outcome.code() != 0);
+        self.status = match (self.dialect, last_failure) {
+            (_, None) => 0,
+            (Dialect::Rakitzis, Some(Outcome::Signal(_))) => 1,
+            (Dialect::Rakitzis, Some(_)) if outcomes.len() > 1 => 1,
+            (_, Some(outcome)) => outcome.code(),
+        };
+        let values: Values = outcomes
+            .into_iter()
+            .map(|outcome| match outcome {
+                Outcome::Exit(0) if self.dialect == Dialect::Plan9Port => Vec::new(),
+                Outcome::Exit(code) => code.to_string().into_bytes(),
+                Outcome::Signal(signal) => signal_name(signal).into_bytes(),
+            })
+            .collect();
+        let values = if self.dialect == Dialect::Plan9Port {
+            vec![values.join(&b'|')]
+        } else {
+            values
+        };
+        self.vars.insert(b"status".to_vec(), values);
+    }
+
+    pub fn set_status(&mut self, code: i32) {
+        self.update_status(vec![Outcome::Exit(code)])
+    }
+
+    fn errexit(&mut self) {
+        if self.flags.contains(&b'e')
+            && self.status != 0
+            && self.test_depth == 0
+            && matches!(self.flow, Flow::Normal)
+        {
+            self.flow = Flow::Exit;
+        }
+    }
+
+    fn eval(&mut self, command: &Command) -> Result<(), Error> {
+        self.eval_mode(command, false)
+    }
+
+    fn eval_mode(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
+        let resource_base = self.substitutions.len();
+        let result = self.eval_inner(command, bind_result);
+        for (pid, descriptor) in self.substitutions.drain(resource_base..) {
+            drop(descriptor);
+            self.children.push((pid, None));
+        }
+        result
+    }
+
+    fn eval_inner(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
+        match command {
+            Command::List(commands) => self.eval_list(commands, &mut None)?,
+            Command::Simple(words, redirects) => {
+                self.eval_simple(words, redirects, false, bind_result, false)?
+            }
+            Command::Bind(name, source) => self.bind_value(name, source)?,
+            Command::Assign(name, value, body) => {
+                if self.expand(name)?.is_empty() {
+                    return Err(Error::eval("null variable name"));
+                }
+                let name = self.name(name)?;
+                if self.structured_data() {
+                    return self.data_assignment(name, value, body.as_deref());
+                }
+                let values = self.arguments(std::slice::from_ref(value))?;
+                if let Some(body) = body
+                    && !only_assignments(body)
+                {
+                    let old = self.vars.get(&name).cloned();
+                    let other_key = match name.as_slice() {
+                        b"path" => Some(b"PATH".to_vec()),
+                        b"PATH" => Some(b"path".to_vec()),
+                        _ => None,
+                    };
+                    let other = other_key.map(|key| {
+                        let value = self.vars.get(&key).cloned();
+                        (key, value)
+                    });
+                    self.assign(name.clone(), values);
+                    let result = self.eval(body);
+                    self.restore(name, old);
+                    if let Some((key, value)) = other {
+                        self.restore(key, value);
+                    }
+                    result?;
+                } else {
+                    if self.flags.contains(&b'x') {
+                        let _ = write_variable(&mut io::stderr().lock(), &name, &values);
+                    }
+                    self.assign(name, values);
+                    if let Some(body) = body {
+                        self.eval(body)?;
+                    }
+                    self.errexit();
+                }
+            }
+            Command::Redirect(body, redirects) => {
+                let saved = self.redirect(redirects)?;
+                let result = if self.redirect_runs_in_child(bind_result) {
+                    self.eval_redirected_child(body)
+                } else {
+                    self.eval_mode(body, bind_result)
+                };
+                drop(saved);
+                result?;
+            }
+            Command::If(test, yes, no) => {
+                if self.test(test)? {
+                    self.eval(yes)?;
+                } else if let Some(no) = no {
+                    self.eval(no)?;
+                }
+            }
+            Command::IfNot(_) => return Err(Error::eval("if not without preceding if")),
+            Command::For(name, values, body) => {
+                let name = self.name(name)?;
+                let values = match values {
+                    Some(words) => self.typed_arguments(words)?,
+                    None => self.lookup_slots(b"*").unwrap_or_else(|| {
+                        self.vars[b"*".as_slice()]
+                            .iter()
+                            .cloned()
+                            .map(|word| Argument::Word(OsString::from_vec(word)))
+                            .collect()
+                    }),
+                };
+                self.loop_depth += 1;
+                let result = (|| {
+                    for value in values {
+                        if self.structured_data() {
+                            self.assign_slots(name.clone(), vec![value]);
+                        } else {
+                            self.assign(name.clone(), vec![value.bytes()?.to_vec()]);
+                        }
+                        self.eval(body)?;
+                        if self.end_iteration() {
+                            break;
+                        }
+                        self.ensure_consumed()?;
+                    }
+                    Ok::<_, Error>(())
+                })();
+                self.loop_depth -= 1;
+                result?;
+            }
+            Command::While(test, body) => {
+                self.loop_depth += 1;
+                let result = (|| {
+                    loop {
+                        if !self.test(test)? {
+                            break;
+                        }
+                        self.eval(body)?;
+                        if self.end_iteration() {
+                            break;
+                        }
+                        self.ensure_consumed()?;
+                    }
+                    Ok::<_, Error>(())
+                })();
+                self.loop_depth -= 1;
+                result?;
+            }
+            Command::Switch(subject, commands) => {
+                let values = self.expand(subject)?;
+                for value in &values {
+                    value.check_word()?;
+                }
+                for (index, command) in commands.iter().enumerate() {
+                    let Some(words) = case_patterns(command) else {
+                        continue;
+                    };
+                    let patterns = self.word_fields(words)?;
+                    if values.iter().any(|value| {
+                        patterns
+                            .iter()
+                            .any(|pattern| matches_pattern(&value.bytes, pattern))
+                    }) {
+                        let body = &commands[index + 1..];
+                        let end = body
+                            .iter()
+                            .position(|command| case_patterns(command).is_some())
+                            .unwrap_or(body.len());
+                        self.eval_list(&body[..end], &mut None)?;
+                        break;
+                    }
+                }
+            }
+            Command::Function(names, body) => {
+                let names = self.arguments(names)?;
+                if names.is_empty() || names.iter().any(Vec::is_empty) {
+                    return Err(Error::eval("null function name"));
+                }
+                for name in names {
+                    self.invalid_functions.remove(&name);
+                    if let Some(body) = body {
+                        self.set_signal_handler(&name, true)?;
+                        if self.structured_data() {
+                            self.define_callable(name, (**body).clone());
+                        } else {
+                            self.functions.insert(name, (**body).clone());
+                        }
+                    } else {
+                        self.set_signal_handler(&name, false)?;
+                        self.remove_callable(&name);
+                        self.functions.remove(&name);
+                    }
+                }
+                self.set_status(0);
+            }
+            Command::Match(subject, patterns) => {
+                let values = self.arguments(std::slice::from_ref(subject))?;
+                let patterns = self.word_fields(patterns)?;
+                let matched = if values.is_empty() {
+                    patterns.is_empty()
+                        || patterns.iter().any(|pattern| {
+                            !pattern.bytes.is_empty()
+                                && pattern.bytes.iter().all(|byte| *byte == b'*')
+                                && pattern.wild.iter().all(|bit| *bit)
+                        })
+                } else {
+                    values.iter().any(|value| {
+                        patterns
+                            .iter()
+                            .any(|pattern| matches_pattern(value, pattern))
+                    })
+                };
+                self.set_status(i32::from(!matched));
+                self.errexit();
+            }
+            Command::And(a, b) => {
+                if self.test(a)? {
+                    self.eval(b)?;
+                }
+            }
+            Command::Or(a, b) => {
+                if !self.test(a)? {
+                    self.eval(b)?;
+                }
+            }
+            Command::Not(body) => {
+                let truth = self.test(body)?;
+                self.set_status(i32::from(truth));
+            }
+            Command::Subshell(body) => {
+                if self.jobs.is_some() {
+                    self.run_job(body, false)?;
+                } else {
+                    let child = self.fork_eval(body, || Ok(()))?;
+                    let outcome = process::wait(child, false)?.unwrap();
+                    self.update_status(vec![outcome]);
+                }
+                self.errexit();
+            }
+            Command::Background(body) => {
+                if self.jobs.is_some() {
+                    self.run_job(body, true)?;
+                } else {
+                    let child = self.fork_eval(body, || Ok(()))?;
+                    self.children.push((child, None));
+                    self.vars
+                        .insert(b"apid".to_vec(), vec![child.to_string().into_bytes()]);
+                    let pids = self
+                        .children
+                        .iter()
+                        .map(|entry| entry.0.to_string().into_bytes())
+                        .collect();
+                    self.vars.insert(b"apids".to_vec(), pids);
+                }
+            }
+            Command::Pipe(..) => {
+                self.pipeline(command)?;
+                self.errexit();
+            }
+        }
+        Ok(())
+    }
+
+    fn redirect_runs_in_child(&self, bind_result: bool) -> bool {
+        self.dialect == Dialect::Rakitzis && !self.in_child && !bind_result
+    }
+
+    fn eval_redirected_child(&mut self, command: &Command) -> Result<(), Error> {
+        if self.jobs.is_some() {
+            self.run_job(command, false)
+        } else {
+            self.wait_for_fork(command)
+        }
+    }
+
+    fn eval_simple(
+        &mut self,
+        words: &[Word],
+        redirects: &Redirections,
+        tail: bool,
+        bind_result: bool,
+        pipe_stdout: bool,
+    ) -> Result<(), Error> {
+        if self.structured_data() {
+            let args = self.typed_arguments(words)?;
+            let mut saved = self.redirect(redirects)?;
+            if matches!(args.as_slice(), [Argument::Word(command)] if command == "exec") {
+                saved.commit();
+            } else if pipe_stdout
+                && let [argument @ Argument::Value(value)] = args.as_slice()
+                && !matches!(value, Value::Function(_))
+            {
+                self.emit_document("rcrs", argument)?;
+            } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
+                let words = args
+                    .into_iter()
+                    .map(|argument| Word {
+                        span: 0..0,
+                        kind: match argument {
+                            Argument::Word(word) => WordKind::Literal(word.into_vec(), true),
+                            Argument::Value(value) => WordKind::Data(value),
+                        },
+                    })
+                    .collect();
+                self.eval_redirected_child(&Command::Simple(words, Vec::new()))?;
+            } else {
+                self.execute_data(&args, tail)?;
+            }
+            drop(saved);
+            self.errexit();
+            return Ok(());
+        }
+        let args = self.arguments(words)?;
+        let mut saved = self.redirect(redirects)?;
+        let result = if args.as_slice() == [b"exec"] {
+            saved.commit();
+            Ok(())
+        } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
+            let words = args
+                .into_iter()
+                .map(|word| Word {
+                    span: 0..0,
+                    kind: WordKind::Literal(word, true),
+                })
+                .collect();
+            self.eval_redirected_child(&Command::Simple(words, Vec::new()))
+        } else {
+            self.execute(&args, tail)
+        };
+        drop(saved);
+        result?;
+        self.errexit();
+        Ok(())
+    }
+
+    fn set_signal_handler(&mut self, name: &[u8], enabled: bool) -> Result<(), Error> {
+        let Some(signal) = [
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGALRM,
+            libc::SIGTERM,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+        ]
+        .into_iter()
+        .find(|signal| signal_name(*signal).as_bytes() == name) else {
+            return Ok(());
+        };
+        if enabled {
+            if self.signal_handlers.contains_key(&signal) {
+                return Ok(());
+            }
+            let previous =
+                unsafe { libc::signal(signal, queue_signal as *const () as libc::sighandler_t) };
+            if previous == libc::SIG_ERR {
+                return Err(io::Error::last_os_error().into());
+            }
+            self.signal_handlers.insert(signal, previous);
+        } else if let Some(previous) = self.signal_handlers.remove(&signal) {
+            unsafe { libc::signal(signal, previous) };
+        }
+        Ok(())
+    }
+
+    fn dispatch_signal_traps(&mut self) -> Result<(), Error> {
+        let signals = PENDING_SIGNALS.swap(0, Ordering::Relaxed);
+        let mut pending = signals;
+        while pending != 0 {
+            let signal = pending.trailing_zeros();
+            pending &= pending - 1;
+            let name = signal_name(signal as i32);
+            if self.has_function(name.as_bytes()) {
+                let previous = self.take_data_result();
+                let result = self.run_function(name.as_bytes(), &[]);
+                result?;
+                self.ensure_consumed()?;
+                if let Some(state) = &mut self.structured {
+                    state.result = previous;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_list(
+        &mut self,
+        commands: &[Command],
+        conditional: &mut Option<bool>,
+    ) -> Result<(), Error> {
+        for command in commands {
+            if !matches!(self.flow, Flow::Normal) {
+                break;
+            }
+            // A skipped if-not branch is part of the preceding conditional.
+            if matches!(command, Command::IfNot(_)) && *conditional == Some(true) {
+                *conditional = None;
+                continue;
+            }
+            self.ensure_consumed()?;
+            match command {
+                Command::If(test, yes, no) => {
+                    let truth = self.test(test)?;
+                    *conditional = Some(truth);
+                    if truth {
+                        self.eval(yes)?;
+                    } else if let Some(no) = no {
+                        self.eval(no)?;
+                    }
+                }
+                Command::IfNot(body) => {
+                    if conditional
+                        .take()
+                        .ok_or_else(|| Error::eval("if not without preceding if"))?
+                    {
+                        continue;
+                    }
+                    self.eval(body)?;
+                }
+                _ => {
+                    *conditional = None;
+                    self.eval(command)?;
+                }
+            }
+            self.dispatch_signal_traps()?;
+        }
+        Ok(())
+    }
+
+    fn end_iteration(&mut self) -> bool {
+        match self.flow {
+            Flow::Continue => {
+                self.flow = Flow::Normal;
+                false
+            }
+            Flow::Break => {
+                self.flow = Flow::Normal;
+                true
+            }
+            Flow::Normal => false,
+            _ => true,
+        }
+    }
+
+    fn test(&mut self, command: &Command) -> Result<bool, Error> {
+        self.test_depth += 1;
+        let result = self.eval(command);
+        self.test_depth -= 1;
+        result?;
+        self.ensure_consumed()?;
+        Ok(self.status == 0)
+    }
+
+    fn name(&mut self, word: &Word) -> Result<Bytes, Error> {
+        let mut fields = self.expand(word)?;
+        if fields.len() != 1 {
+            return Err(Error::new(
+                word.span.clone(),
+                "variable name must be one word",
+            ));
+        }
+        let field = fields.remove(0);
+        field.check_word()?;
+        Ok(field.bytes)
+    }
+
+    fn fields(&mut self, words: &[Word]) -> Result<Vec<Field>, Error> {
+        let mut fields = Vec::new();
+        for word in words {
+            fields.extend(self.expand(word)?);
+        }
+        Ok(fields)
+    }
+
+    fn word_fields(&mut self, words: &[Word]) -> Result<Vec<Field>, Error> {
+        let fields = self.fields(words)?;
+        for field in &fields {
+            field.check_word()?;
+        }
+        Ok(fields)
+    }
+
+    fn arguments(&mut self, words: &[Word]) -> Result<Values, Error> {
+        let dotfiles = self.dialect == Dialect::Plan9Port;
+        Ok(self
+            .word_fields(words)?
+            .into_iter()
+            .flat_map(|field| glob(field, dotfiles))
+            .collect())
+    }
+
+    fn expand(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
+        let fields = match &word.kind {
+            WordKind::Literal(text, quoted) => vec![Field::new(text.clone(), !quoted)],
+            WordKind::List(words) => self.fields(words)?,
+            WordKind::Data(value) => vec![Field::typed(value.clone())],
+            WordKind::Lambda(body) => vec![Field::typed(self.lambda(body))],
+            WordKind::Words(body) => self.project_command(body)?,
+            WordKind::Concat(left, right) => {
+                let mut left = self.expand(left)?;
+                let mut right = self.expand(right)?;
+                for field in left.iter().chain(&right) {
+                    field.check_word()?;
+                }
+                if left.is_empty() || right.is_empty() {
+                    if self.dialect == Dialect::Plan9Port && left.len() != right.len() {
+                        return Err(Error::eval("null list in concatenation"));
+                    }
+                    return Ok(Vec::new());
+                }
+                if left.len() == 1 {
+                    left.resize(right.len(), left[0].clone());
+                }
+                if right.len() == 1 {
+                    right.resize(left.len(), right[0].clone());
+                }
+                if left.len() != right.len() {
+                    return Err(Error::new(
+                        word.span.clone(),
+                        "mismatched list lengths in concatenation",
+                    ));
+                }
+                left.into_iter()
+                    .zip(right)
+                    .map(|(a, b)| a.concat(b))
+                    .collect()
+            }
+            WordKind::Variable(operator, name, index) => {
+                let name = self.name(name)?;
+                if let Some(values) = self.lookup_slots(&name) {
+                    return self.expand_slots(values, *operator, index.as_deref());
+                }
+                let mut values = self.lookup(&name).unwrap_or_default();
+                if let Some(index) = index {
+                    let mut selected = Vec::new();
+                    for index in self.arguments(index)? {
+                        select(&index, &values, &mut selected)?;
+                    }
+                    values = selected;
+                }
+                match operator {
+                    Op::Count => values = vec![values.len().to_string().into_bytes()],
+                    Op::Join => values = vec![values.join(&b' ')],
+                    _ => {}
+                }
+                values
+                    .into_iter()
+                    .map(|bytes| Field::new(bytes, false))
+                    .collect()
+            }
+            WordKind::Substitute(separator, body) => {
+                let separator = match separator {
+                    Some(word) => self.arguments(std::slice::from_ref(word))?.concat(),
+                    None => self.lookup(b"ifs").unwrap_or_default().concat(),
+                };
+                let (mut output, status) = self.capture(body)?;
+                output.retain(|&byte| byte != 0);
+                let previous = self.lookup(b"status");
+                self.update_status(vec![status]);
+                if let Some(status) = self.lookup(b"status") {
+                    self.vars.insert(b"bqstatus".to_vec(), status);
+                }
+                if self.dialect == Dialect::Rakitzis && !self.flags.contains(&b'e') {
+                    self.restore(b"status".to_vec(), previous);
+                }
+                if separator.is_empty() {
+                    if output.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Field::new(output, false)]
+                    }
+                } else {
+                    output
+                        .split(|byte| separator.contains(byte))
+                        .filter(|word| !word.is_empty())
+                        .map(|word| Field::new(word.to_vec(), false))
+                        .collect()
+                }
+            }
+            WordKind::ProcessSubstitute(kind, body) => {
+                let (read, write) = process::channel()?;
+                let (child_end, parent_end, fd) = if *kind == RedirectKind::Read {
+                    (write, read, 1)
+                } else {
+                    (read, write, 0)
+                };
+                let child = self.fork_eval(body, || {
+                    process::close_fd(parent_end.as_raw_fd());
+                    process::replace(child_end.as_raw_fd(), fd)
+                })?;
+                drop(child_end);
+                process::make_inheritable(parent_end.as_raw_fd())?;
+                let path = format!("/dev/fd/{}", parent_end.as_raw_fd()).into_bytes();
+                self.substitutions.push((child, parent_end));
+                vec![Field::new(path, false)]
+            }
+        };
+        Ok(fields)
+    }
+
+    fn redirect(&mut self, redirects: &Redirections) -> Result<RestoreFds, Error> {
+        let mut saved = RestoreFds(Vec::new());
+        let minimum = redirects
+            .iter()
+            .flat_map(|(redirect, _)| [redirect.fd, redirect.source.unwrap_or(0)])
+            .max()
+            .unwrap_or(2)
+            .max(2)
+            .checked_add(1)
+            .ok_or_else(|| Error::eval("descriptor too large"))?;
+        for (redirect, word) in redirects {
+            let initial = process::duplicate_above(redirect.fd, minimum)?;
+            saved.0.push((redirect.fd, initial));
+            match redirect.kind {
+                RedirectKind::Close => process::close_fd(redirect.fd),
+                RedirectKind::Dup => process::replace(redirect.source.unwrap(), redirect.fd)?,
+                kind => {
+                    let file = if let Some((source, quoted)) = &redirect.here {
+                        let source = if *quoted {
+                            source.clone()
+                        } else {
+                            self.expand_here(source)?
+                        };
+                        temp_content(&source)?
+                    } else {
+                        let values =
+                            self.arguments(std::slice::from_ref(word.as_ref().unwrap()))?;
+                        let path = match values.as_slice() {
+                            [path] => Path::new(OsStr::from_bytes(path)),
+                            [] => return Err(Error::eval("null filename in redirection")),
+                            _ => return Err(Error::eval("multi-word filename in redirection")),
+                        };
+                        if kind == RedirectKind::HereString {
+                            temp_content(path.as_os_str().as_bytes())?
+                        } else {
+                            let mut options = OpenOptions::new();
+                            match kind {
+                                RedirectKind::Read => {
+                                    options.read(true);
+                                }
+                                RedirectKind::Write => {
+                                    options.write(true).create(true).truncate(true);
+                                }
+                                RedirectKind::Append => {
+                                    options.append(true).create(true);
+                                }
+                                RedirectKind::ReadWrite => {
+                                    options.read(true).write(true).create(true);
+                                }
+                                _ => unreachable!(),
+                            }
+                            options.open(path).map_err(|error| {
+                                if self.dialect == Dialect::Plan9Port {
+                                    let diagnostic = error.to_string();
+                                    let reason = diagnostic
+                                        .split(" (os error ")
+                                        .next()
+                                        .unwrap_or(&diagnostic);
+                                    Error::eval(format!("{}: can't open: {reason}", path.display()))
+                                } else {
+                                    error.into()
+                                }
+                            })?
+                        }
+                    };
+                    if file.as_raw_fd() == redirect.fd {
+                        process::make_inheritable(file.into_raw_fd())?;
+                    } else {
+                        process::replace(file.as_raw_fd(), redirect.fd)?;
+                    }
+                }
+            }
+        }
+        Ok(saved)
+    }
+
+    fn expand_here(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut result = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            i += 1;
+            if byte != b'$' || bytes.get(i) == Some(&b'$') {
+                result.push(byte);
+                if byte == b'$' {
+                    i += 1;
+                }
+                continue;
+            }
+            let start = i;
+            while bytes
+                .get(i)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b"_*".contains(b) || *b >= 128)
+            {
+                i += 1;
+            }
+            if self
+                .lookup_slots(&bytes[start..i])
+                .is_some_and(|slots| slots.iter().any(|slot| matches!(slot, Argument::Value(_))))
+            {
+                return Err(Error::eval(
+                    "structured value requires explicit word projection",
+                ));
+            }
+            if let Some(values) = self.lookup(&bytes[start..i]) {
+                result.extend(values.join(&b' '));
+            }
+            if bytes.get(i) == Some(&b'^') {
+                i += 1;
+            }
+        }
+        Ok(result)
+    }
+
+    fn wait_for_fork(&mut self, body: &Command) -> Result<(), Error> {
+        let pid = self.fork_eval(body, || Ok(()))?;
+        let outcome = process::wait(pid, false)?.unwrap();
+        self.update_status(vec![outcome]);
+        Ok(())
+    }
+
+    fn run_job(&mut self, body: &Command, background: bool) -> Result<(), Error> {
+        let mut launch = self.jobs.as_ref().unwrap().prepare_launch()?;
+        let child = self.fork_eval(body, || launch.in_child())?;
+        launch.add_child(child)?;
+        let started =
+            self.jobs
+                .as_mut()
+                .unwrap()
+                .start(launch, self.current_source.clone(), background)?;
+        match started {
+            Started::Foreground(statuses) => self.update_status(job_outcomes(statuses)),
+            Started::Background { pid, .. } => {
+                self.vars
+                    .insert(b"apid".to_vec(), vec![pid.to_string().into_bytes()]);
+            }
+        }
+        Ok(())
+    }
+
+    fn fork_eval(
+        &mut self,
+        body: &Command,
+        setup: impl FnOnce() -> io::Result<()>,
+    ) -> Result<i32, Error> {
+        self.fork_eval_with_stdout_pipe(body, false, setup)
+    }
+
+    fn fork_eval_with_stdout_pipe(
+        &mut self,
+        body: &Command,
+        pipe_stdout: bool,
+        setup: impl FnOnce() -> io::Result<()>,
+    ) -> Result<i32, Error> {
+        io::stdout().flush()?;
+        io::stderr().flush()?;
+        let pid = process::spawn()?;
+        if pid == 0 {
+            self.detach_interactive();
+            self.function_depth = 0;
+            self.loop_depth = 0;
+            self.flow = Flow::Normal;
+            let evaluation = setup()
+                .map_err(Error::from)
+                .and_then(|()| match body {
+                    Command::Simple(words, redirects) => {
+                        self.eval_simple(words, redirects, true, false, pipe_stdout)
+                    }
+                    _ => self.eval(body),
+                })
+                .and_then(|()| self.ensure_consumed());
+            let code = match evaluation {
+                Ok(()) => self.status,
+                Err(error) => {
+                    if self.dialect == Dialect::Rakitzis {
+                        eprintln!("rc: {}", error.message);
+                    } else {
+                        eprintln!("rcrs: {error}");
+                    }
+                    1
+                }
+            };
+            let _ = io::stdout().flush();
+            let _ = io::stderr().flush();
+            process::child_exit(code);
+        }
+        Ok(pid)
+    }
+
+    fn capture(&mut self, body: &Command) -> Result<(Vec<u8>, Outcome), Error> {
+        let (read, write) = process::channel()?;
+        let child = self.fork_eval(body, || {
+            process::close_fd(read.as_raw_fd());
+            process::replace(write.as_raw_fd(), 1)
+        })?;
+        drop(write);
+        let mut output = Vec::new();
+        let result = File::from(read).read_to_end(&mut output);
+        let outcome = process::wait(child, false)?.unwrap();
+        result?;
+        Ok((output, outcome))
+    }
+
+    fn pipeline(&mut self, command: &Command) -> Result<(), Error> {
+        fn flatten<'a>(
+            command: &'a Command,
+            stages: &mut Vec<&'a Command>,
+            connections: &mut Vec<(i32, i32)>,
+        ) {
+            if let Command::Pipe(left, from, to, right) = command {
+                flatten(left, stages, connections);
+                connections.push((*from, *to));
+                flatten(right, stages, connections);
+            } else {
+                stages.push(command);
+            }
+        }
+        let mut stages = Vec::new();
+        let mut connections = Vec::new();
+        flatten(command, &mut stages, &mut connections);
+        let minimum = connections
+            .iter()
+            .flat_map(|&(from, to)| [from, to])
+            .max()
+            .unwrap_or(2)
+            .max(2)
+            .checked_add(1)
+            .ok_or_else(|| Error::eval("descriptor too large"))?;
+        let pipes = (0..connections.len())
+            .map(|_| {
+                let (read, write) = process::channel()?;
+                let relocate = |fd: OwnedFd| {
+                    if fd.as_raw_fd() < minimum {
+                        process::duplicate_above(fd.as_raw_fd(), minimum)?
+                            .ok_or_else(|| io::Error::other("pipe descriptor became invalid"))
+                    } else {
+                        Ok(fd)
+                    }
+                };
+                Ok((relocate(read)?, relocate(write)?))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut children = Vec::new();
+        let mut launch_error = None;
+        let mut launch = self.jobs.as_ref().map(Jobs::prepare_launch).transpose()?;
+        for (i, stage) in stages.iter().enumerate() {
+            let pipe_stdout = connections.get(i).is_some_and(|&(from, _)| from == 1);
+            let process = self.fork_eval_with_stdout_pipe(stage, pipe_stdout, || {
+                if let Some(launch) = &mut launch {
+                    launch.in_child()?;
+                }
+                if i > 0 {
+                    process::replace(pipes[i - 1].0.as_raw_fd(), connections[i - 1].1)?;
+                }
+                if i < connections.len() {
+                    process::replace(pipes[i].1.as_raw_fd(), connections[i].0)?;
+                }
+                for (read, write) in &pipes {
+                    process::close_fd(read.as_raw_fd());
+                    process::close_fd(write.as_raw_fd());
+                }
+                Ok(())
+            });
+            match process {
+                Ok(pid) => {
+                    if let Some(launch) = &mut launch {
+                        launch.add_child(pid)?;
+                    } else {
+                        children.push(pid);
+                    }
+                }
+                Err(error) => {
+                    launch_error = Some(error);
+                    break;
+                }
+            }
+        }
+        drop(pipes);
+        if let Some(launch) = launch {
+            if let Some(error) = launch_error {
+                return Err(error);
+            }
+            let Started::Foreground(statuses) =
+                self.jobs
+                    .as_mut()
+                    .unwrap()
+                    .start(launch, self.current_source.clone(), false)?
+            else {
+                unreachable!()
+            };
+            self.update_status(job_outcomes(statuses));
+            return Ok(());
+        }
+        let mut outcomes = Vec::new();
+        for child in children {
+            outcomes.push(process::wait(child, false)?.unwrap());
+        }
+        if let Some(error) = launch_error {
+            return Err(error);
+        }
+        self.update_status(outcomes);
+        Ok(())
+    }
+
+    fn reap(&mut self) {
+        for (pid, outcome) in &mut self.children {
+            if outcome.is_none() {
+                *outcome = process::wait(*pid, true).ok().flatten();
+            }
+        }
+    }
+
+    fn call_function(&mut self, name: &[u8], args: Values) -> Result<(), Error> {
+        let body = self.functions[name].clone();
+        let old_args = self.vars.insert(b"*".to_vec(), args);
+        let old_zero = (self.dialect == Dialect::Rakitzis)
+            .then(|| self.vars.insert(b"0".to_vec(), vec![name.to_vec()]))
+            .flatten();
+        self.function_depth += 1;
+        let result = self.eval(&body);
+        self.function_depth -= 1;
+        self.restore(b"*".to_vec(), old_args);
+        if self.dialect == Dialect::Rakitzis {
+            self.restore(b"0".to_vec(), old_zero);
+        }
+        if matches!(self.flow, Flow::Return) {
+            self.flow = Flow::Normal;
+        }
+        result
+    }
+
+    fn execute(&mut self, args: &[Bytes], replace_external: bool) -> Result<(), Error> {
+        let Some((command, args)) = args.split_first() else {
+            return Ok(());
+        };
+        if self.flags.contains(&b'x') {
+            eprintln!(
+                "{}",
+                String::from_utf8_lossy(&[&[command.clone()][..], args].concat().join(&b' '))
+            );
+        }
+        if !self.structured_data() && self.functions.contains_key(command) {
+            return self.call_function(command, args.to_vec());
+        }
+        if self.invalid_functions.contains(command) {
+            return Err(Error::eval("line 1: syntax error near eof"));
+        }
+        if let Some(mut hook) = self.hook.take() {
+            let words: Vec<_> = std::iter::once(command)
+                .chain(args)
+                .map(|bytes| OsString::from_vec(bytes.clone()))
+                .collect();
+            let result = hook(self, &words);
+            self.hook = Some(hook);
+            if let Some(status) = result {
+                self.set_status(status);
+                return Ok(());
+            }
+        }
+        match self.builtin(command, args) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error)
+                if self.dialect == Dialect::Rakitzis && !error.message.contains(" outside of ") =>
+            {
+                if error.message == "bad status" || error.message.starts_with("usage: ") {
+                    eprintln!("{}", error.message);
+                } else {
+                    eprintln!("rc: {}", error.rakitzis_message(false));
+                }
+                self.set_status(1);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+        if self.jobs.is_some() {
+            let words = std::iter::once(command)
+                .chain(args)
+                .map(|word| Word {
+                    span: 0..0,
+                    kind: WordKind::Literal(word.clone(), true),
+                })
+                .collect();
+            return self.run_job(&Command::Simple(words, Vec::new()), false);
+        }
+        self.external(command, args, replace_external)
+    }
+
+    fn external(&mut self, command: &[u8], args: &[Bytes], replace: bool) -> Result<(), Error> {
+        let paths = self.paths(command);
+        for path in paths {
+            let mut child = std::process::Command::new(&path);
+            child
+                .arg0(OsStr::from_bytes(command))
+                .args(args.iter().map(|word| OsStr::from_bytes(word)))
+                .env_clear();
+            for (key, value) in &self.vars {
+                if !value.is_empty()
+                    && !matches!(
+                        key.as_slice(),
+                        b"*" | b"0" | b"status" | b"pid" | b"apid" | b"apids" | b"bqstatus"
+                    )
+                {
+                    let key = environment::encode_name(key, self.dialect);
+                    let value = environment::encode_words(value, self.dialect);
+                    child.env(OsString::from_vec(key), OsString::from_vec(value));
+                }
+            }
+            let definitions = self
+                .functions
+                .iter()
+                .filter(|_| !self.structured_data())
+                .chain(
+                    self.structured
+                        .iter()
+                        .flat_map(Structured::named_definitions),
+                );
+            for (name, body) in definitions {
+                if name == b"sigexit"
+                    || self
+                        .signal_handlers
+                        .keys()
+                        .any(|signal| signal_name(*signal).as_bytes() == name)
+                {
+                    continue;
+                }
+                let key = [
+                    environment::function_prefix(self.dialect),
+                    &environment::encode_name(name, self.dialect),
+                ]
+                .concat();
+                child.env(
+                    OsString::from_vec(key),
+                    OsString::from_vec(format::function_body(body, self.dialect)),
+                );
+            }
+            let result = if replace {
+                Err(child.exec())
+            } else {
+                child.status()
+            };
+            match result {
+                Ok(status) => {
+                    use std::os::unix::process::ExitStatusExt;
+                    self.update_status(vec![status.code().map_or_else(
+                        || Outcome::Signal(status.signal().unwrap_or(1)),
+                        Outcome::Exit,
+                    )]);
+                    return Ok(());
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let command = String::from_utf8_lossy(command);
+        if self.dialect == Dialect::Plan9Port {
+            eprintln!("{command}: No such file or directory");
+            self.set_status(1);
+        } else {
+            eprintln!("rc: cannot find `{command}'");
+            self.set_status(127);
+        }
+        Ok(())
+    }
+
+    fn paths(&self, command: &[u8]) -> Vec<PathBuf> {
+        let word = Path::new(OsStr::from_bytes(command));
+        let path = self.lookup(b"path").unwrap_or_default();
+        let use_direct = match self.dialect {
+            Dialect::Rakitzis => command.contains(&b'/'),
+            Dialect::Plan9Port => {
+                command.starts_with(b"/")
+                    || command.starts_with(b"./")
+                    || command.starts_with(b"../")
+                    || path.is_empty()
+            }
+        };
+        if use_direct {
+            return vec![if command.contains(&b'/') {
+                word.to_path_buf()
+            } else {
+                Path::new(".").join(word)
+            }];
+        }
+        path.into_iter()
+            .map(|path| Path::new(OsStr::from_bytes(&path)).join(word))
+            .collect()
+    }
+
+    fn whatis(&mut self, args: &[Bytes]) -> Result<(), Error> {
+        let mut flags: HashSet<u8> = HashSet::new();
+        let mut names = args;
+        if self.dialect == Dialect::Rakitzis {
+            while let [flag, rest @ ..] = names {
+                if flag == b"--" {
+                    names = rest;
+                    break;
+                }
+                if !flag.starts_with(b"-") || flag.len() < 2 {
+                    break;
+                }
+                if flag[1..].iter().any(|byte| !b"sfvpb".contains(byte)) {
+                    eprintln!("whatis: bad option: {}", String::from_utf8_lossy(flag));
+                    self.set_status(1);
+                    return Ok(());
+                }
+                flags.extend(flag[1..].iter().copied());
+                names = rest;
+            }
+        }
+        let show = |flag| flags.is_empty() || flags.contains(&flag);
+        let mut status = 0;
+        let mut output = io::stdout().lock();
+        if names.is_empty() {
+            if show(b'v') {
+                let mut names: Vec<_> = self.variables().collect();
+                names.sort();
+                for name in names {
+                    if let Some(values) = self.vars.get(name) {
+                        write_variable(&mut output, name, values)?;
+                    } else {
+                        self.describe_typed_binding(&mut output, name)?;
+                    }
+                }
+            }
+            if show(b'f') || flags.contains(&b's') {
+                let mut names: Vec<_> = self.functions().collect();
+                names.sort();
+                for name in names {
+                    if (show(b'f') || name.starts_with(b"sig"))
+                        && let Some(body) = self.active_function_body(name)
+                    {
+                        write_function(&mut output, name, body, self.dialect)?;
+                    }
+                }
+            }
+        }
+        for name in names {
+            let mut found = false;
+            if show(b'v') {
+                if let Some(values) = self.lookup(name) {
+                    write_variable(&mut output, name, &values)?;
+                    found = true;
+                } else {
+                    found = self.describe_typed_binding(&mut output, name)?;
+                }
+            }
+            if (show(b'f') || flags.contains(&b's') && name.starts_with(b"sig"))
+                && let Some(body) = self.active_function_body(name)
+            {
+                write_function(&mut output, name, body, self.dialect)?;
+                found = true;
+            } else if show(b'b')
+                && (name != b"echo" || self.dialect == Dialect::Rakitzis)
+                && (self.structured_data()
+                    && (matches!(name.as_slice(), b"data" | b"emit" | b"yield")
+                        || crate::data::operations::is_operation(name))
+                    || matches!(
+                        name.as_slice(),
+                        b"cd"
+                            | b"echo"
+                            | b"eval"
+                            | b"exec"
+                            | b"exit"
+                            | b"flag"
+                            | b"wait"
+                            | b"shift"
+                            | b"whatis"
+                            | b"."
+                            | b"builtin"
+                            | b"umask"
+                            | b"break"
+                            | b"continue"
+                            | b"return"
+                    ))
+            {
+                output.write_all(b"builtin ")?;
+                output.write_all(&format::quote_word(name))?;
+                output.write_all(b"\n")?;
+                found = true;
+            } else if show(b'p')
+                && let Some(path) = self.paths(name).into_iter().find(|path| path.is_file())
+            {
+                writeln!(output, "{}", path.display())?;
+                found = true;
+            }
+            if !found {
+                eprintln!("{} not found", String::from_utf8_lossy(name));
+                status = 1;
+            }
+        }
+        output.flush()?;
+        self.set_status(status);
+        Ok(())
+    }
+
+    fn run_interactive_source(&mut self, source: &[u8]) -> Result<(), Error> {
+        let mut pending = Vec::new();
+        for line in source.split_inclusive(|&byte| byte == b'\n') {
+            self.write_source_prompt(pending.is_empty())?;
+            pending.extend_from_slice(line);
+            if syntax::check_with_data(&pending, self.dialect, self.structured_data())
+                .is_err_and(|err| err.is_incomplete())
+            {
+                continue;
+            }
+            self.run(&pending)?;
+            pending.clear();
+            if self.exited() {
+                return Ok(());
+            }
+        }
+        self.write_source_prompt(pending.is_empty())?;
+        if !pending.is_empty() {
+            self.run(&pending)?;
+        }
+        Ok(())
+    }
+
+    fn write_source_prompt(&mut self, primary: bool) -> Result<(), Error> {
+        if primary && self.dialect == Dialect::Rakitzis {
+            self.run_function(b"prompt", &[])?;
+        }
+        if let Some(prompt) = self
+            .lookup(b"prompt")
+            .and_then(|values| values.into_iter().nth(usize::from(!primary)))
+        {
+            io::stderr().write_all(&prompt)?;
+        }
+        Ok(())
+    }
+
+    fn builtin(&mut self, name: &[u8], args: &[Bytes]) -> Result<bool, Error> {
+        match name {
+            b"rfork" if self.dialect == Dialect::Plan9Port => {
+                if args.len() > 1
+                    || args
+                        .first()
+                        .is_some_and(|flags| flags.iter().any(|flag| !b"nNeEsfF".contains(flag)))
+                {
+                    eprintln!("Usage: rfork [nNeEsfF]");
+                    self.restore_status(1, vec!["rfork usage".into()]);
+                } else if let [flags] = args
+                    && flags.iter().all(|flag| b"ne".contains(flag))
+                {
+                    self.set_status(0);
+                } else {
+                    eprintln!("rc: rfork failed");
+                    self.restore_status(1, vec!["rfork failed".into()]);
+                }
+            }
+            b"true" => self.set_status(0),
+            b"false" => self.set_status(1),
+            b"echo" if self.dialect == Dialect::Rakitzis => {
+                let no_newline = args.first().is_some_and(|arg| arg == b"-n");
+                let skip_option = no_newline
+                    || self.dialect == Dialect::Rakitzis
+                        && args.first().is_some_and(|arg| arg == b"--");
+                let mut output = io::stdout().lock();
+                output.write_all(&args[usize::from(skip_option)..].join(&b' '))?;
+                if !no_newline {
+                    output.write_all(b"\n")?;
+                }
+                output.flush()?;
+                self.set_status(0);
+            }
+            b"cd" => {
+                if args.len() > 1 {
+                    return Err(Error::eval("too many arguments to cd"));
+                }
+                let target = args
+                    .first()
+                    .cloned()
+                    .or_else(|| self.lookup(b"home")?.into_iter().next())
+                    .unwrap_or_default();
+                let path = Path::new(OsStr::from_bytes(&target));
+                let search = if path.is_absolute()
+                    || target.starts_with(b"./")
+                    || target.starts_with(b"../")
+                {
+                    vec![Vec::new()]
+                } else {
+                    self.lookup(b"cdpath").unwrap_or_else(|| vec![Vec::new()])
+                };
+                let mut success = false;
+                for dir in search {
+                    let full = Path::new(OsStr::from_bytes(&dir)).join(path);
+                    if std::env::set_current_dir(&full).is_ok() {
+                        if !dir.is_empty() && dir != b"." {
+                            if self.dialect == Dialect::Plan9Port {
+                                eprintln!("{}", full.display());
+                            } else {
+                                println!("{}", full.display());
+                            }
+                        }
+                        success = true;
+                        break;
+                    }
+                }
+                if !success {
+                    eprintln!("couldn't cd to {}", path.display());
+                }
+                self.set_status(i32::from(!success));
+            }
+            b"exit" => {
+                let outcome = (!args.is_empty()).then(|| parse_status(args)).transpose()?;
+                if !self.can_exit() {
+                    eprintln!("rcrs: there are stopped jobs");
+                    return Ok(true);
+                }
+                self.hang_up_jobs()?;
+                if let Some(outcome) = outcome {
+                    self.update_status(outcome);
+                }
+                self.flow = Flow::Exit;
+            }
+            b"return" if self.dialect == Dialect::Rakitzis => {
+                if self.function_depth == 0 {
+                    return Err(Error::eval("return outside of function"));
+                }
+                if !args.is_empty() {
+                    self.update_status(parse_status(args)?);
+                }
+                self.flow = Flow::Return;
+            }
+            b"break" | b"continue" if self.dialect == Dialect::Rakitzis => {
+                let name = String::from_utf8_lossy(name);
+                if !args.is_empty() {
+                    return Err(Error::eval(format!("too many arguments to {name}")));
+                }
+                if self.loop_depth == 0 {
+                    return Err(Error::eval(format!("{name} outside of loop")));
+                }
+                self.flow = if name == "break" {
+                    Flow::Break
+                } else {
+                    Flow::Continue
+                };
+            }
+            b"umask" if self.dialect == Dialect::Rakitzis => {
+                match args {
+                    [] => {
+                        let mask = unsafe { libc::umask(0) };
+                        unsafe { libc::umask(mask) };
+                        println!("{mask:03o}");
+                    }
+                    [value] => {
+                        let Some(mask) = std::str::from_utf8(value)
+                            .ok()
+                            .and_then(|v| u16::from_str_radix(v, 8).ok())
+                            .filter(|mask| *mask <= 0o777)
+                        else {
+                            eprintln!("bad umask");
+                            self.set_status(1);
+                            return Ok(true);
+                        };
+                        unsafe { libc::umask(mask as libc::mode_t) };
+                    }
+                    _ => {
+                        eprintln!("rc: too many arguments to umask");
+                        self.set_status(1);
+                        return Ok(true);
+                    }
+                }
+                self.set_status(0);
+            }
+            b"shift" => {
+                if args.len() > 1 {
+                    return Err(Error::eval("too many arguments to shift"));
+                }
+                let count = args
+                    .first()
+                    .map(|word| parse_number(word))
+                    .transpose()?
+                    .unwrap_or(1);
+                if self.shift_data(count)? {
+                    return Ok(true);
+                }
+                let positional = self.vars.get_mut(b"*".as_slice()).unwrap();
+                if count > positional.len() {
+                    return Err(Error::eval("cannot shift"));
+                }
+                positional.drain(..count);
+                self.set_status(0);
+            }
+            b"eval" => {
+                self.run_source(&args.join(&b' '))?;
+            }
+            b"." => {
+                let interactive = args.first().is_some_and(|arg| arg == b"-i");
+                let args = &args[usize::from(interactive)..];
+                let Some((file, args)) = args.split_first() else {
+                    return Ok(true);
+                };
+                let paths = if self.dialect == Dialect::Rakitzis {
+                    vec![PathBuf::from(OsStr::from_bytes(file))]
+                } else {
+                    self.paths(file)
+                };
+                let source = paths
+                    .iter()
+                    .find_map(|path| std::fs::read(path).ok())
+                    .ok_or_else(|| Error::eval("cannot open sourced file"))?;
+                let previous = self.vars.insert(b"*".to_vec(), args.to_vec());
+                let zero = (self.dialect == Dialect::Rakitzis)
+                    .then(|| self.vars.insert(b"0".to_vec(), vec![file.clone()]))
+                    .flatten();
+                let result = if interactive {
+                    self.run_interactive_source(&source)
+                } else {
+                    self.run_source(&source)
+                };
+                self.restore(b"*".to_vec(), previous);
+                if self.dialect == Dialect::Rakitzis {
+                    self.restore(b"0".to_vec(), zero);
+                }
+                result?;
+            }
+            b"exec" => {
+                if let Some((name, args)) = args.split_first() {
+                    self.external(name, args, true)?;
+                }
+            }
+            b"builtin" => {
+                let Some((name, args)) = args.split_first() else {
+                    return Err(Error::eval("missing builtin name"));
+                };
+                if !self.builtin(name, args)? {
+                    self.external(name, args, false)?;
+                }
+            }
+            b"flag" => match args {
+                [] => return Err(Error::eval("not enough arguments to flag")),
+                [flag] if flag.len() == 1 => {
+                    self.set_status(i32::from(!self.flags.contains(&flag[0])))
+                }
+                [flag, mode] if flag.len() == 1 && matches!(mode.as_slice(), b"+" | b"-") => {
+                    self.set_flag(flag[0], mode == b"+");
+                    self.set_status(0);
+                }
+                _ => return Err(Error::eval("usage: flag f [ + | - ]")),
+            },
+            b"jobs" if self.jobs.is_some() => {
+                for row in self.jobs.as_mut().unwrap().list()? {
+                    println!("{row}");
+                }
+                self.set_status(0);
+            }
+            b"fg" if self.jobs.is_some() => {
+                let selection = job_selection(args)?;
+                let outcomes = self.jobs.as_mut().unwrap().foreground(selection)?;
+                self.update_status(job_outcomes(outcomes));
+            }
+            b"bg" if self.jobs.is_some() => {
+                let selection = job_selection(args)?;
+                let output = self.jobs.as_mut().unwrap().background(selection)?;
+                println!("{output}");
+                self.set_status(0);
+            }
+            b"wait" => {
+                if let Some(jobs) = self.jobs.as_mut() {
+                    let outcomes = if args.is_empty() {
+                        jobs.wait(None)?
+                    } else {
+                        let mut outcomes = Vec::new();
+                        for pid in args {
+                            outcomes.extend(jobs.wait(Some(parse_number(pid)? as i32))?);
+                        }
+                        outcomes
+                    };
+                    self.update_status(job_outcomes(outcomes));
+                    return Ok(true);
+                }
+                let pids = if args.is_empty() {
+                    self.children.iter().map(|entry| entry.0).collect()
+                } else {
+                    args.iter()
+                        .map(|item| parse_number(item).map(|pid| pid as i32))
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                let mut statuses = Vec::new();
+                for pid in pids {
+                    if let Some(index) = self.children.iter().position(|entry| entry.0 == pid) {
+                        let (_, previous) = self.children.remove(index);
+                        let outcome = match previous {
+                            Some(outcome) => outcome,
+                            None => process::wait(pid, false)?.unwrap(),
+                        };
+                        if self.dialect == Dialect::Rakitzis
+                            && let Outcome::Signal(signal) = outcome
+                            && signal != libc::SIGINT
+                            && signal != libc::SIGPIPE
+                        {
+                            let name = if signal == libc::SIGKILL {
+                                "killed".to_owned()
+                            } else {
+                                signal_name(signal)
+                            };
+                            eprintln!("{name}");
+                        }
+                        statuses.push(outcome);
+                    } else {
+                        return Err(Error::eval(format!("`{pid}' is not a child")));
+                    }
+                }
+                self.update_status(statuses);
+            }
+            b"whatis" => self.whatis(args)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+fn case_patterns(command: &Command) -> Option<&[Word]> {
+    if let Command::Simple(words, _) = command
+        && let [first, rest @ ..] = words.as_slice()
+        && matches!(&first.kind, WordKind::Literal(word, false) if word == b"case")
+    {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn only_assignments(command: &Command) -> bool {
+    match command {
+        Command::Assign(_, _, body) => body.as_deref().is_none_or(only_assignments),
+        _ => false,
+    }
+}
+
+static PENDING_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn queue_signal(signal: i32) {
+    PENDING_SIGNALS.fetch_or(1 << signal, Ordering::Relaxed);
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        for (signal, previous) in self.signal_handlers.drain() {
+            unsafe { libc::signal(signal, previous) };
+        }
+    }
+}
+
+fn write_variable(stream: &mut impl Write, name: &[u8], values: &Values) -> io::Result<()> {
+    let value: Vec<_> = values.iter().map(|word| format::quote_word(word)).collect();
+    stream.write_all(&format::quote_word(name))?;
+    stream.write_all(b"=")?;
+    if values.len() == 1 {
+        stream.write_all(&value[0])?;
+    } else {
+        stream.write_all(b"(")?;
+        stream.write_all(&value.join(&b' '))?;
+        stream.write_all(b")")?;
+    }
+    stream.write_all(b"\n")
+}
+
+fn write_function(
+    stream: &mut impl Write,
+    name: &[u8],
+    body: &Command,
+    dialect: Dialect,
+) -> io::Result<()> {
+    stream.write_all(b"fn ")?;
+    stream.write_all(&format::quote_word(name))?;
+    stream.write_all(b" ")?;
+    stream.write_all(&format::function_body(body, dialect))?;
+    stream.write_all(b"\n")
+}
+
+fn job_selection(args: &[Bytes]) -> Result<Option<u32>, Error> {
+    match args {
+        [] => Ok(None),
+        [id] => Ok(Some(
+            parse_number(id.strip_prefix(b"%").unwrap_or(id))? as u32
+        )),
+        _ => Err(Error::eval("expected one job ID")),
+    }
+}
+
+fn job_outcomes(outcomes: Vec<WaitOutcome>) -> Vec<Outcome> {
+    outcomes
+        .into_iter()
+        .map(|outcome| match outcome {
+            WaitOutcome::Exited(code) => Outcome::Exit(code),
+            WaitOutcome::Signaled(signal) | WaitOutcome::Stopped(signal) => Outcome::Signal(signal),
+        })
+        .collect()
+}
+
+fn temp_content(bytes: &[u8]) -> io::Result<File> {
+    static SERIAL: AtomicUsize = AtomicUsize::new(0);
+    loop {
+        let name = format!(
+            ".rcrs-here-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                std::fs::remove_file(path)?;
+                file.write_all(bytes)?;
+                file.rewind()?;
+                return Ok(file);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+struct RestoreFds(Vec<(i32, Option<OwnedFd>)>);
+
+impl RestoreFds {
+    fn commit(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for RestoreFds {
+    fn drop(&mut self) {
+        for (fd, saved) in self.0.drain(..).rev() {
+            if let Some(saved) = saved {
+                let _ = process::replace(saved.as_raw_fd(), fd);
+            } else {
+                process::close_fd(fd);
+            }
+        }
+    }
+}
+
+fn parse_number(word: &[u8]) -> Result<usize, Error> {
+    std::str::from_utf8(word)
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| {
+            Error::eval(format!(
+                "`{}' is a bad number",
+                String::from_utf8_lossy(word)
+            ))
+        })
+}
+
+fn parse_status(values: &[Bytes]) -> Result<Vec<Outcome>, Error> {
+    const SIGNALS: [i32; 12] = [
+        libc::SIGHUP,
+        libc::SIGINT,
+        libc::SIGQUIT,
+        libc::SIGILL,
+        libc::SIGTRAP,
+        libc::SIGABRT,
+        libc::SIGFPE,
+        libc::SIGKILL,
+        libc::SIGSEGV,
+        libc::SIGPIPE,
+        libc::SIGALRM,
+        libc::SIGTERM,
+    ];
+    values
+        .iter()
+        .map(|value| {
+            if let Ok(code) = parse_number(value) {
+                Ok(Outcome::Exit((code & 255) as i32))
+            } else if value.is_empty() {
+                Ok(Outcome::Exit(0))
+            } else if let Some(signal) = SIGNALS
+                .into_iter()
+                .find(|signal| signal_name(*signal).as_bytes() == value)
+            {
+                Ok(Outcome::Signal(signal))
+            } else {
+                Err(Error::eval("bad status"))
+            }
+        })
+        .collect()
+}
+
+fn select<T: Clone>(index: &[u8], values: &[T], out: &mut Vec<T>) -> Result<(), Error> {
+    let mut bounds = index.splitn(2, |&byte| byte == b'-');
+    let first = parse_number(bounds.next().unwrap())?;
+    let past = match bounds.next() {
+        Some([]) => values.len(),
+        Some(n) => parse_number(n)?.min(values.len()),
+        None => first.min(values.len()),
+    };
+    if first > 0 && first <= past {
+        out.extend_from_slice(&values[first - 1..past]);
+    }
+    Ok(())
+}
+
+fn signal_name(signal: i32) -> String {
+    match signal {
+        1 => "sighup".into(),
+        2 => "sigint".into(),
+        3 => "sigquit".into(),
+        libc::SIGILL => "sigill".into(),
+        libc::SIGTRAP => "sigtrap".into(),
+        libc::SIGABRT => "sigabrt".into(),
+        libc::SIGFPE => "sigfpe".into(),
+        9 => "sigkill".into(),
+        11 => "sigsegv".into(),
+        13 => "sigpipe".into(),
+        libc::SIGALRM => "sigalrm".into(),
+        15 => "sigterm".into(),
+        libc::SIGUSR1 => "sigusr1".into(),
+        libc::SIGUSR2 => "sigusr2".into(),
+        _ => format!("sig{signal}"),
+    }
+}
+
+fn matches_pattern(text: &[u8], pattern: &Field) -> bool {
+    if !pattern.wild.contains(&true) {
+        return text == pattern.bytes;
+    }
+
+    fn character(bytes: &[u8], wildcard: bool, value: u8) -> (bool, usize) {
+        let literal = (bytes[0] == value, 1);
+        if !wildcard {
+            return literal;
+        }
+        if bytes[0] == b'?' {
+            return (true, 1);
+        }
+        if bytes[0] != b'[' {
+            return literal;
+        }
+        let invert = bytes.get(1) == Some(&b'~');
+        let start = 1 + usize::from(invert);
+        let closing = start + usize::from(bytes.get(start) == Some(&b']'));
+        let Some(end) = bytes
+            .get(closing..)
+            .and_then(|tail| tail.iter().position(|&b| b == b']'))
+            .map(|i| i + closing)
+        else {
+            return literal;
+        };
+        let mut class = &bytes[start..end];
+        let mut hit = false;
+        while !class.is_empty() {
+            if class.len() >= 3 && class[1] == b'-' {
+                hit |= (class[0]..=class[2]).contains(&value);
+                class = &class[3..];
+            } else {
+                hit |= class[0] == value;
+                class = &class[1..];
+            }
+        }
+        (hit != invert, end + 1)
+    }
+
+    let mut i = 0;
+    let mut j = 0;
+    let mut star = None;
+    let is_star = |offset: usize| pattern.bytes.get(offset) == Some(&b'*') && pattern.wild[offset];
+    while i < text.len() {
+        if is_star(j) {
+            j += 1;
+            star = Some((i, j));
+        } else if j < pattern.bytes.len()
+            && let (true, width) = character(&pattern.bytes[j..], pattern.wild[j], text[i])
+        {
+            i += 1;
+            j += width;
+        } else if let Some((consumed, after)) = star {
+            i = consumed + 1;
+            j = after;
+            star = Some((i, j));
+        } else {
+            return false;
+        }
+    }
+    while is_star(j) {
+        j += 1;
+    }
+    j == pattern.bytes.len()
+}
+
+fn glob(field: Field, dotfiles: bool) -> Values {
+    if !field.wild.contains(&true) {
+        return vec![field.bytes];
+    }
+    let mut paths = vec![Vec::new()];
+    let mut start = 0;
+    for part in field.bytes.split(|&byte| byte == b'/') {
+        let end = start + part.len();
+        let pattern = Field {
+            bytes: part.to_vec(),
+            wild: field.wild[start..end].to_vec(),
+            value: None,
+        };
+        start = end + 1;
+        if pattern.wild.contains(&true) {
+            let mut next = Vec::new();
+            for prefix in &paths {
+                let directory = if prefix.is_empty() {
+                    b".".as_slice()
+                } else {
+                    prefix.as_slice()
+                };
+                if let Ok(entries) = std::fs::read_dir(OsStr::from_bytes(directory)) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name = name.as_bytes();
+                        if (dotfiles || !name.starts_with(b".") || part.starts_with(b"."))
+                            && matches_pattern(name, &pattern)
+                        {
+                            next.push([prefix, name].concat());
+                        }
+                    }
+                }
+            }
+            paths = next;
+        } else {
+            for path in &mut paths {
+                path.extend_from_slice(part);
+            }
+        }
+        if end < field.bytes.len() {
+            for path in &mut paths {
+                path.push(b'/');
+            }
+        }
+    }
+    paths.retain(|path| std::fs::symlink_metadata(OsStr::from_bytes(path)).is_ok());
+    if paths.is_empty() {
+        return vec![field.bytes];
+    }
+    paths.sort();
+    paths
+}

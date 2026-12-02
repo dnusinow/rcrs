@@ -1,0 +1,47 @@
+# Completion
+
+The [editor](line-editing.md) asks for candidates at the cursor. The [core parser](core.md) supplies tolerant context for incomplete input, including the active command, words, quote state and byte replacement span. Completion never evaluates the command being edited.
+
+## Behavior and provider interface
+
+- A request includes the raw editable buffer, cursor byte offset, replacement span, dialect, working directory, command and argument context. A candidate has a raw insertion value, optional display text, description and group, and a suffix policy for a separator, directory slash or no suffix. Insertion replaces only the requested span and applies rc quoting for its context. Display labels and candidate values remain distinct.
+- Resolve registered command and subcommand providers before falling back to built-in command or path completion. Built-ins complete executables and functions in command position, paths in redirect arguments and regular word positions, and variable names in variable context. Static providers can describe flags, aliases, options that take values, and subcommands. Keep registration precedence, filtering, ordering and deduplication deterministic.
+- Tab inserts a sole match or shared prefix when appropriate. Ambiguous matches open a grouped menu with descriptions and keyboard navigation. Cancel leaves the buffer at its state when the menu opened. Invalidate pending requests when the cursor context changes. An external provider receives a structured request and returns framed data with bounded size and runtime. On failure, discard its response and allow fallback.
+- Port command-specific data first. Support explicit, trusted adapters that invoke Bash or Zsh in their own processes. For Bash, map the request to the supported `COMP_*` state and capture candidates from registered completion functions. For Zsh, prototype capture of `compadd` results in a completion widget and map supported groups and descriptions. Translate only the context and result fields demonstrated by tests. Track supported script versions and features per adapter. Candidate values are inserted as rc data without evaluation.
+
+## Bundled library
+
+Ship definitions with rcrs and load them on demand in an empty interactive
+config. User registrations take precedence. Maintain one rcrs definition per
+command, using the best available Bash, Zsh, or Fish source for each part.
+A definition includes flags, descriptions, option values, subcommands, and
+the contexts that need dynamic data. Track the source revision, license, and
+tested workflows for each port. [Fish completion definitions](https://fishshell.com/docs/current/cmds/complete.html) · [Zsh completion system](https://zsh.sourceforge.io/Doc/Release/Completion-System.html)
+
+Write the [bundled definitions](../../src/completion/catalog/README.md) in
+rcrs. Keep flags, descriptions, and decisions about which candidates to
+offer in the scripts. The host supplies parsed request fields, bounded
+subprocess output, and local file access. Use the existing opt-in Bash and Zsh adapters
+when a tested upstream function provides useful coverage. Consider a Fish
+adapter only for workflows the native definitions and existing adapters
+leave uncovered. The bundled library's core workflows work without another
+shell installed. Completion uses local data by default, keeps the editor
+responsive, and drops late results when the user resumes editing. In an
+open menu, Ctrl-F filters the candidates by name, group, or description.
+Enter inserts the selected candidate and Escape closes the menu.
+
+| Wave | Commands and coverage |
+| --- | --- |
+| First | `git` subcommands, flags, branch names, remotes, and repository paths. `ssh` and `scp` flags, explicit host aliases from local SSH configuration, and local paths. |
+| Next | `gh`, `brew`, `cargo`, and common file commands. Add platform package managers and commands such as `docker`, `kubectl`, and `npm` as their common workflows are tested. |
+
+Use pinned upstream fixtures for representative cases. Test a fresh config,
+user overrides, missing optional commands, provider timeout and cancellation,
+and quoting of candidates containing spaces, apostrophes, and metacharacters.
+Track completed workflows rather than counting files in the library.
+
+## Implementation and acceptance
+
+1. Implement parser context and an insertion test matrix. Cover an unfinished quote, text after the cursor, a pipeline's second command, redirect targets, variables, and filenames containing spaces, apostrophes, newlines or wildcard characters. Parsing the inserted source must recover the intended literal value. Define behavior for candidates with invalid UTF-8 before enabling path completion for them.
+2. Add native fallback, a static command definition and an interactive menu. In a pseudo-terminal verify common prefixes, cycling, disambiguation, cancellation, and selecting a directory followed by another completion request.
+3. Add the external-provider protocol and test a timeout, malformed response, a stale response, and a candidate resembling shell syntax. Prototype each foreign-shell adapter with one pinned, representative definition. Compare its candidates with the native shell for options, subcommands and quoted paths, and measure startup latency before committing to broader support.

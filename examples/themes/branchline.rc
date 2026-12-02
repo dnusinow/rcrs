@@ -1,0 +1,13 @@
+# An rcrs demo inspired by sexy-bash-prompt's colored path and Git status.
+# https://github.com/twolfson/sexy-bash-prompt
+theme define branchline (
+    -- style identity fg bright-green
+    -- style directory fg bright-blue
+    -- style branch fg bright-magenta
+    -- segment primary user suffix '@' style identity
+    -- segment primary host suffix ' ' style identity
+    -- segment primary cwd style directory
+    -- segment primary git prefix ' [' suffix ']' style branch
+    -- segment primary text value ' $ '
+    -- segment continuation text value '> '
+)

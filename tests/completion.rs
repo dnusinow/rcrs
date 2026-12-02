@@ -1,0 +1,297 @@
+use rcrs::completion::{Environment, Position, Registry, context, quote};
+use std::ffi::OsString;
+
+#[test]
+fn finds_pipeline_redirect_and_variable_contexts() {
+    let env = Environment::default();
+    let source = "echo first | git chxyz >out";
+    let ctx = context(source, 19, env.dialect).unwrap();
+    assert_eq!(ctx.position, Position::Argument);
+    assert_eq!(ctx.command.as_deref(), Some("git"));
+    assert_eq!(ctx.prefix, "ch");
+    assert_eq!(&source[ctx.replace], "chxyz");
+    assert_eq!(
+        context("git >o", 6, env.dialect).unwrap().position,
+        Position::Redirect
+    );
+    assert_eq!(
+        context("echo $H", 7, env.dialect).unwrap().position,
+        Position::Variable
+    );
+}
+
+#[test]
+fn quotes_literal_rc_words_and_completes_open_quote() {
+    let env = Environment::default();
+    assert_eq!(quote("safe-A.txt"), "safe-A.txt");
+    assert_eq!(quote("can't *\n"), "'can''t *\n'");
+    let ctx = context("echo 'can''t", 12, env.dialect).unwrap();
+    assert_eq!(ctx.prefix, "can't");
+    assert_eq!(ctx.replace, 5..12);
+}
+
+#[test]
+fn static_command_and_dynamic_variable_fallback() {
+    let env = Environment {
+        variables: vec![OsString::from("HOME"), OsString::from("HOST")],
+        ..Default::default()
+    };
+    let registry = Registry::default();
+    let choices = registry.complete("git che", 7, &env).unwrap().choices;
+    assert!(
+        choices
+            .iter()
+            .any(|candidate| candidate.value == "checkout ")
+    );
+    let choices = registry.complete("echo $H", 7, &env).unwrap().choices;
+    assert_eq!(
+        choices
+            .iter()
+            .map(|candidate| candidate.display.as_str())
+            .collect::<Vec<_>>(),
+        ["HOME", "HOST"]
+    );
+}
+
+#[test]
+fn composes_prefixes_and_accepts_a_custom_subcommand_definition() {
+    let env = Environment::default();
+    let mut registry = Registry::default();
+    registry
+        .command(&["static", "demo", "get", "--", "test case", "test case two"].map(OsString::from))
+        .unwrap();
+    let result = registry.complete("demo get t", 10, &env).unwrap();
+    assert_eq!(result.common.as_deref(), Some("'test case'"));
+    assert_eq!(result.choices[1].value, "'test case two' ");
+}
+
+#[test]
+fn external_frames_are_literal_and_invalid_responses_fall_back() {
+    use rcrs::completion::Provider;
+    let env = environment();
+    let mut registry = Registry::default();
+    registry.register_external(["demo"], Provider::Executable {
+        program: "/bin/sh".into(),
+        arguments: ["-c", "cat >/dev/null; printf '%s\\0%s\\0%s\\0space\\0' 'a; echo executed' description group"]
+            .map(OsString::from).into(),
+    });
+    let result = registry.complete("demo a", 6, &env).unwrap();
+    assert_eq!(result.choices[0].value, "'a; echo executed' ");
+    assert_eq!(
+        result.choices[0].description.as_deref(),
+        Some("description")
+    );
+    registry.register_external(
+        ["git"],
+        Provider::Executable {
+            program: "/bin/sh".into(),
+            arguments: ["-c", "cat >/dev/null; printf malformed"]
+                .map(OsString::from)
+                .into(),
+        },
+    );
+    let result = registry.complete("git che", 7, &env).unwrap();
+    assert_eq!(result.choices[0].value, "checkout ");
+}
+
+#[test]
+fn provider_timeout_uses_native_fallback() {
+    use rcrs::completion::Provider;
+    let env = environment();
+    let mut registry = Registry::default();
+    registry.register_external(
+        ["git"],
+        Provider::Executable {
+            program: "/bin/sh".into(),
+            arguments: ["-c", "cat >/dev/null; exec sleep 5"]
+                .map(OsString::from)
+                .into(),
+        },
+    );
+    let start = std::time::Instant::now();
+    let result = registry.complete("git che", 7, &env).unwrap();
+    assert_eq!(result.choices[0].value, "checkout ");
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}
+
+fn environment() -> Environment {
+    Environment {
+        cwd: std::env::current_dir().unwrap(),
+        ..Environment::default()
+    }
+}
+
+#[test]
+fn adapters_preserve_literal_candidates() {
+    use rcrs::completion::Provider;
+    use std::fs;
+    let env = environment();
+    let dir = std::env::temp_dir().join(format!("rcrs-adapter-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let bash = dir.join("bash.sh");
+    fs::write(&bash, "demo_complete() { [[ ${COMP_WORDS[0]} == demo && $COMP_CWORD == 1 ]] && COMPREPLY=('two words'); }").unwrap();
+    let zsh = dir.join("zsh.sh");
+    fs::write(&zsh, "demo_complete() { [[ ${words[1]} == demo && $CURRENT == 2 ]] && compadd -J files -- 'two words'; }").unwrap();
+    let mut registry = Registry::default();
+    registry.register_external(
+        ["demo"],
+        Provider::Bash {
+            shell: "/bin/bash".into(),
+            script: bash,
+            function: "demo_complete".into(),
+        },
+    );
+    let result = registry.complete("demo t", 6, &env).unwrap();
+    assert_eq!(result.choices[0].value, "'two words' ");
+    if std::process::Command::new("zsh")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        registry.register_external(
+            ["demo"],
+            Provider::Zsh {
+                shell: "zsh".into(),
+                script: zsh,
+                function: "demo_complete".into(),
+            },
+        );
+        let result = registry.complete("demo t", 6, &env).unwrap();
+        assert_eq!(result.choices[0].value, "'two words' ");
+        assert_eq!(result.choices[0].group.as_deref(), Some("files"));
+    }
+}
+
+#[test]
+fn variable_completion_preserves_suffix_and_quotes_the_name() {
+    let environment = Environment {
+        variables: vec!["FOO".into(), "foo-bar".into()],
+        ..Environment::default()
+    };
+    let registry = Registry::default();
+    let with_suffix = registry
+        .complete("echo $FO-suffix", 8, &environment)
+        .unwrap();
+    assert_eq!(with_suffix.replace, 6..8);
+    assert_eq!(with_suffix.choices[0].value, "FOO");
+    let quoted = registry.complete("echo $foo", 9, &environment).unwrap();
+    assert_eq!(quoted.choices[0].value, "'foo-bar' ");
+}
+
+#[test]
+fn pinned_git_bash_definition_matches_native_candidates() {
+    use rcrs::completion::Provider;
+    use std::{fs, process::Command, time::Instant};
+
+    // Git v2.47.0 contrib/completion/git-completion.bash, supplied locally.
+    // SHA-256: ef6c3af2a0ab17a775a5028e93c455e918a87b79060070540a915dcd85cddc80
+    let Some(script) = std::env::var_os("RCRS_TEST_GIT_COMPLETION") else {
+        return;
+    };
+    let script = fs::canonicalize(script).unwrap();
+    let mut env = environment();
+    let dir = std::env::temp_dir().join(format!("rcrs-git-completion-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    assert!(
+        Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(dir.join("two words"), "").unwrap();
+    env.cwd = dir;
+    let mut registry = Registry::default();
+    let provider = Provider::Bash {
+        shell: "/bin/bash".into(),
+        script: script.clone(),
+        function: "__git_wrap__git_main".into(),
+    };
+    registry.register_external(["git"], provider.clone());
+    registry.register_external(["git", "status"], provider);
+    for (input, args, expected) in [
+        (
+            "git st",
+            &["git", "st"][..],
+            &["stage ", "stash ", "status "][..],
+        ),
+        (
+            "git status --show-s",
+            &["git", "status", "--show-s"][..],
+            &["--show-stash "][..],
+        ),
+        (
+            "git add 'two",
+            &["git", "add", "two"][..],
+            &["'two words' "][..],
+        ),
+    ] {
+        let start = Instant::now();
+        let actual = registry.complete(input, input.len(), &env).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(
+            actual
+                .choices
+                .iter()
+                .map(|choice| choice.value.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{input}"
+        );
+        let native = Command::new("/bin/bash")
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                r#"
+            source "$1" || exit
+            COMP_LINE=$2
+            COMP_POINT=${#COMP_LINE}
+            shift 2
+            COMP_WORDS=("$@")
+            COMP_CWORD=$(($#-1))
+            COMPREPLY=()
+            __git_wrap__git_main
+            for item in "${COMPREPLY[@]}"; do printf '%s\0' "$item"; done
+        "#,
+                "compare",
+            ])
+            .arg(&script)
+            .arg(input)
+            .args(args)
+            .current_dir(&env.cwd)
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{:?}", native.stderr);
+        let mut native_values = native
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|word| !word.is_empty())
+            .map(|word| std::str::from_utf8(word).unwrap().trim_end())
+            .collect::<Vec<_>>();
+        native_values.sort_unstable();
+        let displayed = actual
+            .choices
+            .iter()
+            .map(|choice| choice.display.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(displayed, native_values);
+        eprintln!("{input}: adapter elapsed {elapsed:?}");
+    }
+}

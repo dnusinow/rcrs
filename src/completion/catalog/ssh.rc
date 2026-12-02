@@ -1,0 +1,142 @@
+# SSH and SCP completion rules. Config parsing is supplied as Host operands.
+fn ssh-common-options {
+    comp-item -4 options 'Use IPv4 only' space
+    comp-item -6 options 'Use IPv6 only' space
+    comp-item -A options 'Enable agent forwarding' space
+    comp-item -C options 'Enable compression' space
+    comp-item -F options 'Use another SSH configuration file' space
+    comp-item -i options 'Select an identity file' space
+    comp-item -J options 'Connect through a jump host' space
+    comp-item -o options 'Set an SSH configuration option' space
+    comp-item -q options 'Suppress routine output' space
+    comp-item -v options 'Increase verbosity' space
+}
+
+fn ssh-options {
+    comp-item -a options 'Disable agent forwarding' space
+    comp-item -B options 'Bind to a network interface' space
+    comp-item -b options 'Bind to a local address' space
+    comp-item -D options 'Forward a local SOCKS port' space
+    comp-item -E options 'Write logs to a file' space
+    comp-item -e options 'Set the escape character' space
+    comp-item -G options 'Print resolved configuration' space
+    comp-item -L options 'Forward a local TCP port' space
+    comp-item -l options 'Choose the remote user' space
+    comp-item -N options 'Skip running a remote command' space
+    comp-item -n options 'Ignore standard input' space
+    comp-item -p options 'Connect to a specified port' space
+    comp-item -R options 'Forward a remote TCP port' space
+    comp-item -S options 'Use a control socket' space
+    comp-item -T options 'Disable allocation of a terminal' space
+    comp-item -t options 'Request a terminal' space
+    comp-item -V options 'Print the OpenSSH version' space
+    comp-item -W options 'Forward standard input and output' space
+    comp-item -X options 'Enable X11 forwarding' space
+}
+
+fn scp-options {
+    comp-item -3 options 'Copy between remote hosts through the local host' space
+    comp-item -B options 'Use batch mode' space
+    comp-item -D options 'Connect to a local SFTP server program' space
+    comp-item -l options 'Limit bandwidth' space
+    comp-item -O options 'Use the legacy SCP protocol' space
+    comp-item -P options 'Connect to a specified port' space
+    comp-item -p options 'Preserve file times and modes' space
+    comp-item -r options 'Copy directories recursively' space
+    comp-item -S options 'Choose the connection program' space
+}
+
+ssh_config_options=(
+    BatchMode ConnectionAttempts ConnectTimeout ControlMaster ControlPath
+    ControlPersist ForwardAgent HostName IdentityFile IdentitiesOnly
+    LogLevel Port ProxyJump ServerAliveInterval StrictHostKeyChecking
+    User UserKnownHostsFile
+)
+
+# Scan prior operands. Options that take values may be clustered.
+value_flags=BbDEeFIiJLlOmopQRSWw
+if (~ $comp_command scp) value_flags=DFiJloPSX
+config=()
+pending=''
+after_options=no
+destination=no
+for (argument in $comp_args) {
+    if (! ~ $pending '') {
+        if (~ $pending F) config=$argument
+        pending=''
+    }
+    if not {
+        if (~ $after_options no && ~ $argument --) {
+            after_options=yes
+        }
+        if not {
+            if (~ $after_options no && ~ $argument -?*) {
+                flags=words{comp-drop-prefix - $argument}
+                scanning=yes
+                for (flag in words{comp-characters $flags}) {
+                    if (~ $scanning yes) {
+                        flags=words{comp-drop-prefix $flag $flags}
+                        if (~ $value_flags *^$flag^*) {
+                            scanning=no
+                            if (~ $flags '') pending=$flag
+                            if not if (~ $flag F) config=$flags
+                        }
+                    }
+                }
+            }
+            if not if (~ $comp_command ssh) {
+                after_options=yes
+                destination=yes
+            }
+        }
+    }
+}
+
+if (~ $pending o) {
+    for (name in $ssh_config_options) comp-item $name^'=' 'SSH options' '' none
+    exit 0
+}
+
+prefix=$comp_prefix
+attached=''
+jump=no
+if (~ $after_options no && ~ $pending '' && ~ $prefix -J?*) {
+    attached=-J
+    prefix=words{comp-drop-prefix -J $prefix}
+    jump=yes
+}
+if (~ $after_options no && ~ $pending '' && ~ $attached '' && ~ $prefix -*) {
+    ssh-common-options
+    if (~ $comp_command ssh) ssh-options
+    if not scp-options
+    exit 0
+}
+if (~ $pending J) jump=yes
+if (~ $jump no && { ! ~ $pending '' || ~ $destination yes }) exit 0
+if (~ $prefix */* *:*) exit 0
+
+if (~ $comp_command scp && ~ $jump no && ! ~ $prefix *^'@'^*) comp-paths
+
+jump_prefix=''
+if (~ $jump yes && ~ $prefix *,*) {
+    parts=words{comp-split-last , $prefix}
+    jump_prefix=$parts(1)^,
+    prefix=$parts(2)
+}
+user=''
+if (~ $prefix *^'@'^*) {
+    parts=words{comp-split-last '@' $prefix}
+    user=$parts(1)^'@'
+}
+ending=''
+suffix=space
+if (~ $jump yes) suffix=none
+if (~ $comp_command scp && ~ $jump no) {
+    ending=:
+    suffix=none
+}
+for (name in words{comp-ssh-config $config}) {
+    if (! ~ $name '' '!'* -* *^'*'^* *^'?'^* *^'['^* *^']'^* *%* *^'@'^* *:* */* && comp-clean-word $name)
+        comp-item $attached^$jump_prefix^$user^$name^$ending 'SSH hosts' '' $suffix
+}
+exit 0
