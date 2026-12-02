@@ -31,7 +31,7 @@ fn filters_projects_and_emits_native_data() {
     printf '<%s>\n' words{get (1 name) $1}
     emit $1
 }
-parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' :| get items :| filter :fn { get active $1 } :| show"#,
+parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' |> get items |> filter lam{ get active $1 } |> show"#,
     );
     assert!(output.status.success(), "{output:?}");
     let split = output
@@ -180,15 +180,15 @@ theme preview nested
 fn higher_order_operations_use_named_and_anonymous_callables() {
     let output = shell(
         r#"fn score { get score $1 }
-fn scores { map $score $1 :| emit json }
-fn group { group-by :fn { get team $1 } $1 :| keys :| emit json }
-fn copies { reduce :fn { conj $1 $2 } () $1 :| emit json }
-fn revise { update $1 (1 team) :fn { yield z } :| get (1 team) :| emit json }
+fn scores { map $score $1 |> emit json }
+fn group { group-by lam{ get team $1 } $1 |> keys |> emit json }
+fn copies { reduce lam{ conj $1 $2 } () $1 |> emit json }
+fn revise { update $1 (1 team) lam{ yield z } |> get (1 team) |> emit json }
 fn items { parse json '[{"team":"b","score":1e27},{"team":"a","score":-2},{"team":"a","score":1.25}]' }
-items :| sort-by $score :| group
-items :| sort-by $score :| scores
-items :| sort-by $score :| copies
-items :| revise"#,
+items |> sort-by $score |> group
+items |> sort-by $score |> scores
+items |> sort-by $score |> copies
+items |> revise"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -260,15 +260,15 @@ data test 'has?' a $foo || exit 1
 data test 'has?' d $foo && exit 2
 data test 'has?' (2) $foo || exit 3
 fn has-nullable { 'has?' nullable $1 }
-fn check-null { parse json '{"nullable":null}' :| has-nullable }
+fn check-null { parse json '{"nullable":null}' |> has-nullable }
 data test check-null || exit 4
 item={{name sam nullable word}}
-fn updated { assoc name lee $item :| update-name }
-fn update-name { update $1 name :fn { yield 'two words' } }
-updated :| dissoc nullable :| emit json
+fn updated { assoc name lee $item |> update-name }
+fn update-name { update $1 name lam{ yield 'two words' } }
+updated |> dissoc nullable |> emit json
 printf '<%s>\n' words{get name $item} words{get (2) $foo}
-get (2) $foo :| emit json
-get 2 {{2 'key, not an index'}} :| emit json"#,
+get (2) $foo |> emit json
+get 2 {{2 'key, not an index'}} |> emit json"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -286,9 +286,9 @@ get 2 {{2 'key, not an index'}} :| emit json"#,
 fn get_takes_the_value_last_even_with_a_default() {
     let output = shell(
         r#"fn cfg { parse json '{"server":{"port":443},"cert":null}' }
-cfg :| get (server port) :| emit
-cfg :| get absent 'backup' :| emit
-cfg :| get cert 'backup' :| emit"#,
+cfg |> get (server port) |> emit
+cfg |> get absent 'backup' |> emit
+cfg |> get cert 'backup' |> emit"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"443\n'backup'\nnull\n");
@@ -433,8 +433,8 @@ emit json $____hiddenvar
 #[test]
 fn native_output_uses_new_delimiters_and_keeps_scalar_types() {
     let output = shell(
-        r#"parse json '[{"name":"80","value":80,"active":true,"none":null}]' :| emit
-parse rcrs '({{name "a" value 80 active true none null}},)' :| emit json"#,
+        r#"parse json '[{"name":"80","value":80,"active":true,"none":null}]' |> emit
+parse rcrs '({{name "a" value 80 active true none null}},)' |> emit json"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -447,11 +447,11 @@ parse rcrs '({{name "a" value 80 active true none null}},)' :| emit json"#,
 
 #[test]
 fn data_pipe_stops_when_a_stage_fails_or_returns_no_value() {
-    let failed = shell("false :| echo unexpected");
+    let failed = shell("false |> echo unexpected");
     assert!(!failed.status.success(), "{failed:?}");
     assert!(failed.stdout.is_empty(), "{failed:?}");
 
-    let no_value = shell("echo ordinary-stdout :| echo unexpected");
+    let no_value = shell("echo ordinary-stdout |> echo unexpected");
     assert!(!no_value.status.success(), "{no_value:?}");
     assert_eq!(no_value.stdout, b"ordinary-stdout\n");
     assert!(
@@ -459,7 +459,7 @@ fn data_pipe_stops_when_a_stage_fails_or_returns_no_value() {
         "{no_value:?}"
     );
 
-    let typed = shell("{ parse json false :| emit json } | cat");
+    let typed = shell("{ parse json false |> emit json } | cat");
     assert!(typed.status.success(), "{typed:?}");
     assert_eq!(typed.stdout, b"false\n");
 }
@@ -468,7 +468,7 @@ fn data_pipe_stops_when_a_stage_fails_or_returns_no_value() {
 fn an_empty_data_pipe_stage_does_not_run_its_incoming_value() {
     for variable in ["missing", "empty"] {
         let output = shell(&format!(
-            "fn marker {{ echo unexpected }}; empty=(); parse json '\"marker\"' :| ${variable}"
+            "fn marker {{ echo unexpected }}; empty=(); parse json '\"marker\"' |> ${variable}"
         ));
         assert!(!output.status.success(), "{variable}: {output:?}");
         assert!(output.stdout.is_empty(), "{variable}: {output:?}");

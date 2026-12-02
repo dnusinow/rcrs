@@ -1,11 +1,12 @@
 # Type inspection and conversion
 
-Status: proposed. This spec extends the [structured value model](structured-values.md)
-and the [data operations API](data-operations.md). Schema validation is deferred.
+This spec covers predicates and conversions for the
+[structured value model](structured-values.md) and the
+[data operations API](data-operations.md). Schema validation is deferred.
 
 Types belong to values. A name can be rebound to a value of any type. Ordinary
 rc words enter data operations as strings, preserving their original bytes.
-For example, `type 443` returns `string`, while `parse json 443 :| type`
+For example, `type 443` returns `string`, while `parse json 443 |> type`
 returns `number`. Text parsing and serialization require UTF-8.
 These operations are available in default rcrs mode and follow ordinary
 function and builtin lookup.
@@ -53,9 +54,9 @@ a collection to a structured string, `emit` to write a document to stdout,
 or `words{...}` to project a result into rc arguments.
 
 ```rc
-to-integer '443' :| emit json
-to-boolean 'false' :| emit json
-to-datetime '2026-12-01T09:30:00-05:00' :| type
+to-integer '443' |> emit json
+to-boolean 'false' |> emit json
+to-datetime '2026-12-01T09:30:00-05:00' |> type
 ```
 
 ## Types in input documents

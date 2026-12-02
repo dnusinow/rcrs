@@ -56,13 +56,6 @@ impl Formatter {
         self.bytes.extend_from_slice(bytes);
     }
 
-    fn pipe_operator(&mut self, spelling: &[u8]) {
-        if self.bytes.last() == Some(&b':') {
-            self.append(b" ");
-        }
-        self.append(spelling);
-    }
-
     fn descriptor(&mut self, descriptor: i32) {
         self.append(descriptor.to_string().as_bytes());
     }
@@ -77,7 +70,7 @@ impl Formatter {
                     .as_bytes(),
             ),
             WordKind::Lambda(command) => {
-                self.append(b":fn ");
+                self.append(b"lam");
                 self.group(command);
             }
             WordKind::Words(command) => {
@@ -321,13 +314,13 @@ impl Formatter {
                 if matches!(command, Command::And(..)) {
                     self.append(b"&&");
                 } else {
-                    self.pipe_operator(b"||");
+                    self.append(b"||");
                 }
                 self.command(right);
             }
             Command::Pipe(left, output, input, right) => {
                 self.command(left);
-                self.pipe_operator(b"|");
+                self.append(b"|");
                 if *output != 1 || *input != 0 {
                     self.append(b"[");
                     self.descriptor(*output);
@@ -337,11 +330,15 @@ impl Formatter {
                     }
                     self.append(b"]");
                 }
+                let right_start = self.bytes.len();
                 self.command(right);
+                if *output == 1 && *input == 0 && self.bytes.get(right_start) == Some(&b'>') {
+                    self.bytes.insert(right_start, b' ');
+                }
             }
             Command::DataPipe(left, right) => {
                 self.command(left);
-                self.append(b" :| ");
+                self.append(b" |> ");
                 self.command(right);
             }
             Command::Not(body) | Command::Subshell(body) => {

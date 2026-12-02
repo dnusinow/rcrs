@@ -142,8 +142,8 @@ shell-local. A fork inherits them under ordinary process isolation.
 calls that return the root value. Preserve their format-specific types.
 Keep the [structured command result](data-operations.md#function-calls-and-structured-results)
 independent from stdout and exit status. How to bind a command's returned
-value to a name is open. A [data pipe](data-operations.md#data-pipe) can
-already express a direct handoff between operations in the design.
+value to a name is open. Use the [data pipe](data-operations.md#data-pipe)
+`|>` for a direct handoff between operations.
 
 | Format | Mapping |
 | --- | --- |

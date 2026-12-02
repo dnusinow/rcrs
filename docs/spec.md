@@ -64,6 +64,9 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
 - **Commands and scope.** Support sequences, groups, subshells, boolean
   operators, pipelines, asynchronous commands, functions and their positional
   parameters, sourced files, `if`, `for`, `while`, and `switch`/`case`.
+  In rcrs mode, `lam{ ... }` constructs an anonymous function and `|>` passes
+  a structured result as the last argument of the next command. See
+  [data operations](specs/data-operations.md) for their value and scope rules.
   Build precedence tests from the reference grammars, especially where
   assignment, negation, redirection, or control flow nest with a pipe.
 - **Processes and I/O.** Implement ordered redirects, explicit descriptor

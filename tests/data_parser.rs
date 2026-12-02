@@ -7,10 +7,10 @@ fn accepts_collection_assignments_arguments_and_callable_bodies() {
     let source = br#"
 ports=(80 443)
 server={{host 'localhost' ports $ports}}
-callback=:fn { read json $1 }
+callback=lam{ read json $1 }
 result=words{get (server host) $server}
 data emit rcrs ({{k 'a,''b'}} ('x,#' '$literal'))
-filter :fn { 'has?' (active) $1 } ({{active 'yes'}}) :| emit
+filter lam{ 'has?' (active) $1 } ({{active 'yes'}}) |> emit
 echo '{{braces}}' [ab]* a,b >[2=1]
 {{echo nested}}
 "#;
@@ -65,7 +65,7 @@ fn incomplete_collections_can_continue_at_the_prompt() {
             b"cfg=(1 (2".as_slice(),
             b"cfg={{key 'partial",
             b"cfg={{host localhost}",
-            b"cfg=:fn {",
+            b"cfg=lam{",
             b"target=words{get (key) $cfg",
         ] {
             let error = check_with_data(prefix, dialect, true).unwrap_err();

@@ -77,10 +77,13 @@ separate shell words or `$"name` to join them into one string.
 cfg={{server {{host example.test ports (80 443)}}}}
 printf '%s\n' words{get (server host) $cfg}
 emit $cfg
-read json settings.json :| get (server ports) :| emit json
+read json settings.json |> get (server ports) |> emit json
 ```
 
-`:|` passes a structured result as the last argument of the next command.
+`|>` passes a structured result as the last argument of the next command.
+Use `producer | >out cat` for a byte pipe followed by an output redirect.
+Use `lam{ ... }` for an anonymous function with ordinary rc positional
+parameters.
 Use `emit` to write a value to stdout. It defaults to the native `rcrs`
 format, and `read`, `parse`, and `emit` also support JSON, YAML, and TOML.
 See

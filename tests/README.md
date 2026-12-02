@@ -37,7 +37,7 @@ checkout. Treat its expectations as Go-port observations and use the
 plan9port parity cases to establish which apply to the default dialect.
 
 Cargo exercises the interpreter and interactive modules. Use
-`rcrs --check tests/upstream/plan9port/test.rc` to check the Plan 9 parser
+`rcrs --rc-compat --check tests/upstream/plan9port/test.rc` to check the Plan 9 parser
 corpus. Pass the built rcrs binary to the Rakitzis runner to compare execution.
 The runner selects the Rakitzis dialect through the environment.
 

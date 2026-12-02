@@ -26,7 +26,7 @@ fn completes_after_data_pipes_and_escaped_variable_prefixes() {
         variables: vec!["files".into(), "_hidden".into()],
         ..Default::default()
     };
-    let ctx = context("parse json 1 :| em", 18, env.dialect).unwrap();
+    let ctx = context("parse json 1 |> em", 18, env.dialect).unwrap();
     assert_eq!(ctx.position, Position::Command);
     assert_eq!(ctx.prefix, "em");
 

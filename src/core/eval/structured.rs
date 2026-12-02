@@ -431,7 +431,7 @@ impl Shell {
         self.assign_slots(b"*".to_vec(), args);
         let old_zero = (self.dialect == Dialect::Rakitzis).then(|| self.binding(b"0"));
         if self.dialect == Dialect::Rakitzis {
-            let name = name.or(function.name.as_deref()).unwrap_or(b":fn");
+            let name = name.or(function.name.as_deref()).unwrap_or(b"lam");
             self.assign(b"0".to_vec(), vec![name.to_vec()]);
         }
         self.function_depth += 1;
@@ -1029,7 +1029,7 @@ mod tests {
         let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
         shell.set_structured_data(true);
         shell
-            .run(b"f=:fn { yield kept }; outer=:fn { yield :fn { value=$f; yield $value } }; fn keep { alias=$1 }; outer :| keep")
+            .run(b"f=lam{ yield kept }; outer=lam{ yield lam{ value=$f; yield $value } }; fn keep { alias=$1 }; outer |> keep")
             .unwrap();
         assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 4);
         shell.run(b"outer=(); f=(); keep=()").unwrap();

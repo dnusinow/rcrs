@@ -14,7 +14,7 @@ fn lambda_captures_its_arguments_and_binding_once() {
             br"
                 fn wrap {
                     local=$1
-                    yield :fn { vector $local $1 }
+                    yield lam{ vector $local $1 }
                 }
                 fn invoke {
                     local=changed
@@ -24,7 +24,7 @@ fn lambda_captures_its_arguments_and_binding_once() {
                     $copy $1
                 }
                 fn same { 'eq?' (first second) $1 }
-                fn verify { wrap first :| invoke second :| same }
+                fn verify { wrap first |> invoke second |> same }
                 data test verify
             ",
         )
@@ -87,7 +87,7 @@ fn structured_mode_preserves_rakitzis_redirection_isolation() {
 #[test]
 fn a_redirected_data_pipe_stage_runs_its_callee_in_process() {
     let output = rakitzis_command(
-        "x=old; fn mutator { x=changed; { x=isolated } >/dev/null; vector answer }; mutator >/dev/null :| emit json; echo $x",
+        "x=old; fn mutator { x=changed; { x=isolated } >/dev/null; vector answer }; mutator >/dev/null |> emit json; echo $x",
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"[\"answer\"]\nchanged\n");
@@ -116,7 +116,7 @@ fn read_treats_non_utf8_filenames_as_unix_paths() {
     let marker = format!("rcrs-missing-data-test-{}-", std::process::id());
     let path = std::env::temp_dir().join(OsString::from_vec([marker.as_bytes(), &[0xff]].concat()));
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
-        .args(["--structured-data", "-c", "read json $1 :| emit json"])
+        .args(["--structured-data", "-c", "read json $1 |> emit json"])
         .arg(path)
         .output()
         .unwrap();

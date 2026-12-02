@@ -156,7 +156,7 @@ pub fn lex_with_data(
                 i += 1;
                 Op::Or
             }
-            b':' if structured_data && next == Some(b'|') => {
+            b'|' if structured_data && next == Some(b'>') => {
                 i += 1;
                 tokens.push(Token {
                     kind: TokenKind::DataPipe,
@@ -303,7 +303,6 @@ pub fn lex_with_data(
                     } else {
                         !word_delimiter(source[i])
                             && !(source[i] == b'\\' && source.get(i + 1) == Some(&b'\n'))
-                            && !(structured_data && source[i..].starts_with(b":|"))
                     }
                 {
                     i += 1;
@@ -826,10 +825,12 @@ impl Parser<'_> {
 
     fn at_lambda(&self) -> bool {
         self.structured_data
-            && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b":fn")
             && matches!(
-                self.tokens.get(self.index + 1).map(|token| &token.kind),
-                Some(TokenKind::Op(Op::LeftBrace))
+                self.tokens.get(self.index..self.index + 2),
+                Some([keyword, brace])
+                    if matches!(&keyword.kind, TokenKind::Word(text, false) if text == b"lam")
+                        && brace.kind == TokenKind::Op(Op::LeftBrace)
+                        && keyword.span.end == brace.span.start
             )
     }
 
@@ -948,7 +949,7 @@ impl Parser<'_> {
     }
 
     fn word(&mut self) -> Result<Word, Error> {
-        let mut word = self.atom()?;
+        let mut word = self.atom(true)?;
         loop {
             if !self.take(Op::Concat)
                 && !(self.can_word()
@@ -963,18 +964,18 @@ impl Parser<'_> {
             {
                 break;
             }
-            word = concatenate(word, self.atom()?);
+            word = concatenate(word, self.atom(true)?);
         }
         Ok(word)
     }
 
-    fn atom(&mut self) -> Result<Word, Error> {
+    fn atom(&mut self, value_position: bool) -> Result<Word, Error> {
         let start = self.span().start;
         let Some(token) = self.tokens.get(self.index).cloned() else {
             return Err(self.error("expected word"));
         };
         let can_process = self.process_substitution();
-        let lambda = self.at_lambda();
+        let lambda = value_position && self.at_lambda();
         let dictionary = self.at_dictionary();
         self.index += 1;
         let kind = match token.kind {
@@ -1032,7 +1033,7 @@ impl Parser<'_> {
                 {
                     return Err(self.error("expected variable name after $_"));
                 }
-                let mut name = self.atom()?;
+                let mut name = self.atom(false)?;
                 if self.structured_data
                     && matches!(op, Op::Var | Op::Flatten)
                     && name.span.start == token.span.end
@@ -1063,7 +1064,7 @@ impl Parser<'_> {
                 let body = if self.take(Op::LeftBrace) {
                     self.list(Some(Op::RightBrace))?
                 } else if self.dialect == Dialect::Rakitzis {
-                    Command::Simple(vec![self.atom()?], Vec::new())
+                    Command::Simple(vec![self.atom(true)?], Vec::new())
                 } else {
                     return Err(self.error("expected command substitution body"));
                 };
@@ -1232,7 +1233,7 @@ mod structured_tests {
     fn data_pipes_require_simple_stages_and_grouping_with_byte_pipes() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let command = parse_with_data(
-                b"read json settings.json:| get (server port) :| emit json",
+                b"read json settings.json|> get (server port) |> emit json",
                 dialect,
                 true,
             )
@@ -1247,20 +1248,20 @@ mod structured_tests {
                         && matches!(right.as_ref(), Command::Simple(..))
             ));
             for source in [
-                b"read json settings.json :| emit | cat".as_slice(),
-                b"cat settings.json | parse json :| emit",
-                b"parse json 42 :| { echo bad }",
+                b"read json settings.json |> emit | cat".as_slice(),
+                b"cat settings.json | parse json |> emit",
+                b"parse json 42 |> { echo bad }",
             ] {
                 assert!(
                     check_with_data(source, dialect, true).is_err(),
                     "{source:?}"
                 );
             }
-            check_with_data(b"{ parse json 42 :| emit } | cat", dialect, true).unwrap();
-            check_with_data(b"parse json 42 :| >log type :| emit", dialect, true).unwrap();
-            check_with_data(b"echo ':|' | cat", dialect, true).unwrap();
+            check_with_data(b"{ parse json 42 |> emit } | cat", dialect, true).unwrap();
+            check_with_data(b"parse json 42 |> >log type |> emit", dialect, true).unwrap();
+            check_with_data(b"echo '|>' | cat", dialect, true).unwrap();
             assert!(
-                !lex(b"echo :|cat", dialect)
+                !lex(b"echo |>cat", dialect)
                     .unwrap()
                     .iter()
                     .any(|token| token.kind == TokenKind::DataPipe)
@@ -1272,7 +1273,7 @@ mod structured_tests {
     fn leading_redirections_belong_to_their_data_pipe_stage() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let Command::List(commands) = parse_with_data(
-                b">first producer >second :| >middle type :| emit >last",
+                b">first producer >second |> >middle type |> emit >last",
                 dialect,
                 true,
             )
@@ -1305,23 +1306,34 @@ mod structured_tests {
     }
 
     #[test]
-    fn formatting_preserves_a_literal_colon_before_pipe_operators() {
-        let command = parse_with_data(
-            b"echo literal: | cat; echo literal: || false",
-            Dialect::Plan9Port,
-            true,
-        )
-        .unwrap();
-        let printed = super::super::format::function_body(&command, Dialect::Plan9Port);
-        let tokens = lex_with_data(&printed, Dialect::Plan9Port, true).unwrap();
-        assert!(!tokens.iter().any(|token| token.kind == TokenKind::DataPipe));
-        check_with_data(&printed, Dialect::Plan9Port, true).unwrap();
+    fn data_pipe_spelling_preserves_classic_and_spaced_byte_redirects() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let data = lex_with_data(b"producer|>consumer", dialect, true).unwrap();
+            assert_eq!(data[1].kind, TokenKind::DataPipe);
+            let classic = lex(b"producer |>out cat", dialect).unwrap();
+            assert!(matches!(classic[1].kind, TokenKind::Pipe(..)));
+            assert!(matches!(classic[2].kind, TokenKind::Redirect(..)));
+            let colon = lex_with_data(b"echo literal:|cat", dialect, true).unwrap();
+            assert!(matches!(&colon[1].kind, TokenKind::Word(word, false) if word == b"literal:"));
+            assert!(matches!(colon[2].kind, TokenKind::Pipe(..)));
+
+            let command = parse_with_data(b"echo hi | >out cat", dialect, true).unwrap();
+            let printed = super::super::format::function_body(&command, dialect);
+            let tokens = lex_with_data(&printed, dialect, true).unwrap();
+            assert!(
+                tokens
+                    .iter()
+                    .any(|token| matches!(token.kind, TokenKind::Pipe(..)))
+            );
+            assert!(!tokens.iter().any(|token| token.kind == TokenKind::DataPipe));
+            check_with_data(&printed, dialect, true).unwrap();
+        }
     }
 
     #[test]
     fn a_lambda_body_is_one_word_in_a_value_position() {
         let command =
-            parse_with_data(b"map :fn { yield $1 } (one two)", Dialect::Plan9Port, true).unwrap();
+            parse_with_data(b"map lam{ yield $1 } (one two)", Dialect::Plan9Port, true).unwrap();
         let Command::List(commands) = command else {
             panic!("expected top-level list");
         };
@@ -1345,5 +1357,54 @@ mod structured_tests {
                 },
             ]
         ));
+    }
+
+    #[test]
+    fn lambda_adjacency_preserves_scoped_assignments() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            for (source, structured) in [
+                (b"f=lam { echo $f }".as_slice(), true),
+                (b"f=lam{ echo $f }".as_slice(), false),
+            ] {
+                let Command::List(commands) = parse_with_data(source, dialect, structured).unwrap()
+                else {
+                    panic!("expected top-level list");
+                };
+                assert!(matches!(
+                    commands.as_slice(),
+                    [Command::Assign(_, Word { kind: WordKind::Literal(text, false), .. }, Some(_))]
+                        if text == b"lam"
+                ));
+            }
+
+            let command = parse_with_data(b"f=lam{ echo $1 }", dialect, true).unwrap();
+            let printed = super::super::format::function_body(&command, dialect);
+            assert!(printed.windows(4).any(|part| part == b"lam{"));
+            let Command::List(commands) = command else {
+                panic!("expected top-level list");
+            };
+            assert!(matches!(
+                commands.as_slice(),
+                [Command::Assign(
+                    _,
+                    Word {
+                        kind: WordKind::Lambda(_),
+                        ..
+                    },
+                    None
+                )]
+            ));
+
+            let Command::List(commands) =
+                parse_with_data(b"f=$lam{ echo $f }", dialect, true).unwrap()
+            else {
+                panic!("expected top-level list");
+            };
+            assert!(matches!(
+                commands.as_slice(),
+                [Command::Assign(_, Word { kind: WordKind::Variable(Op::Var, name, None), .. }, Some(_))]
+                    if matches!(&name.kind, WordKind::Literal(text, false) if text == b"lam")
+            ));
+        }
     }
 }

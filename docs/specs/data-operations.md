@@ -1,12 +1,11 @@
 # Accessing and transforming structured data
 
-Status: proposed revision for ordinary assignment and collection grammar.
 The [structured values spec](structured-values.md) defines the value model,
 literals, and format readers. This API follows
 Clojure's approach of using a small vocabulary across collections, with rc's
 one-based indexing convention and exit-status tests. [Clojure data structures](https://clojure.org/reference/data_structures)
 
-The [type inspection and conversion proposal](data-types.md) adds predicates
+The [type inspection and conversion spec](data-types.md) adds predicates
 and scalar conversions.
 
 ## Function calls and structured results
@@ -41,7 +40,7 @@ fn greet {
     printf 'Hello, %s!\n' $1
 }
 
-formatter=:fn {
+formatter=lam{
     printf '[%s]\n' $1
 }
 
@@ -59,16 +58,16 @@ binding, `$greet` yields the function object from `fn greet { ... }`.
 Redefining a global name replaces its value. An alias that already holds the
 original function keeps it. `fn NAME` removes a callable binding. In classic mode, use the selected rc dialect's existing namespace rules.
 
-`:fn { ... }` constructs an anonymous function without running its body.
-Recognize the unquoted `:fn` word followed by a brace-delimited body in a
-value position. It can be bound with ordinary `=`, passed directly as an argument,
-copied by ordinary variable assignment, or returned with `yield`. A callable
-occupies one shell argument slot. In command position it can be invoked
-by its name or by expansion. A non-callable binding does not intercept
-ordinary builtin or path lookup. Quoting a literal `:fn` leaves it a word.
+`lam{ ... }` constructs an anonymous function without running its body.
+Recognize unquoted `lam` in a value position when the opening brace is
+adjacent. With a space, `f=lam { ... }` continues to be a scoped assignment.
+In `--rc-compat`, both spacings use classic rc rules. Bind a callable with
+ordinary `=`, pass it as one argument, or return it with `yield`. Call a
+bound function by its name or by expansion. Ordinary builtin and path
+lookup still apply to names bound to other values.
 
-For this draft, lambdas capture the variable bindings visible at construction
-by value. Each invocation has fresh local bindings and gets its own
+Lambdas capture the variable bindings visible at construction by value.
+Each invocation has fresh local bindings and gets its own
 `$1`, `$2`, and `$*`. Nested lambdas can capture those local bindings.
 Named `fn` functions retain their ordinary rc scope behavior. Lambda bodies
 run in the current evaluator when called directly, so process effects such
@@ -102,26 +101,28 @@ including its final newline, in one word.
 
 ## Data pipe
 
-Status: proposed.
-
-Read `:|` as **data pipe**. In default rcrs mode, an unquoted `:|` connects
+Read `|>` as **data pipe**. In default rcrs mode, an unquoted `|>` connects
 the structured result of one command to the final argument of the next
 command. Use simple commands as stages. The shell runs them left to right
 in the current evaluator and passes each value in a single argument slot.
 The receiving function gets its written arguments first, then the incoming
 value. If the stage has no written arguments, the incoming value is `$1`.
 
+The two characters must be adjacent. Use `producer | >out cat` for a byte
+pipe followed by an output redirect. In `--rc-compat`, the adjacent classic
+spelling `producer |>out cat` also means a byte pipe and a redirect.
+
 ```rc
-read json settings.json :| decode-settings
-read json settings.json :| get (server port) :| emit json
-load-documents :| map $decode-settings
-load-servers :| filter $enabled
+read json settings.json |> decode-settings
+read json settings.json |> get (server port) |> emit json
+load-documents |> map $decode-settings
+load-servers |> filter $enabled
 ```
 
 Stage stdout and stderr follow ordinary shell rules, including explicit
 redirections. `|` still connects byte streams, and classic rc mode retains
 its existing parsing. Use a brace group to place a data pipe chain inside
-an ordinary byte pipeline, for example `{ read json settings.json :| emit } | cat`.
+an ordinary byte pipeline, for example `{ read json settings.json |> emit } | cat`.
 Require grouping when mixing the two pipe operators in one command.
 
 Each nonfinal stage must succeed and produce one structured result before
@@ -149,9 +150,9 @@ fn load-config {
 }
 
 load-config settings.json          # interactive shell displays the result
-load-config settings.json :| get (server host) :| emit json
+load-config settings.json |> get (server host) |> emit json
 defaults={{server {{host localhost}}}}
-load-config settings.json :| merge $defaults :| emit json
+load-config settings.json |> merge $defaults |> emit json
 ```
 
 `read` takes a filename, with `'-'` reading standard input when the caller
@@ -160,11 +161,9 @@ evaluator. A data operation error aborts the enclosing command or assignment
 with a nonzero status and an operation-specific diagnostic. Ordinary
 pipelines and redirections carry bytes. Use `emit $cfg | cat` to serialize
 a collection into a byte pipe, or specify a format with `emit FORMAT VALUE`.
-A flat list of words in command position remains a command and its arguments.
-That rule also applies in a byte pipe. The earlier implicit serialization
-for a bare collection in a pipe needs separate consideration now that
-ordinary rc word lists share the same collection type. A callable in command
-position runs as usual.
+A flat list of words in command position supplies the command and its arguments,
+including in byte pipes. Use `$_name` to flatten a nested string list explicitly
+when it represents command words. A callable in command position runs as usual.
 
 ## First release
 
@@ -215,7 +214,7 @@ nested path.
 if (data test 'has?' (server tls) $cfg)
     echo 'tls is configured'
 
-assoc (server host) 'example.test' $cfg :| dissoc debug :| emit json > settings.new.json
+assoc (server host) 'example.test' $cfg |> dissoc debug |> emit json > settings.new.json
 ```
 
 `emit [FORMAT] VALUE` writes one encoded document to stdout, ending in a
@@ -226,8 +225,8 @@ same-format round trip. The same native reader backs `read rcrs` and
 `parse rcrs`. `data emit FORMAT VALUE` is also supported.
 
 ```rc
-read json settings.json :| emit > settings.rcrsdata
-read rcrs settings.rcrsdata :| emit json
+read json settings.json |> emit > settings.rcrsdata
+read rcrs settings.rcrsdata |> emit json
 ```
 
 JSON rejects date/time and non-finite values. TOML requires a dictionary
@@ -257,7 +256,7 @@ as lookup and editing.
 | `group-by FUNCTION VECTOR` | Require a string key per item and return a dictionary of vectors in first-seen order. |
 
 The collection operations take a callable value. Pass a named function as
-`$name`, a bound lambda as `$variable`, or an inline `:fn { ... }`.
+`$name`, a bound lambda as `$variable`, or an inline `lam{ ... }`.
 All three use the same invocation and result rules. Each callback must
 succeed and return one value. An error stops the operation. Earlier callback
 side effects still take place.
