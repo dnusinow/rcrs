@@ -8,10 +8,13 @@ This spec expands steps 1 and 2 of the [project specification](../spec.md). It c
 - Select the dialect once at startup and pass it to parsing, expansion, and evaluation. For invocation, propose explicit `--dialect` over inherited `RCRS_DIALECT` over the plan9port default. Export the effective selection for nested rcrs invocations. Verify the Rakitzis trip suite can reinvoke the same executable using the spelling of `$0` it expects.
 - Parse byte slices and attach byte ranges to tokens, AST nodes, and diagnostics. Preserve quote provenance and adjacent fragments in word syntax. Convert to display strings only at diagnostic or terminal boundaries. Represent expanded words with Unix bytes and retain pattern eligibility until matching or glob expansion. Reject embedded NUL where the Unix interface requires a C string.
 - The incremental parser returns a complete unit with bytes consumed, a recoverable need for more input, end of input, or a syntax error with a span. A final EOF converts genuinely incomplete syntax into a diagnostic. Parsing a complete top-level unit may require pending here-document bodies. Carry any conditional context required across units. Expose source spans and partial word context for frontends without running expansion.
-- Keep variables as ordered lists with distinct unset, empty-list, and empty-string states. Track function bodies, positional parameters, temporary bindings, options, and directory state in the evaluator. Keep script-visible status separate from the Unix exit code and preserve per-stage wait outcomes before converting to dialect-specific status.
+- In `--rc-compat`, keep variables as flat ordered lists with distinct unset, empty-list, and empty-string states. Default rcrs mode uses the [structured value model](structured-values.md), including nested lists, dictionaries, and explicit recursive expansion. Track function bodies, positional parameters, temporary bindings, options, and directory state in the evaluator. Keep script-visible status separate from the Unix exit code and preserve per-stage wait outcomes before converting to dialect-specific status.
 - Launch children through a shared Unix backend that reports child IDs and wait events. Support groups, redirects, and background execution here so the [job-control frontend](job-control.md) can add terminal ownership and lifecycle tracking without a second launch path.
 
 ## Milestones
+
+These milestones describe the compatibility baseline. Exercise the revised
+grammar and expansion separately in default rcrs mode.
 
 Each milestone starts with a failing structural or behavioral test. Keep the normal Cargo suite runnable throughout. Turn agreed reference results into checked-in expectations and use live differential runs to verify or extend those expectations.
 

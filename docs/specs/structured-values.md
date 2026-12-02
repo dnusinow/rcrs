@@ -1,205 +1,200 @@
 # Structured values and data readers
 
-Status: experimental design. The [data operations spec](data-operations.md)
-defines how scripts load, inspect, transform, and export these values.
+Status: proposed revision. This is the target design for rcrs. The current
+implementation uses the earlier experimental collection and binding syntax.
+The [data operations spec](data-operations.md) covers functions, readers, and
+operations on these values.
 
-## Design
+## Collections and assignment
 
-A structured value occupies one slot in an rc word list. Ordinary parentheses
-keep rc's flat list semantics, including when one slot contains a structured
-value. Square brackets construct an ordered vector and braces construct a
-dictionary. Once inside a data form, brackets and braces can nest freely.
-This borrows the collection notation from Clojure and the separation between
-returned values and command output from es. [Clojure Reader](https://clojure.org/reference/reader) ·
-[Haahr and Rakitzis, Es](https://web.mit.edu/~yandros/doc/es-usenix-winter93.html#Return-Values)
+Use ordinary rc assignment with `=`. Parentheses construct a list, including
+when nested. Adjacent double braces construct a dictionary in value position.
 
 ```rc
-layout := :[
-    {kind cwd, style directory},
-    {kind status, when failure},
-    {kind function, name prompt_workspace, args ['current project']},
-]
-
-theme define my-workbench $layout
+files=('one file' 'two files')
+args=(-v $files)
+ports=(80 443)
+cfg={{host localhost ports $ports}}
+copy=$cfg
 ```
 
-Here `$layout` expands to one vector containing three dictionaries. In
-`(a $layout b)` the vector stays in the middle slot. A data-capable builtin
-such as `theme define` can receive it directly. Theme definitions using
-[flat record lists](themes.md) continue to work.
+`args` contains two elements. Its second element is the complete `files`
+list. `copy` holds the same value as `cfg`. The literal `(a (b c) d)` has
+three elements, as does `(a $row d)` when `row=(b c)`. Parenthesized
+singletons retain their list type, so `x=hello` and `x=(hello)` have different
+shapes. `()` is an empty list, `{{}}` is an empty dictionary, and `''` is
+one empty string.
 
-The prefixes `:[` and `:{` introduce structured literals. A separate
-`:=` binds the value to the name on its left. The literal has the same
-spelling when it supplies an anonymous value to a command.
+A dictionary has alternating string keys and values. Keys use ordinary rc
+word quoting and must evaluate to one string. Values can be strings, lists,
+dictionaries, or other values the evaluator already holds. A missing value,
+a non-string key, or a duplicate key is an error. Reject duplicate keys after
+expansion and quote decoding. The literal `{{host localhost 'default port' 80}}`
+has two keys, and `{{host $hostname}}` uses the value of the variable.
+
+Recognize double braces in the parser when it expects a value, including
+the right side of an assignment, a list element, and a command argument.
+At the start of a command, `{{echo hello}}` retains its meaning as two nested
+command groups. The brace pairs must be adjacent. A closing pair belongs
+to the dictionary being parsed. Preserve ordinary single braces for commands
+and substitutions. Ordinary shell word syntax applies inside collection
+expressions, so commas remain part of bare words. The standalone data
+reader has its own comma rule.
+
+The default rcrs language uses this grammar in either dialect. With
+`--rc-compat`, use the selected dialect's flat lists, variable expansion and
+command-group grammar. Preserve inherited `RCRS_COMPAT=1` and the explicit
+`--structured-data` override. Apply the same selection to `--check` and
+execution. Missing closing delimiters and quotes request continuation.
+Malformed expressions report source spans. A failed assignment leaves
+an earlier binding intact.
+
+## Expansion and the Unix boundary
+
+Ordinary expansion preserves a value's shape when storing it or passing
+it to a data-aware builtin or rc function. A one-based subscript selecting
+one element returns that element, including a nested list. A range or
+multiple subscripts return a list of the selected elements in order.
+Counts on lists count immediate elements. An ordinary `for (row in $rows)`
+iterates over the immediate elements of `rows`, binding each row whole.
+Globs and stdout substitutions still produce sequences of shell words.
+For example, `files=(*.rc)` collects the matching filenames, and
+`args=(-v $files)` then includes that list as a single element. Classic
+caret concatenation still operates on strings and flat lists of strings.
+
+The flattening operators both visit list leaves from left to right. Each
+empty list contributes zero words and each empty string contributes one.
+Encountering a dictionary, function or other non-string leaf is a type
+error. Use an explicit operation to choose dictionary keys, values, or pairs
+and to convert typed scalars to text.
+
+- `$_name` recursively flattens and splices the words at the expansion site.
+  In a list expression, these become sibling elements. In a call, each
+  becomes a separate argument. A standalone assignment such as
+  `flat=$_args` stores the resulting flat list.
+- `$"name` uses the same traversal and joins the words with single spaces
+  to produce one string. An empty traversal produces an empty string.
+  The Rakitzis spelling `$^name` has the same recursive behavior in rcrs mode.
+- At an external command or other byte-argv boundary, a flat list can
+  supply its immediate string elements, so `ls $files` works as usual.
+  A nested list, dictionary, function, or typed scalar at that boundary
+  produces a diagnostic before launch. Use `$_` for string trees,
+  conversion for typed scalars, or `emit` for a document.
 
 ```rc
-ports := :[80 443]
-server := :{host localhost, port 80}
-get :[host] $server
+args=(-v $files)
+ls $_args
+flatargs=(-v $_files)
+ls $flatargs
+label=$"args
 ```
 
-The final line passes the anonymous vector `:[host]` as a path. It creates
-no variable. The call's result follows the ordinary
-[structured result rules](data-operations.md#function-calls-and-structured-results).
+Both `ls` calls receive three arguments. The two filenames keep their
+spaces. `label` is one string. Flattened words keep their byte boundaries
+and are passed literally, including wildcard characters. One-level splicing
+of a list of rows is a separate operation to consider.
 
-## Syntax and parsing
+### Leading underscores
 
-- The rcrs CLI enables structured data by default in either dialect.
-  `--rc-compat` selects classic grammar and execution, including for words
-  with the prefixes below. A nested rcrs invocation inherits classic mode
-  through `RCRS_COMPAT=1`. An explicit `--structured-data` overrides it.
-  Apply the same selection to script checking and execution.
-- An unquoted `:[` or `:{` at the start of a shell word enters the data
-  reader. The colon must be adjacent to the opening delimiter. A matching
-  closing delimiter ends the form. Inside it, nested brackets and braces
-  need no colon. Quote a word that should stay literal, as in `':[ab]'`.
-  A colon elsewhere in a shell word keeps its ordinary meaning.
-- In binding position, a bare variable name and a separate `:=` can be
-  followed by an ordinary data literal. `ports := :[80 443]` and
-  `server := :{host localhost}` use the same literal grammar as their
-  anonymous forms. The [binding grammar](data-operations.md#bind-a-structured-value)
-  also accepts a simple command after `:=`.
-- Vectors contain zero or more whitespace-separated values. Dictionaries
-  contain zero or more alternating string keys and values. Keys can be bare or
-  quoted. They are always strings, so `{123 abc}` has the string key `123`.
-  Reject a missing value, a non-string key, and a duplicate decoded key.
-- Use rc single quotes with doubled apostrophes for strings. Bare tokens are
-  strings, except that `null`, `true`, `false` and tokens matching JSON's
-  whole-token number grammar are typed in value position. Quote `'true'`
-  or `'001'` to make string intent explicit. An unquoted `#` starts a line
-  comment. Inside a data literal, commas are whitespace. Leading, repeated,
-  and trailing commas are valid and never create elements. A comma inside
-  a quoted string stays part of the string. Use `[]`, `{}`, and `''` for
-  the three empty values. [Clojure Reader](https://clojure.org/reference/reader#_maps)
-- The first reader handles literal data and performs no interpolation,
-  globbing, or shell evaluation inside a literal. A dollar sign inside a bare
-  or quoted string is literal. Build a value from a variable with operations
-  such as `assoc` or `vector` in an ordinary call and [bind its result](data-operations.md).
-- Shell syntax resumes after the matching delimiter. Globs such as `[ab]*`,
-  descriptor syntax such as `>[2=1]`, command blocks, and comments retain their
-  shell meanings outside data forms, where commas remain ordinary word
-  characters. Incomplete delimiters and quotes trigger
-  interactive continuation. Mismatched delimiters and malformed pairs produce
-  source-spanned diagnostics. `--check` validates inline syntax without reading
-  files or executing expressions.
-- The first grammar has vectors and string-keyed dictionaries. Record types,
-  set literals, reader macros, and keyword values can be evaluated separately.
-  In particular, `#{` keeps its rc comment meaning at the shell level.
+In unquoted variable names immediately after `$`, double every literal
+leading underscore. An additional underscore marks flatten-and-splice.
+An even run reads the variable normally; an odd run flattens it. In both
+cases, each pair contributes one leading underscore to the name.
 
-## Values and the Unix boundary
+| Variable | Ordinary read | Flatten and splice |
+| --- | --- | --- |
+| `files` | `$files` | `$_files` |
+| `_hiddenvar` | `$__hiddenvar` | `$___hiddenvar` |
+| `__hiddenvar` | `$____hiddenvar` | `$_____hiddenvar` |
 
-Types belong to values, not bindings. A binding can hold values of different
-types over time without a declaration. Operations use the type of the value
-they receive. See the [type inspection and conversion proposal](data-types.md).
+Quoting the name gives an equivalent spelling, such as `$'_hiddenvar'`
+or `$_'_hiddenvar'`. Assignment names and quoted names retain their
+literal spelling. The rule applies only to underscores directly after
+`$`, so `$"_hiddenvar` joins the value of `_hiddenvar`. Apply a subscript
+before flattening or joining. A bare `$_` reports a missing operand, while
+`$__` reads the variable `_`.
+Both compatibility dialects retain their classic spellings in `--rc-compat`.
 
-Use an immutable tree containing null, booleans, UTF-8 strings, numbers,
-vectors, and dictionaries. The evaluator also supports
-[first-class functions](data-operations.md#first-class-functions) as
-shell-local values. A vector or dictionary in memory may contain a callable.
-Readers produce data values, and writers report a path if a value contains
-a callable. Preserve number precision across reads and writes.
-Finite numbers use an exact decimal coefficient and exponent, with a numeric
-comparison independent of the original spelling. The common model also
-includes TOML date/time values with their kind and offset, if any, and
-non-finite numbers from TOML and YAML's core schema. Numeric arithmetic can be
-designed separately. Dictionaries preserve insertion order for iteration and
-emission. Their keys are case-sensitive strings and dictionary equality ignores
-key order. Vectors compare by position.
+## Value types
 
-A regular rc word remains a byte string. Validate UTF-8 at conversion into
-the data model, preserving Unix byte strings in ordinary rc arguments and
-paths. A structured scalar, including a string, can travel in a shell-local
-variable, positional parameter, or argument to a data-aware builtin. Empty
-rc lists, empty vectors, empty strings, missing lookups, and null have distinct
-meanings. A missing lookup is an operation result, with its handling defined
-in the [access spec](data-operations.md).
+Types belong to values. A binding can hold values of different types over
+time. Ordinary shell words are byte strings, so `80` and `'80'` have the
+same value when written in a shell expression. Typed scalars enter through
+document readers and explicit conversions. Later work can revisit which
+scalar types the shell exposes and how typed literals should be written.
+See [type inspection and conversion](data-types.md).
 
-Before crossing into external argv, path operands, here-string text, or an
-ordinary byte-only builtin, explicitly project a structured value to words or
-serialize it. Report a type error on an implicit conversion, including on
-`^`, glob matching, and string flattening. Structured variables are
-shell-local and absent from the exported environment. A fork inherits the
-tree under normal process isolation. A structured result binding runs
-in the current evaluator. A fresh exec sees only explicitly serialized values and
-conventional rc exports.
+The current data model retains null, booleans, UTF-8 strings, exact finite
+numbers, lists, dictionaries, TOML date/time values, and supported
+non-finite numbers from TOML and YAML. First-class functions can appear in
+shell-local collections. Preserve numeric precision and date/time kind and
+offset through data operations. Lists compare by position. Dictionaries
+have case-sensitive keys, preserve insertion order, and compare independently
+of key order.
 
-## File readers
+Preserve Unix byte strings in ordinary rc words, including inside shell
+collections. Validate UTF-8 when a text format or operation requires it.
+An empty string, an empty list, unset, a missing lookup, and null are
+distinct. Values that cannot use conventional rc environment encoding stay
+shell-local. A fork inherits them under ordinary process isolation.
 
-`read FORMAT PATH` and `parse FORMAT TEXT` are data-capable builtins in the
-[data API](data-operations.md). Invoke them with ordinary command syntax.
-Bind a result in the current shell, as in
-`cfg := read json settings.json`, or return it from a
-function by calling `read` as its final command. An unused result is
-displayed interactively or diagnosed in a script, as described in the
-[data operations spec](data-operations.md). `read` reads one document and
-returns its root value. `parse` parses a string using the same rules. The
-format is explicit and independent of the filename. Both yield the same
-tree as equivalent literals. A parse error gives the format and source
-location where available, and a failed read leaves the target assignment
-unchanged.
+## Document readers and writers
 
-| Format | Initial mapping |
+`read FORMAT PATH` and `parse FORMAT TEXT` are ordinary data-capable command
+calls that return the root value. Preserve their format-specific types.
+Keep the [structured command result](data-operations.md#function-calls-and-structured-results)
+independent from stdout and exit status. How to bind a command's returned
+value to a name is open. A [data pipe](data-operations.md#data-pipe) can
+already express a direct handoff between operations in the design.
+
+| Format | Mapping |
 | --- | --- |
-| `rcrs` | Read one value in rcrs data notation. Accept collection literals starting with `:[` or `:{` and scalar values using the data reader’s token and quoting rules. |
-| JSON | Follow RFC 8259 for the supported value model. Reject duplicate object keys and invalid Unicode strings. Preserve exact finite numbers. |
-| YAML | Read one YAML 1.2 document using the core schema. Map sequences and string-keyed mappings directly. Reject duplicate or non-string keys, custom tags, cyclic aliases and multiple documents. Expand acyclic aliases to ordinary values under a bounded work and output budget. |
-| TOML | Target TOML 1.0. Tables become dictionaries and arrays become vectors. Preserve the four date/time kinds and non-finite floats. |
+| `rcrs` | Read one native data value using the rules below. |
+| JSON | Follow RFC 8259. Reject duplicate object keys and invalid Unicode strings. Preserve exact finite numbers. |
+| YAML | Read one YAML 1.2 core-schema document. Reject duplicate or non-string keys, custom tags, cyclic aliases and multiple documents. Bound the expansion of acyclic aliases. |
+| TOML | Target TOML 1.0. Map tables to dictionaries and arrays to lists. Preserve the four date/time kinds and non-finite floats. |
 
-Readers treat their inputs as data. They report limits and unsupported values
-rather than partially loading a document. Serialization is specified in the
-[access spec](data-operations.md). Comments, original formatting, and YAML
-alias identity are outside the round-trip contract.
-
-Format references: [JSON RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) ·
+Readers treat input as data. They report unsupported values and source
+locations where available. Round trips preserve values, with comments,
+original formatting and alias identity outside the contract. Keep using
+format libraries for JSON, YAML, and TOML.
+[JSON RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) ·
 [YAML 1.2.2](https://yaml.org/spec/1.2.2/) · [TOML 1.0](https://toml.io/en/v1.0.0)
 
-## Native data documents
+### Native data documents
 
-The `rcrs` format uses the inline data reader as a standalone reader. It
-consumes exactly one value and permits whitespace and comments around it.
-A collection root uses the same prefixed form as inline source, with bare
-brackets and braces for nested collections. A scalar root uses the
-literal's value rules. For example, a file containing `42` reads as a number,
-and a file containing `'42'` reads as a string. The reader rejects trailing
-forms and shell code. Reading an emitted array or dictionary and pasting
-that document as an inline literal produce the same tree.
+Use `()` for lists and `{{}}` for dictionaries, with one value at the root.
+The native document reader works independently of shell evaluation.
+Use rc single quotes and doubled apostrophes for strings. Bare `true`,
+`false`, `null`, and whole-token JSON numbers are typed in value position.
+Keys are strings. Whitespace and unquoted commas, including trailing
+commas, separate elements. A quoted comma belongs to the string.
+An unquoted `#` starts a comment. Variable references, globs, and command
+syntax in a document are never evaluated.
 
-The writer emits one readable value. Use `:[...]` or `:{...}` at a collection
-root, plain nested delimiters, and rc single-quoted strings with doubled
-apostrophes. Emit numbers in the data reader’s numeric grammar and preserve
-dictionary insertion order. The writer can choose indentation and separators.
-Layout, comments, and discretionary commas are source formatting.
+The writer quotes strings so `'80'` and `80` round-trip as different
+values. Native document parsing and shell expression evaluation share
+collection delimiters and quoting. The document reader additionally
+recognizes bare typed scalars, so round-trip typed data through
+`parse rcrs` or `read rcrs`. Keep the format's existing representability
+limits for date/time, non-finite numbers, and functions. Diagnose an
+unrepresentable nested value with its path and write no partial document.
 
-Round-trip strings, booleans, null, finite numbers, vectors, and dictionaries,
-including empty values. Report the path of an unrepresentable value, such
-as a date/time or non-finite number, until the literal syntax can preserve
-its type. See [reading and writing native data](data-operations.md#first-release).
+## Acceptance
 
-## Implementation and acceptance
-
-1. Implement the tree and JSON reader, then expose lookup and projection through
-   the value-call interface. Round-trip a document with nested arrays,
-   exact large numbers, empty values and null. Verify malformed imports leave
-   existing bindings intact.
-2. Add the data reader and editor continuation. Check the complete existing
-   parser and execution suites in classic mode. In default mode,
-   cover adjacent colon and bracket tokens, quoting, flat shell lists, nesting,
-   duplicate keys, incomplete prompts, and original glob and redirect syntax.
-   Verify that `ports := :[80 443]` binds the same vector that `:[80 443]`
-   passes as an argument, and exercise dictionary bindings and invalid
-   literals that leave an earlier binding intact.
-   Verify `:[, a,, b,]` and `:[a b]` produce the same vector, `:{a 1,}` produces
-   one entry, and `:{a,}` still reports a missing value. Check that
-   `:['a,b']` preserves the quoted comma and ordinary rc `echo a,b` still
-   receives a single word.
-3. Add YAML and TOML with equivalent-document tests plus format-specific cases
-   for aliases, duplicate keys, dates, and non-finite numbers. Verify unsupported
-   inputs and unrepresentable outputs have diagnostics.
-4. Teach `theme define` to accept a vector of dictionaries as well as its legacy
-   record list. Compare both spellings of the same layout, including configured
-   function argument boundaries and live edits after selection.
-5. Add `rcrs` to the readers and writers. Check
-   `parse rcrs` of `encode rcrs` for nested collections, scalar roots, quoted
-   commas, doubled apostrophes, and large finite numbers. Check that an
-   emitted collection parses as an inline literal, that a second root is
-   rejected, and that a rejected value produces no partial output.
+- Check nesting from literals and variable expansion, empty collections,
+  singleton identity, one-based subscripts, row iteration, and ordinary
+  assignment including a copy of a dictionary.
+- Verify dictionary syntax in assignments, nested lists, and command
+  arguments. Cover quoted keys, duplicate decoded keys, missing values,
+  continuation, and adjacent nested command groups in both dialects.
+- Inspect external argv for recursive splicing and joining, filename spaces,
+  empty strings, empty lists and literal metacharacters. Verify structured
+  operands stay intact in functions and data-aware builtins. Test malformed
+  names, each leading-underscore parity, quoted names, and classic expansion.
+- Compare JSON, YAML, TOML, and native typed document round trips. Cover
+  quoted numeric strings, exact large numbers, dates, non-finite values,
+  duplicate keys, YAML aliases, and quoted or trailing commas. Check that a
+  native document with a second root fails.
+- Compare a theme declared with nested records to the equivalent flat
+  record layout, including positional arguments to prompt functions.

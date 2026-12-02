@@ -93,19 +93,19 @@ after validation succeeds. A diagnostic identifies the theme and the offending
 record or reference. An empty definition uses the slot defaults.
 
 With [structured data](structured-values.md) enabled, `theme define NAME
-$layout` can take one vector of record dictionaries. A dictionary defaults
+$layout` can take one list of record dictionaries. A dictionary defaults
 to a segment in the primary slot. Use `slot` to select another slot and
 `record` to select a style, role, or clear record. The usual segment and
-style options are dictionary keys. The vectors `args` and `attrs` represent
+style options are dictionary keys. The lists `args` and `attrs` represent
 repeated `arg` and `attr` options.
 
 ```rc
-layout := :[
-    {record style, name accent, fg cyan, attrs [bold]},
-    {kind cwd, style accent},
-    {kind text, value ' % '},
-    {slot continuation, kind text, value '> '},
-]
+layout=(
+    {{record style name accent fg cyan attrs (bold)}}
+    {{kind cwd style accent}}
+    {{kind text value ' % '}}
+    {{slot continuation kind text value '> '}}
+)
 theme define example $layout
 ```
 

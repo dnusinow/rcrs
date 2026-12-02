@@ -1,7 +1,8 @@
 # Accessing and transforming structured data
 
-Status: experimental design. The [structured values spec](structured-values.md)
-defines the value model, literals and format readers. This API follows
+Status: proposed revision for ordinary assignment and collection grammar.
+The [structured values spec](structured-values.md) defines the value model,
+literals, and format readers. This API follows
 Clojure's approach of using a small vocabulary across collections, with rc's
 one-based indexing convention and exit-status tests. [Clojure data structures](https://clojure.org/reference/data_structures)
 
@@ -13,8 +14,10 @@ and scalar conversions.
 Call functions as in rc. Define them with `fn name { ... }`, invoke them
 with `name ARG ...`, and access arguments through `$1`, `$2`, and `$*`.
 In the default rcrs mode, a function can take structured arguments
-and return one value, including a function. A successful call can produce a value
-independently of stdout and exit status. A function forwards the result of
+and return one value, including a function. A written list or dictionary is
+one positional argument. `$_` can supply several positional arguments.
+A successful call can produce a value independently of stdout and exit
+status. A function forwards the result of
 its final command, including the result of a final group or the selected
 branch of a final conditional. Use `yield VALUE` for an explicit early
 result or to return a constructed value. It requires one value and completes
@@ -26,7 +29,7 @@ serializes, or discards it. A standalone value at the interactive prompt is
 shown by the shell's value renderer outside the command's stdout. In scripts,
 a value with no consumer is an error. A value from an earlier statement in
 a function or command list also requires a consumer. The diagnostic points
-to the producing command and suggests binding, emission, or
+to the producing command and suggests a data pipe, emission, or
 `data discard COMMAND ARG ...`. This last form runs the ordinary call,
 preserves its stdout and status, and explicitly drops its value.
 Ordinary commands that produce only stdout and status keep their behavior.
@@ -38,7 +41,7 @@ fn greet {
     printf 'Hello, %s!\n' $1
 }
 
-formatter := :fn {
+formatter=:fn {
     printf '[%s]\n' $1
 }
 
@@ -58,7 +61,7 @@ original function keeps it. `fn NAME` removes a callable binding. In classic mod
 
 `:fn { ... }` constructs an anonymous function without running its body.
 Recognize the unquoted `:fn` word followed by a brace-delimited body in a
-value position. It can be bound with `:=`, passed directly as an argument,
+value position. It can be bound with ordinary `=`, passed directly as an argument,
 copied by ordinary variable assignment, or returned with `yield`. A callable
 occupies one shell argument slot. In command position it can be invoked
 by its name or by expansion. A non-callable binding does not intercept
@@ -77,38 +80,18 @@ projection fails on a callable, including one nested in a collection.
 Captured bindings stay within the shell rather than becoming environment
 entries.
 
-## Bind a structured value
+## Assignment and command results
 
-`:=` binds a structured value to a name. Recognize it after a bare variable
-name and whitespace at the start of a command, in the default rcrs mode.
-Require whitespace on both sides of `:=`. An unquoted `:[`, `:{`, or `:fn`
-followed by a body at the start of the right side introduces a literal.
-Otherwise, parse a simple command or a [data pipe chain](#data-pipe).
+Ordinary `=` binds a collection expression, a callable literal, or the
+value of a variable. For example, `cfg={{host localhost}}` and `copy=$cfg`
+bind dictionaries. This revision retires the experimental `:=` operator
+and the colon-prefixed collection literals.
 
-| Form | Source |
-| --- | --- |
-| `NAME := :[VALUE ...]` | A vector literal. |
-| `NAME := :{KEY VALUE ...}` | A dictionary literal. |
-| `NAME := :fn { ... }` | A function literal. |
-| `NAME := COMMAND ARG ...` | The result of a simple command in the current shell. |
-| `NAME := COMMAND :\| COMMAND ...` | The final result of a data pipe chain. |
-
-Read one literal through its matching closing delimiter. Extra words
-after that literal are an error. The same literal, such as `:[a b c]`,
-can supply an anonymous value as a command argument. See the
-[collection grammar](structured-values.md#syntax-and-parsing).
-
-In the command form, run the simple command once in the current evaluator
-using ordinary rc lookup and argument expansion. Stdout, stderr, and function side effects follow
-ordinary rc rules, including explicit redirections on the command.
-
-The binding ends at a normal command boundary, such as a newline,
-semicolon, closing brace, `&&`, or `||`. A binding used as a stage of an
-ordinary byte pipeline or as a background command is an error. A successful binding
-stores one value in one slot using ordinary variable scoping.
-It participates in `&&` and `||` through its exit status. A malformed
-literal, failed command, or missing result leaves the previous binding
-unchanged. Other side effects of an invoked command still take place.
+Preserve rc's temporary assignment syntax. For example,
+`cfg=read json settings.json` temporarily sets `cfg` to the string `read`
+and runs the command `json settings.json`. Binding a command's structured
+result in the current shell remains an open design question. Use the
+[data pipe](#data-pipe) for direct handoffs.
 
 Backquote substitution continues to capture stdout in a subshell, using
 the selected dialect's byte-splitting and status rules. A structured result
@@ -130,9 +113,7 @@ value. If the stage has no written arguments, the incoming value is `$1`.
 
 ```rc
 read json settings.json :| decode-settings
-cfg := read json settings.json :| decode-settings
-port := read json settings.json :| get :[server port]
-read json settings.json :| get :[server port] :| emit json
+read json settings.json :| get (server port) :| emit json
 load-documents :| map $decode-settings
 load-servers :| filter $enabled
 ```
@@ -145,16 +126,15 @@ Require grouping when mixing the two pipe operators in one command.
 
 Each nonfinal stage must succeed and produce one structured result before
 the following stage runs. Null and false are valid results. Stop the chain
-on failure or a missing result and leave any `:=` destination unchanged.
-Earlier side effects still take place. The last stage may write stdout
-without yielding a value, as `emit` does. With `:=`, it must return a
-structured result. Otherwise, the ordinary rules for interactive display
-and unconsumed results apply.
+on failure or a missing result. Earlier side effects still take place.
+The last stage can write its output to stdout, as `emit` does. When it returns
+a value, the ordinary rules for interactive display and unconsumed results
+apply.
 
 `words{COMMAND ARG ...}` runs a value-producing call in the current shell
-and explicitly projects the result to ordinary rc words. Use `:[...]` and `:{...}` for
-structured literal arguments. Data builtins may convert an ordinary UTF-8
-word to a data string where they accept a value. Formats and filenames are
+and explicitly projects the result to ordinary rc words. Use `(...)` and
+`{{...}}` for list and dictionary arguments. Data builtins may convert an
+ordinary UTF-8 word to a data string where they accept a value. Formats and filenames are
 conventional string arguments.
 
 `read`, `parse`, `get`, and the other functions below are data-capable
@@ -169,35 +149,36 @@ fn load-config {
 }
 
 load-config settings.json          # interactive shell displays the result
-cfg := load-config settings.json
-host := get :[server host] $cfg
-defaults := parse json '{"server":{"host":"localhost"}}'
-merged := merge $defaults $cfg
-args=words{get :[server curl_args] $cfg :[]}
-printf '%s\n' words{get :[server host] $cfg}
-curl $args
+load-config settings.json :| get (server host) :| emit json
+defaults={{server {{host localhost}}}}
+load-config settings.json :| merge $defaults :| emit json
 ```
 
 `read` takes a filename, with `'-'` reading standard input when the caller
 supplies it explicitly. `parse` takes text. Both return values through the
 evaluator. A data operation error aborts the enclosing command or assignment
 with a nonzero status and an operation-specific diagnostic. Ordinary
-pipelines and redirections carry bytes. When a simple stage feeds stdout into
-a byte pipe and expands to one non-callable structured value, serialize it
-to stdout using the native `rcrs` format, with a final newline. For example,
-`$cfg | cat` emits the same bytes as `builtin emit rcrs $cfg | cat`.
-Structured literals work the same way. A callable in command position runs
-as usual. A command's structured return value still needs an explicit
-consumer. Use `emit FORMAT VALUE` to choose another output format.
-External programs continue to communicate through argv, byte streams,
-and numeric exit status.
+pipelines and redirections carry bytes. Use `emit $cfg | cat` to serialize
+a collection into a byte pipe, or specify a format with `emit FORMAT VALUE`.
+A flat list of words in command position remains a command and its arguments.
+That rule also applies in a byte pipe. The earlier implicit serialization
+for a bare collection in a pipe needs separate consideration now that
+ordinary rc word lists share the same collection type. A callable in command
+position runs as usual.
 
 ## First release
 
+The collection called a list in the language is the ordered collection
+called a vector in the existing builtin API. Keep the `vector` and
+`vector?` builtin names and the `vector` type label in this revision.
+
 A selector can be a single string key, a positive integer index, or a vector
 of selectors for a nested path. Vector indices start at one. An empty path
-selects the root. For example, `get name $item` and `get :[name] $item`
+selects the root. For example, `get name $item` and `get (name) $item`
 select the same dictionary field.
+Interpret each selector against the current container. A decimal digit
+string such as `2` selects index 2 of a list and the string key `2` of a
+dictionary. Lists also accept exact positive integer values as indices.
 Dots and slashes inside strings are ordinary characters. A missing key or an
 out-of-range index is absent. An invalid index or a path through a scalar
 is a type or range error. A key whose value is null is present.
@@ -206,7 +187,7 @@ is a type or range error. A key whose value is null is present.
 | --- | --- |
 | `read FORMAT PATH`, `parse FORMAT TEXT` | Return the root value of a document from a file or string. |
 | `get PATH [DEFAULT] VALUE` | Return the selected value. If absent, return the supplied default or report a missing-path error. Errors on malformed paths still propagate. |
-| `has? SELECTOR VALUE` | Check presence of a dictionary key or nested path, including a present null. For a vector value and a non-vector selector, test element membership by value. Use a path such as `:[2]` to test a vector position. |
+| `has? SELECTOR VALUE` | Check presence of a dictionary key or nested path, including a present null. For a vector value and a non-vector selector, test element membership by value. Use a path such as `(2)` to test a vector position. |
 | `type VALUE` | Return a string naming the value's type. |
 | `count COLLECTION` | Return vector length or dictionary entry count as an integer. |
 | `keys DICT`, `vals DICT`, `entries DICT` | Return ordered vectors. Each entry is a two-element vector of key and value. |
@@ -227,16 +208,14 @@ passing it to external tools.
 
 `data test OP OPERAND ...` runs a boolean operation and maps true to status
 0, false to 1, and an operation error to 2. This works in ordinary rc
-conditionals. Pass a single key directly or use a `:[...]` literal for a
+conditionals. Pass a single key directly or use a `(...)` literal for a
 nested path.
 
 ```rc
-if (data test 'has?' :[server tls] $cfg)
+if (data test 'has?' (server tls) $cfg)
     echo 'tls is configured'
 
-changed := assoc :[server host] 'example.test' $cfg
-changed := dissoc debug $changed
-emit json $changed > settings.new.json
+assoc (server host) 'example.test' $cfg :| dissoc debug :| emit json > settings.new.json
 ```
 
 `emit [FORMAT] VALUE` writes one encoded document to stdout, ending in a
@@ -247,9 +226,8 @@ same-format round trip. The same native reader backs `read rcrs` and
 `parse rcrs`. `data emit FORMAT VALUE` is also supported.
 
 ```rc
-cfg := read json settings.json
-emit $cfg > settings.rcrsdata
-restored := read rcrs settings.rcrsdata
+read json settings.json :| emit > settings.rcrsdata
+read rcrs settings.rcrsdata :| emit json
 ```
 
 JSON rejects date/time and non-finite values. TOML requires a dictionary
@@ -281,34 +259,30 @@ as lookup and editing.
 The collection operations take a callable value. Pass a named function as
 `$name`, a bound lambda as `$variable`, or an inline `:fn { ... }`.
 All three use the same invocation and result rules. Each callback must
-succeed and return one value. An error stops the operation and preserves an
-existing destination binding. Earlier callback side effects still take place.
+succeed and return one value. An error stops the operation. Earlier callback
+side effects still take place.
 Lazy sequences can follow separately.
 
 ## Acceptance
 
-- Call `read`, `parse`, and `get` through the ordinary dispatcher. Use
-  consecutive bindings to pass one result into another call. Verify
+- Call `read`, `parse`, and `get` through the ordinary dispatcher. Verify
   forwarding through a function, final group, and selected conditional
-  branch. Check that a binding preserves shell state changes and leaves
-  stdout on its normal path.
-- Cover literal vector and dictionary bindings, the same forms passed as
-  anonymous arguments, and disambiguation between a prefixed literal
-  and a simple command beginning with the ordinary `[` command. Cover failure, a missing result, command boundaries,
-  and quoted `:=` words. Reject pipelines and background commands in a binding. Verify
-  ordinary rc assignments and arguments with structured data disabled.
+  branch, with stdout and shell side effects following ordinary call rules.
+- Bind and pass nested lists, dictionaries, and functions using ordinary
+  assignments and value arguments. Check scoped assignments keep their
+  classic interpretation when followed by a command.
 - Exercise data pipe chains with multiple stages, explicit arguments in the
   receiving command, null and false results, and a final stdout-only stage.
   Check stdout routing, left-to-right effects, grouping with byte pipes,
-  classic mode parsing, and binding preservation on failure or missing results.
+  classic mode parsing, and early stops on failure or missing results.
 - Check that backquotes retain subshell isolation and dialect-specific
   stdout splitting, including an explicit separator. An unconsumed
   structured result inside a backquote produces an error.
 - Check that a standalone result renders interactively and reports an
   unconsumed value in a script. Cover an intermediate function result,
   intentional discard, and errors for unconsumed results in byte pipelines.
-  Verify that only a bare value in a stdout-producing stage gets implicit
-  native serialization and that a callable still runs in that position.
+  Verify explicit serialization with `emit`, and check that flat word lists
+  in command position still run the intended command in a byte pipeline.
 - Read one JSON fixture and access it by string keys and one-based vector
   positions. Cover punctuation in keys, missing keys, explicit null, default
   values, invalid paths, and shell-visible predicate exit codes.

@@ -15,15 +15,15 @@
 
 ## Compatibility targets
 
-The default language follows plan9port on Unix. Use Tom Duff's paper for the
-language model and the pinned plan9port parser, manual, and runtime to resolve
-observable details. Provide a selectable Rakitzis Unix rc dialect where the
-implementations disagree. Both dialects share the Rust lexer, parser, evaluator,
-and process runtime. The proposed selector is
+The default language builds on plan9port on Unix. The
+[structured values revision](specs/structured-values.md) specifies the rcrs
+extensions to assignment and expansion. Use `--rc-compat` for classic
+behavior and test it against the pinned upstream implementations. The
+dialect selector is
 `--dialect=plan9port|rakitzis`, with the selection propagated to child rcrs
 invocations so upstream tests can launch nested shells.
 
-| Feature | plan9port default | Rakitzis dialect |
+| Feature in `--rc-compat` | plan9port default | Rakitzis dialect |
 | --- | --- | --- |
 | Conditional alternative | `if not` | `else` |
 | Flatten a list into one word | `$"name` | `$^name` |
@@ -46,14 +46,16 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
 
 - **Tokens and words.** Preserve source spans and quoted fragments. Apostrophes
   quote literal text, with doubled apostrophes representing one apostrophe.
-  An empty quoted word is a one-element list containing an empty string.
+  An empty quoted word is an empty string in rcrs and contributes one empty
+  element to a classic rc word list.
   Handle comments, escaped newlines, significant newlines, reserved words in
   context, and implicit concatenation according to the selected grammar.
-- **Lists and expansion.** Variables and evaluated words are lists. Preserve
-  element boundaries during variable and argument expansion, including spaces
-  and empty elements. Implement assignments, temporary assignments, computed
-  names, one-based subscripts, counts, and dialect-specific flattening.
-  Concatenation pairs equal-length lists or broadcasts a singleton.
+- **Lists and expansion.** In rcrs mode, use `=` to bind scalar or collection
+  values, `()` for lists, and `{{}}` for dictionaries. Preserve nested
+  values. Use `$_` to flatten and splice them or `$"` to flatten and join
+  their string leaves. Classic mode retains flat word lists, temporary
+  assignments, computed names, one-based subscripts, counts, dialect-specific
+  flattening, and pairwise or singleton-broadcast concatenation.
   Track wildcard eligibility so quoted metacharacters stay literal.
 - **Substitution and patterns.** Implement command substitution with rc's
   `ifs` rules and dialect-specific explicit separators. Implement globbing
@@ -82,7 +84,7 @@ at the cursor. Ship editable history and incremental search, Emacs and vi
 keymaps, primary and continuation prompts, foreground/background job control,
 and terminal restoration after foreground jobs. Keep terminal editing behind
 an interface so the choice of Rust line editor can follow a prototype. Themes
-are defined from ordinary rc lists, with individual commands for live edits.
+can use lists of dictionary records, with individual commands for live edits.
 Segments can display built-in context, such as working directory and command
 status, or the captured output of an rc function.
 

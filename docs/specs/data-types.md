@@ -5,8 +5,7 @@ and the [data operations API](data-operations.md). Schema validation is deferred
 
 Types belong to values. A name can be rebound to a value of any type. Ordinary
 rc words enter data operations as UTF-8 strings. For example, `type 443`
-returns `string`, while `type $port` returns `number` after
-`port := parse json 443`. Invalid UTF-8 is an error at this boundary. These
+returns `string`, while `parse json 443 :| type` returns `number`. Invalid UTF-8 is an error at this boundary. These
 operations are available in default rcrs mode and follow ordinary function
 and builtin lookup.
 
@@ -25,15 +24,15 @@ and builtin lookup.
 `443`, `443.0`, and `4.43e2` are all integral. `443.01` is fractional.
 `number?` includes non-finite numbers. `finite?` and `integer?` return false
 for them. Predicates return false for values of unrelated types and report an
-error for invalid arguments or arity. Use `data test` to turn a boolean result
+error for invalid arguments or arity. The `vector` type label denotes a
+list written with parentheses in shell expressions. Use `data test` to turn a boolean result
 into rc exit status.
 
 ## Scalar conversion
 
 Each operation takes one value and returns one value. String conversions
 consume the entire input. Whitespace and case remain significant. Errors name
-the operation and the expected type or text form. A failed conversion leaves
-an existing `:=` destination alone.
+the operation and the expected type or text form. A failed conversion produces no value.
 
 | Operation | Accepted input and result |
 | --- | --- |
@@ -53,11 +52,9 @@ a collection to a structured string, `emit` to write a document to stdout,
 or `words{...}` to project a result into rc arguments.
 
 ```rc
-port := to-integer '443'
-enabled := to-boolean 'false'
-start := to-datetime '2026-12-01T09:30:00-05:00'
-if (data test 'integer?' $port)
-    emit $port
+to-integer '443' :| emit json
+to-boolean 'false' :| emit json
+to-datetime '2026-12-01T09:30:00-05:00' :| type
 ```
 
 ## Types in input documents
