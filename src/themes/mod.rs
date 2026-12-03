@@ -364,6 +364,7 @@ use schema::{apply_edit, apply_records, check_name};
 #[derive(Debug, PartialEq, Eq)]
 pub enum ThemeAction {
     None,
+    Context,
     List(Vec<String>),
     Browse(Vec<String>),
     Preview(String),
@@ -505,6 +506,12 @@ impl ThemeManager {
         };
         if command == "list" && args.len() == 1 {
             return Ok(ThemeAction::List(self.themes.keys().cloned().collect()));
+        }
+        if command == "context" {
+            if args.len() != 1 {
+                return Err("theme context takes no arguments".into());
+            }
+            return Ok(ThemeAction::Context);
         }
         if command == "browse" {
             if args.len() != 1 {

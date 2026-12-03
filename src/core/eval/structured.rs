@@ -252,7 +252,8 @@ impl Shell {
         state.result.take()
     }
 
-    pub(crate) fn set_data_result(&mut self, value: Value) {
+    /// Publish a structured result from a builtin or builtin handler.
+    pub fn set_data_result(&mut self, value: Value) {
         if let Some(state) = &mut self.structured {
             state.result_span = None;
             state.result = Some(value);

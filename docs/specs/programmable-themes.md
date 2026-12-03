@@ -77,6 +77,15 @@ a copy follow ordinary rc scoping. Fields use shell strings, exact integers,
 booleans, dictionaries, lists, and null from the
 [structured value model](structured-values.md).
 
+In an interactive rcrs session, `theme context` returns a fresh snapshot with
+the same fields as the callback argument. It uses the current shell status
+and the editor mode a fresh prompt starts in. Its `preview` field is false.
+
+```rc
+theme context |> emit json
+theme context |> get (status code)
+```
+
 | Field | Type and meaning |
 | --- | --- |
 | `cwd`, `home` | Current directory and home directory. Home can be null. Preserve original path bytes. |

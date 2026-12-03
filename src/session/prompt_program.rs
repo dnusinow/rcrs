@@ -149,7 +149,7 @@ impl Evaluation {
 }
 
 impl Input<'_> {
-    fn value(&self) -> Value {
+    pub(super) fn value(&self) -> Value {
         fn dict<const N: usize>(values: [(&str, Value); N]) -> Value {
             Value::Dict(
                 values

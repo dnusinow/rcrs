@@ -383,3 +383,39 @@ fn preview_escapes_control_bytes_in_program_output_and_diagnostics() {
     assert!(!output.stdout.contains(&0x1b));
     assert!(!output.stderr.contains(&0x1b));
 }
+
+#[test]
+fn theme_context_exposes_a_current_structured_snapshot() {
+    let output = preview_script(
+        "rcrs_keymap=vi
+         rcrs_prompt_glyphs=powerline
+         false
+         theme context |> emit json
+         theme context |> get preview |> emit json
+        ",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let mut lines = stdout.lines();
+    let context: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(
+        context["cwd"],
+        std::env::current_dir().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        context["status"],
+        serde_json::json!({"code": 1, "failed": true, "words": ["1"]})
+    );
+    assert_eq!(context["mode"], "vi-insert");
+    assert_eq!(context["glyphs"], "powerline");
+    assert_eq!(context["color"], "none");
+    assert_eq!(context["preview"], false);
+    assert_eq!(context["columns"], 80);
+    assert_eq!(context["rows"], 24);
+    assert!(context["duration_ms"].is_u64());
+    assert_eq!(
+        context["jobs"],
+        serde_json::json!({"active": 0, "stopped": 0})
+    );
+    assert_eq!(lines.collect::<Vec<_>>(), ["false"]);
+}

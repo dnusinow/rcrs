@@ -61,7 +61,7 @@ impl Session {
         }
         let themes = Rc::new(RefCell::new(themes));
         let previous_duration = Rc::new(Cell::new(None));
-        let preview_duration = Rc::clone(&previous_duration);
+        let last_duration = Rc::clone(&previous_duration);
         let color = terminal_color(terminal);
         let no_color = env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
         let registry = Rc::clone(&themes);
@@ -113,6 +113,25 @@ impl Session {
             let result = registry.borrow_mut().command(arguments);
             Some(match result {
                 Ok(ThemeAction::None) => 0,
+                Ok(ThemeAction::Context) => {
+                    if !shell.structured_data() {
+                        eprintln!("theme: context requires rcrs structured data");
+                        return Some(1);
+                    }
+                    let mut context = prompt_context(shell, shell.status(), last_duration.get());
+                    context.mode = configured_editor_mode(shell);
+                    let status_words = shell.variable(b"status").unwrap_or_default();
+                    let value = PromptInput {
+                        context: &context,
+                        status_words: &status_words,
+                        appearance: Appearance::new(shell, color, no_color),
+                        viewport: terminal_viewport(),
+                        preview: false,
+                    }
+                    .value();
+                    shell.set_data_result(value);
+                    0
+                }
                 Ok(ThemeAction::Licenses(notices)) => {
                     print!("{notices}");
                     0
@@ -132,7 +151,7 @@ impl Session {
                         shell,
                         &registry.borrow(),
                         &names,
-                        preview_duration.get(),
+                        last_duration.get(),
                         color,
                         no_color,
                     );
@@ -165,7 +184,7 @@ impl Session {
                             &name,
                             &theme,
                             generation,
-                            preview_duration.get(),
+                            last_duration.get(),
                             color,
                             no_color,
                         ),

@@ -41,6 +41,8 @@ clock. For a theme that uses Powerline separators, set
 `rcrs_prompt_glyphs=powerline` if your terminal font includes those glyphs.
 The [programmable themes spec](docs/specs/programmable-themes.md) shows how
 to build a prompt from an rcrs function that returns a layout.
+Run `theme context |> emit json` to inspect the values available to a prompt
+function.
 
 `rcrs --init` prints the path to your config. It creates a starter rc file
 with examples and preserves an existing config. The file lives at
