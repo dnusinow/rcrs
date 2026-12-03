@@ -1,0 +1,266 @@
+# Prompt layout ports from Oh My Zsh, under the upstream MIT license.
+# See docs/theme-library/oh-my-zsh-more.md for source and porting notes.
+(
+    (dallas (
+        -- style machine fg green
+        -- style directory fg cyan
+        -- style branch fg blue
+        -- style account fg red
+        -- style symbol fg white
+
+        -- segment primary host suffix ':' style machine
+        -- segment primary cwd style directory
+        -- segment primary git prefix '@' style branch
+        -- segment primary user prefix ' ' style account
+        -- segment primary text value '% ' style symbol
+    ))
+    (darkblood (
+        -- style border fg red
+        -- style content fg white attr bold
+
+        -- segment primary text value '┌[' style border
+        -- segment primary user style content
+        -- segment primary text value '@' style border
+        -- segment primary host style content
+        -- segment primary text value ']' style border
+        -- segment primary git prefix ' [' suffix ']' style content
+        -- segment primary status when failure prefix ' [' suffix ']' style content
+        -- segment primary line_break
+        -- segment primary text value '└[' style border
+        -- segment primary cwd style content
+        -- segment primary text value ']> ' style border
+        -- segment continuation text value ' |> ' style border
+    ))
+    (dst (
+        -- style account fg magenta
+        -- style machine fg yellow
+        -- style directory fg blue attr bold
+        -- style branch fg green
+        -- style failure fg red
+
+        -- segment primary line_break
+        -- segment primary status when failure prefix 'FAIL ' suffix ' ' style failure
+        -- segment primary user style account
+        -- segment primary text value '@'
+        -- segment primary host style machine
+        -- segment primary text value ': '
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' ' style branch
+        -- segment primary line_break
+        -- segment primary text value '$ '
+    ))
+    (dstufft (
+        -- style account fg magenta
+        -- style machine fg yellow
+        -- style directory fg green attr bold
+
+        -- segment primary line_break
+        -- segment primary user style account
+        -- segment primary text value ' at '
+        -- segment primary host style machine
+        -- segment primary text value ' in '
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' on ' style account
+        -- segment primary line_break
+        -- segment primary text value '○ '
+    ))
+    (eastwood (
+        -- style branch fg green
+        -- style directory fg cyan
+        -- style symbol attr bold
+
+        -- segment primary git prefix '[' suffix ']' style branch
+        -- segment primary cwd prefix '[' suffix ']' style directory
+        -- segment primary text value '$ ' style symbol
+    ))
+    (edvardm (
+        -- style arrow fg red attr bold
+        -- style directory fg white attr bold
+        -- style branch fg blue attr bold
+
+        -- segment primary text value '➜  ' style arrow
+        -- segment primary cwd components '1' style directory
+        -- segment primary git prefix ' git:(' suffix ')' style branch
+        -- segment primary text value ' % ' style branch
+    ))
+    (emotty (
+        -- style branch fg yellow
+        -- style directory fg bright-cyan
+
+        -- segment primary text value '🙂 '
+        -- segment primary git suffix ' ⑂ ' style branch
+        -- segment right cwd components '3' style directory
+    ))
+    (fishy (
+        -- style account fg green
+        -- style machine fg white
+        -- style failure fg red attr bold
+        -- style continuation fg red
+
+        -- segment primary user style account
+        -- segment primary text value '@'
+        -- segment primary host suffix ' ' style machine
+        -- segment primary cwd components '3' style account
+        -- segment primary text value '> '
+        -- segment right status when failure suffix ' ' style failure
+        -- segment right git
+        -- segment continuation text value '\ ' style continuation
+    ))
+    (flazz (
+        -- style divider fg magenta attr bold
+        -- style directory fg green
+        -- style branch fg cyan attr bold
+        -- style symbol fg blue attr bold
+        -- style failure fg red
+
+        -- segment primary host
+        -- segment primary text value ' :: ' style divider
+        -- segment primary cwd components '3' suffix ' ' style directory
+        -- segment primary git prefix '‹' suffix '› ' style branch
+        -- segment primary text value '% ' style symbol
+        -- segment right mode when vi suffix ' ' style divider
+        -- segment right status when failure suffix ' ↵' style failure
+    ))
+    (gallifrey (
+        -- style machine fg green
+        -- style branch fg yellow
+        -- style symbol attr bold
+        -- style failure fg red
+
+        -- segment primary host suffix ' ' style machine
+        -- segment primary cwd components '2' suffix ' '
+        -- segment primary git prefix '‹' suffix '› ' style branch
+        -- segment primary text value '» ' style symbol
+        -- segment right status when failure suffix ' ↵' style failure
+    ))
+    (gentoo (
+        -- style identity fg green attr bold
+        -- style directory fg blue attr bold
+        -- style repository fg magenta attr bold
+
+        -- segment primary user suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd suffix ' ' style directory
+        -- segment primary git prefix '(' suffix ') ' style repository
+        -- segment primary text value '$ ' style directory
+    ))
+    (geoffgarside (
+        -- style account fg cyan
+        -- style directory fg green
+        -- style branch fg yellow
+
+        -- segment primary user style account
+        -- segment primary text value ':'
+        -- segment primary cwd components '1' style directory
+        -- segment primary git prefix ' git:(' suffix ')' style branch
+        -- segment primary text value ' $ '
+    ))
+    (gianu (
+        -- style account fg white attr bold
+        -- style machine fg red attr bold
+        -- style directory fg cyan
+        -- style branch fg green attr bold
+
+        -- segment primary text value '['
+        -- segment primary user style account
+        -- segment primary text value '@'
+        -- segment primary host suffix ' ' style machine
+        -- segment primary cwd components '1' style directory
+        -- segment primary git prefix ' (' suffix ')' style branch
+        -- segment primary text value ']$ '
+    ))
+    (jonathan (
+        -- style frame fg cyan attr bold
+        -- style directory fg green attr bold
+        -- style branch fg green
+        -- style failure fg red
+
+        -- segment primary text value '┌─(' style frame
+        -- segment primary cwd components '3' style directory
+        -- segment primary text value ')────(' style frame
+        -- segment primary user
+        -- segment primary text value '@'
+        -- segment primary host style directory
+        -- segment primary text value ')─┐' style frame
+        -- segment primary line_break
+        -- segment primary text value '└─' style frame
+        -- segment primary git prefix '(' suffix ')──' style branch
+        -- segment primary text value '> ' style frame
+        -- segment right status when failure suffix ' ↵' style failure
+        -- segment continuation text value '──(…)── ' style frame
+    ))
+    (josh (
+        -- style directory fg green
+        -- style branch fg bright-black
+        -- style symbol fg green
+        -- style failure fg red
+
+        -- segment primary line_break
+        -- segment primary user suffix '@'
+        -- segment primary host suffix ' '
+        -- segment primary cwd home_abbrev 'false' style directory
+        -- segment primary line_break
+        -- segment primary text value '⚡ ' style symbol
+        -- segment right git prefix '(' suffix ')' style branch
+        -- segment right status when failure prefix ' ' style failure
+    ))
+    (kolo (
+        -- style directory fg magenta attr bold
+        -- style branch fg green attr bold
+
+        -- segment primary cwd components '1' style directory
+        -- segment primary git prefix ' [' suffix ']' style branch
+        -- segment primary text value ' % '
+    ))
+    (minimal (
+        -- style branch fg white
+        -- style symbol attr bold
+
+        -- segment primary cwd components '2' suffix ' '
+        -- segment primary git prefix '[' suffix '] ' style branch
+        -- segment primary text value '» ' style symbol
+    ))
+    (muse (
+        -- style directory fg '#87d7ff'
+        -- style branch fg bright-blue
+        -- style failure fg '#d70000'
+        -- style symbol fg '#5fd75f'
+
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' (' suffix ')' style branch
+        -- segment primary status when failure prefix ' [' suffix ']' style failure
+        -- segment primary text value ' ᐅ ' style symbol
+    ))
+    (sorin (
+        -- style directory fg cyan
+        -- style branch fg red
+        -- style symbol fg green attr bold
+        -- style failure fg red
+
+        -- segment primary cwd components '1' style directory
+        -- segment primary git prefix ' git:' style branch
+        -- segment primary text value ' ❯ ' style symbol
+        -- segment right text value '⏎' when failure style failure
+    ))
+    (ys (
+        -- style hash fg blue attr bold
+        -- style account fg cyan
+        -- style machine fg green
+        -- style directory fg yellow attr bold
+        -- style branch fg cyan
+        -- style failure fg red
+        -- style symbol fg red attr bold
+
+        -- segment primary line_break
+        -- segment primary text value '# ' style hash
+        -- segment primary user style account
+        -- segment primary text value ' @ '
+        -- segment primary host style machine
+        -- segment primary text value ' in '
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' on git:' style branch
+        -- segment primary status when failure prefix ' C:' style failure
+        -- segment primary line_break
+        -- segment primary text value '$ ' style symbol
+    ))
+)

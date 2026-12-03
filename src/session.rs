@@ -1,6 +1,7 @@
 mod capture;
 mod completion_worker;
 mod terminal_integration;
+mod theme_browser;
 
 use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
@@ -39,6 +40,9 @@ pub struct Session {
 impl Session {
     pub fn new(shell: &mut Shell, terminal: bool) -> Self {
         let mut themes = ThemeManager::new();
+        if let Err(error) = themes.load_bundled() {
+            eprintln!("theme: bundled library: {error}");
+        }
         if terminal && shell.structured_data() {
             themes
                 .command(&["use".into(), "workbench".into()])
@@ -98,11 +102,46 @@ impl Session {
             let result = registry.borrow_mut().command(arguments);
             Some(match result {
                 Ok(ThemeAction::None) => 0,
+                Ok(ThemeAction::Licenses(notices)) => {
+                    print!("{notices}");
+                    0
+                }
                 Ok(ThemeAction::List(names)) => {
                     for name in names {
                         println!("{name}");
                     }
                     0
+                }
+                Ok(ThemeAction::Browse(names)) => {
+                    if !terminal || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+                        eprintln!("theme: browse requires an interactive terminal");
+                        return Some(1);
+                    }
+                    let choice = theme_browser::choose(
+                        shell,
+                        &registry.borrow(),
+                        &names,
+                        preview_duration.get(),
+                        color,
+                        no_color,
+                    );
+                    match choice {
+                        Ok(Some(index)) => match registry
+                            .borrow_mut()
+                            .command(&["use".into(), names[index].as_str().into()])
+                        {
+                            Ok(_) => 0,
+                            Err(error) => {
+                                eprintln!("theme: {error}");
+                                1
+                            }
+                        },
+                        Ok(None) => 0,
+                        Err(error) => {
+                            eprintln!("theme: {error}");
+                            1
+                        }
+                    }
                 }
                 Ok(ThemeAction::Preview(name)) => {
                     let theme = registry.borrow().get(&name).cloned();

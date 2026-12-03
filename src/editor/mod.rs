@@ -2,6 +2,9 @@
 mod bindings;
 mod input;
 mod render;
+mod theme_browser;
+
+pub use theme_browser::{ThemePreview, browse_themes};
 
 use std::collections::HashSet;
 use std::ffi::OsString;

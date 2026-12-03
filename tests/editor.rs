@@ -412,6 +412,143 @@ fn ghostty_marks_commands_and_redraws_the_same_prompt_on_resize() {
 }
 
 #[test]
+fn theme_browser_previews_cancels_and_applies() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-p"])
+        .env("TERM_PROGRAM", "ghostty")
+        .env("NO_COLOR", "1")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env_remove("RCRS_TERMINAL_INTEGRATION")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+    let opening = format!("\x1b]133;A;redraw=1;aid={}\x07", child.id());
+
+    fn expect_preview(tty: &mut File, received: &mut Vec<u8>, name: &str, prompt: &str) {
+        let displayed = read_until(tty, received, prompt);
+        if !String::from_utf8_lossy(&displayed).contains(name) {
+            read_until(tty, received, name);
+        }
+    }
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "\x1b]133;P;k=i\x07");
+        tty.write_all(
+            concat!(
+                "fn browser_continuation { echo 'SECOND-CONTINUATION' }; ",
+                "theme define browserzzz-first (-- segment primary text value 'FIRST-THEME> '); ",
+                "theme define browserzzz-second (-- segment primary text value 'SECOND-THEME> ' ",
+                "-- segment continuation function name browser_continuation); ",
+                "theme use browserzzz-first\r",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "FIRST-THEME> ");
+
+        for finish in [b"\x1b".as_slice(), b"\r"] {
+            tty.write_all(b"theme browse\r").unwrap();
+            read_until(&mut tty, &mut received, "Themes");
+            expect_preview(
+                &mut tty,
+                &mut received,
+                "> browserzzz-first",
+                "FIRST-THEME> ",
+            );
+            tty.write_all(b"\x1b[B").unwrap();
+            expect_preview(
+                &mut tty,
+                &mut received,
+                "> browserzzz-second",
+                "SECOND-THEME> ",
+            );
+            read_until(&mut tty, &mut received, "SECOND-CONTINUATION");
+            tty.write_all(finish).unwrap();
+            read_until(&mut tty, &mut received, &opening);
+            let prompt = if finish == b"\x1b" {
+                "FIRST-THEME> "
+            } else {
+                "SECOND-THEME> "
+            };
+            read_until(&mut tty, &mut received, prompt);
+        }
+
+        tty.write_all(b"theme browse\r").unwrap();
+        read_until(&mut tty, &mut received, "Themes");
+        tty.write_all(b"/BROWSERZZZ").unwrap();
+        read_until(&mut tty, &mut received, "[2 matches]");
+        expect_preview(
+            &mut tty,
+            &mut received,
+            "> browserzzz-second",
+            "SECOND-THEME> ",
+        );
+        tty.write_all(b"\x1b[A").unwrap();
+        expect_preview(
+            &mut tty,
+            &mut received,
+            "> browserzzz-first",
+            "FIRST-THEME> ",
+        );
+        tty.write_all(b" q").unwrap();
+        read_until(&mut tty, &mut received, "No matches");
+        tty.write_all(b"\r\x7f").unwrap();
+        read_until(&mut tty, &mut received, "[2 matches]");
+        expect_preview(
+            &mut tty,
+            &mut received,
+            "> browserzzz-first",
+            "FIRST-THEME> ",
+        );
+        tty.write_all(b"\x1b").unwrap();
+        read_until(&mut tty, &mut received, "Themes");
+        tty.write_all(b"\x1b").unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "SECOND-THEME> ");
+
+        tty.write_all(b"theme browse\r").unwrap();
+        read_until(&mut tty, &mut received, "Themes");
+        tty.write_all(b"/\x1b[200~BROWSERZZZ first\x1b[201~")
+            .unwrap();
+        read_until(&mut tty, &mut received, "[1 match]");
+        expect_preview(
+            &mut tty,
+            &mut received,
+            "> browserzzz-first",
+            "FIRST-THEME> ",
+        );
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "FIRST-THEME> ");
+
+        tty.write_all(b"echo browser-result\r").unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "FIRST-THEME> ");
+        tty.write_all(b"\x04").unwrap();
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(stdout, "browser-result\n");
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
 fn session_delivers_async_completion_and_drops_stale_results() {
     use std::fs::{self, File};
     use std::io::{Read, Write};

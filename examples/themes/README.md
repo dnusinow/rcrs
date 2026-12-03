@@ -22,3 +22,6 @@ theme use branchline
 
 Put the source and selection commands in your interactive startup file to
 reuse a theme. Use `theme use rc` to restore the stock rc prompt.
+
+Source both files before running `theme browse` to compare the demos and
+the built-in themes in one picker.

@@ -1,12 +1,17 @@
 # Themes
 
 A theme configures the interactive prompt and can supply styles for the command
-buffer and completion menu. The first release ships with the current dialect's
-rc prompt selected by default and an opt-in themed preset. Users pass an rc list to
+buffer and completion menu. Interactive rcrs uses `workbench` by default and
+classic mode uses its dialect prompt. Users pass an rc list to
 `theme define` to register a complete theme. Individual commands can edit
 it live, and rc functions can supply prompt text. The interactive session gathers
 context and captures function output. The renderer produces styled text, and
 [line editing](line-editing.md) measures and draws it.
+
+The [programmable prompt proposal](programmable-themes.md) adds functions
+that return whole layouts, structured prompt context, and new layout
+primitives. The commands and text-producing segments below describe the
+current theme model.
 
 ## Prior art and decisions
 
@@ -41,6 +46,22 @@ Rakitzis `prompt` function continues to work alongside these segments.
   uses the current context and runs the registered prompt functions once
   under the same limits as a live prompt. It does not select the theme or
   trigger the Rakitzis prompt hook.
+- `theme browse` opens a terminal picker for the registered themes, with
+  the current theme highlighted. Use Up and Down to scroll through the
+  list and preview each theme using the shell context captured when the
+  picker opened. Enter selects it for this session. Escape or Ctrl-C keeps the
+  active theme. The preview shows the primary, right, and continuation
+  prompts as space permits. Git and prompt function previews use the same
+  asynchronous workers and limits as the live prompt.
+- Press `/` in the picker for incremental search. Match each
+  space-separated fragment anywhere in a theme name, ignoring case. Keep
+  the highlighted theme when it still matches. Use the arrow keys to move
+  among matches and Backspace to edit the query. Escape clears the filter.
+  A second Escape closes the picker.
+- Interactive sessions load the [bundled theme library](../theme-library/README.md)
+  before startup configuration. The ports are native data, with pinned
+  upstream attribution and per-theme differences. Run `theme licenses`
+  to display the bundled notices.
 - A successful definition or edit takes effect at the next prompt if that
   theme is active. A failed operation returns nonzero and preserves both the
   registered definition and the active layout. Function bodies are looked up
@@ -65,9 +86,10 @@ Rakitzis `prompt` function continues to work alongside these segments.
 
 `theme define NAME [RECORDS ...]` takes the expanded elements of an ordinary
 rc list. Assign the data to a variable and pass it as `$layout`, pass an inline
-list, or combine lists as in `theme define my-workbench $base $extras`. rc lists
-are flat, so each record starts with the word `--`. Line breaks and indentation
-keep the source readable. Record starts survive list expansion and composition.
+list, or combine flat record lists as in `theme define my-workbench $base $extras`.
+In this flat layout, each record starts with the word `--`. Line breaks and
+indentation keep the source readable. Record starts survive list expansion and
+composition.
 
 | Record | Effect |
 | --- | --- |

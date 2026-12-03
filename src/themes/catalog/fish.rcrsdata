@@ -1,0 +1,32 @@
+# MIT ports of bobthefish and the Tide Lean preset. See THIRD-PARTY.txt.
+(
+    (bobthefish (
+        -- style failure fg bright-white bg '#CE000F' attr bold
+        -- style jobs fg bright-white bg '#255E87' attr bold
+        -- style path fg '#333333' bg bright-white attr bold
+        -- style branch fg '#ADDC10' bg '#0C4801'
+        -- style end fg '#999999'
+        -- segment primary status when failure prefix ' !' suffix ' ' style failure
+        -- segment primary jobs when jobs prefix ' ×' suffix ' ' style jobs
+        -- segment primary cwd prefix ' ' suffix ' ' components 3 style path
+        -- segment primary git prefix ' ± ' suffix ' ' style branch
+        -- segment primary text value '▶ ' style end
+        -- segment continuation text value '▶ ' style end
+    ))
+    (tide-lean (
+        -- style path fg '#00AFFF'
+        -- style branch fg '#5FD700'
+        -- style character fg '#5FD700' attr bold
+        -- style failure fg '#FF0000'
+        -- style elapsed fg '#87875F'
+        -- style jobs fg '#5F8700'
+        -- segment primary cwd style path
+        -- segment primary git prefix ' ' style branch
+        -- segment primary line_break
+        -- segment primary text value '❯ ' style character
+        -- segment right status when failure prefix '✗ ' style failure
+        -- segment right duration min_ms 3000 prefix ' ' style elapsed
+        -- segment right jobs when jobs prefix ' ×' style jobs
+        -- segment continuation text value '❯ ' style character
+    ))
+)

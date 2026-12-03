@@ -1,4 +1,5 @@
-use super::{CompletionMenu, Highlight, Search, State};
+use super::theme_browser::ThemeBrowser;
+use super::{CompletionMenu, Highlight, Keymap, Search, State, ThemePreview};
 use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -113,7 +114,7 @@ pub(super) struct Frame {
     rows: Vec<String>,
     cursor: (usize, usize),
     suggestion: bool,
-    semantic_viewport: Option<(usize, usize)>,
+    redraw_viewport: Option<(usize, usize)>,
 }
 
 pub(super) struct Menu<'a> {
@@ -134,8 +135,15 @@ impl Frame {
     ) -> Self {
         let (columns, height) = viewport;
         let mut layout = Layout::new(columns);
+        let prompt_for = |line: usize| {
+            prompts
+                .get(line)
+                .or_else(|| if line == 0 { None } else { prompts.get(1) })
+                .map(String::as_str)
+                .unwrap_or("")
+        };
         let mut logical_line = 0;
-        Self::left_prompt(&mut layout, prompts, logical_line, semantic);
+        Self::left_prompt(&mut layout, prompt_for(logical_line), true, semantic);
         let primary_row = layout.rows.len() - 1;
         let mut cursor = None;
         let mut style = "";
@@ -157,7 +165,7 @@ impl Frame {
                     logical_line += 1;
                     layout.row().text.push_str(RESET);
                     layout.advance();
-                    Self::left_prompt(&mut layout, prompts, logical_line, semantic);
+                    Self::left_prompt(&mut layout, prompt_for(logical_line), false, semantic);
                     style = "";
                 }
                 "\t" => {
@@ -322,28 +330,114 @@ impl Frame {
             cursor: (cursor.0 - start, cursor.1),
             suggestion: suggestion.is_some(),
             // Ghostty clears the prompt on resize even when its layout is unchanged.
-            semantic_viewport: semantic.then_some(viewport),
+            redraw_viewport: semantic.then_some(viewport),
         }
     }
 
-    fn left_prompt(layout: &mut Layout, prompts: &[String], line: usize, semantic: bool) {
-        let prompt = prompts
-            .get(line)
-            .or_else(|| if line == 0 { None } else { prompts.get(1) })
-            .map(String::as_str)
-            .unwrap_or("");
+    pub(super) fn theme_browser(
+        browser: &ThemeBrowser<'_>,
+        preview: Option<&ThemePreview>,
+        viewport: (usize, usize),
+    ) -> Self {
+        let (columns, height) = viewport;
+        let height = height.max(1);
+        let state = State::new(Keymap::Emacs);
+        let preview_height = height.saturating_sub(1 + usize::from(browser.query.is_some()));
+        let primary = if let Some(preview) = preview
+            && preview_height != 0
+        {
+            Self::build(
+                &state,
+                (
+                    std::slice::from_ref(&preview.prompt.left),
+                    &preview.prompt.right,
+                    false,
+                ),
+                &[],
+                None,
+                None,
+                None,
+                (columns, preview_height),
+            )
+            .rows
+        } else {
+            Vec::new()
+        };
+        let room = height - primary.len();
+        let show_heading = browser.query.is_some() || (height >= 3 && room > 1);
+        let room = room - usize::from(show_heading);
+        let continuation = preview
+            .map(|preview| preview.continuation.as_str())
+            .filter(|continuation| !continuation.is_empty() && room > 1);
+        let list_height = browser
+            .matches
+            .len()
+            .min(room - usize::from(continuation.is_some()))
+            .min(8);
+        let selected = browser.selected_row().unwrap_or_default();
+        let first = selected
+            .saturating_sub(list_height / 2)
+            .min(browser.matches.len() - list_height);
+        let mut rows = Vec::new();
+        let cursor = if let Some(query) = &browser.query {
+            let (heading, column) = theme_search_heading(query, browser.matches.len(), columns);
+            rows.push(heading);
+            (0, column)
+        } else {
+            if show_heading {
+                rows.push(single_line(
+                    "Themes  / Search  ↑/↓  Enter Apply  Esc Cancel",
+                    columns,
+                ));
+            }
+            (usize::from(show_heading) + selected - first, 0)
+        };
+        if browser.matches.is_empty() && room > 0 {
+            rows.push(single_line("No matches", columns));
+        }
+        for (row, &index) in browser
+            .matches
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(list_height)
+        {
+            let marker = if row == selected { "> " } else { "  " };
+            let active = if index == browser.active {
+                " (active)"
+            } else {
+                ""
+            };
+            let label = format!("{marker}{}{active}", visible(&browser.names[index]));
+            rows.push(single_line(&label, columns));
+        }
+        rows.extend(primary);
+        if let Some(continuation) = continuation {
+            let mut layout = Layout::new(columns);
+            Self::left_prompt(&mut layout, continuation, false, false);
+            rows.push(layout.rows.pop().unwrap().text);
+        }
+        Self {
+            rows,
+            cursor,
+            suggestion: false,
+            redraw_viewport: Some(viewport),
+        }
+    }
+
+    fn left_prompt(layout: &mut Layout, prompt: &str, primary: bool, semantic: bool) {
         let mut probe = Layout::new(usize::MAX);
         probe.styled(prompt);
         let start = layout.rows.len() - 1;
         if semantic {
-            layout.row().text.push_str(if line == 0 {
+            layout.row().text.push_str(if primary {
                 PRIMARY_PROMPT
             } else {
                 SECONDARY_PROMPT
             });
         }
         if probe.row().width >= layout.width {
-            if line == 0 && layout.width >= 3 {
+            if primary && layout.width >= 3 {
                 layout.literal("% ");
             } else if layout.width >= 2 {
                 layout.literal(" ");
@@ -447,9 +541,115 @@ impl Display {
     }
 }
 
+fn theme_search_heading(query: &str, count: usize, columns: usize) -> (String, usize) {
+    let prefix = single_line("/ ", columns);
+    let count = if count == 1 {
+        "  [1 match]".to_owned()
+    } else {
+        format!("  [{count} matches]")
+    };
+    let available = columns.saturating_sub(prefix.width());
+    let count = if available > count.width() {
+        &count
+    } else {
+        ""
+    };
+    let available = available - count.width();
+    let query = visible(query);
+    let mut start = query.len();
+    let mut width = 0;
+    for (index, grapheme) in query.grapheme_indices(true).rev() {
+        let next = width + grapheme.width();
+        if next > available {
+            break;
+        }
+        start = index;
+        width = next;
+    }
+    let cursor = (prefix.width() + width).min(columns.saturating_sub(1));
+    (format!("{prefix}{}{count}", &query[start..]), cursor)
+}
+
 fn move_up(output: &mut impl Write, rows: usize) -> io::Result<()> {
     if rows > 0 {
         write!(output, "\x1b[{rows}A")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Prompt;
+
+    #[test]
+    fn theme_browser_keeps_selection_visible_and_shows_prompt_slots() {
+        let names = (0..12)
+            .map(|index| format!("theme-{index}"))
+            .collect::<Vec<_>>();
+        let preview = ThemePreview {
+            prompt: Prompt {
+                left: "\x1b[31mprimary\x1b[0m ".into(),
+                right: "right".into(),
+            },
+            continuation: "continue ".into(),
+        };
+        let mut browser = ThemeBrowser::new(&names, 0);
+        browser.select_row(11);
+        let tiny = Frame::theme_browser(&browser, Some(&preview), (20, 1));
+        assert_eq!(tiny.rows, ["> theme-11"]);
+        assert_eq!(tiny.cursor, (0, 0));
+
+        let frame = Frame::theme_browser(&browser, Some(&preview), (48, 10));
+        assert_eq!(frame.rows[frame.cursor.0], "> theme-11");
+        assert!(frame.rows.len() <= 10);
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.contains("\x1b[31mprimary") && row.ends_with("right\x1b[0m"))
+        );
+        assert!(frame.rows.last().unwrap().starts_with("continue "));
+    }
+
+    #[test]
+    fn theme_browser_prioritizes_the_complete_primary_preview() {
+        let names = ["first".into(), "second".into(), "third".into()];
+        let preview = ThemePreview {
+            prompt: Prompt {
+                left: "first primary line\nsecond primary line ".into(),
+                right: "right".into(),
+            },
+            continuation: "continue ".into(),
+        };
+        let mut browser = ThemeBrowser::new(&names, 0);
+        browser.select_row(1);
+        let frame = Frame::theme_browser(&browser, Some(&preview), (48, 7));
+        assert_eq!(frame.rows.len(), 7);
+        assert_eq!(frame.rows[frame.cursor.0], "> second");
+        assert!(frame.rows[0].starts_with("Themes"));
+        assert!(frame.rows[4].starts_with("first primary line"));
+        assert!(frame.rows[5].starts_with("second primary line "));
+        assert!(frame.rows[6].starts_with("continue "));
+
+        let tight = Frame::theme_browser(&browser, Some(&preview), (48, 3));
+        assert_eq!(tight.rows[tight.cursor.0], "> second");
+        assert!(tight.rows[1].starts_with("first primary line"));
+        assert!(tight.rows[2].starts_with("second primary line "));
+    }
+
+    #[test]
+    fn theme_browser_uses_the_live_continuation_fallback() {
+        let names = ["first".into()];
+        let preview = ThemePreview {
+            prompt: Prompt {
+                left: "test> ".into(),
+                right: String::new(),
+            },
+            continuation: "very long continuation ".into(),
+        };
+        let browser = ThemeBrowser::new(&names, 0);
+        let frame = Frame::theme_browser(&browser, Some(&preview), (10, 5));
+        assert_eq!(frame.rows.last().unwrap().as_bytes(), b" \x1b[0m");
+    }
 }

@@ -8,6 +8,89 @@ fn command(themes: &mut ThemeManager, words: &[&str]) -> Result<ThemeAction, Str
 }
 
 #[test]
+fn bundled_themes_validate_and_preserve_custom_overrides() {
+    let mut themes = ThemeManager::new();
+    themes.load_bundled().unwrap();
+    let ThemeAction::List(names) = command(&mut themes, &["list"]).unwrap() else {
+        panic!("expected theme names");
+    };
+    assert_eq!(names.len(), 52);
+    for representative in ["robbyrussell", "bobby", "bobthefish", "tide-lean"] {
+        assert!(names.iter().any(|name| name == representative));
+    }
+    let context = PromptContext {
+        cwd: "/home/lea/project".into(),
+        home: Some("/home/lea".into()),
+        user: Some("lea".into()),
+        host: Some("workstation".into()),
+        git: Some(b"main".to_vec()),
+        primary: "% ".into(),
+        continuation: "> ".into(),
+        ..PromptContext::default()
+    };
+    for name in names {
+        let theme = themes.get(&name).unwrap();
+        let primary = theme.render(Slot::Primary, &context, &HashMap::new());
+        assert!(!primary.is_empty(), "empty bundled theme {name}");
+    }
+    command(
+        &mut themes,
+        &[
+            "define",
+            "robbyrussell",
+            "--",
+            "segment",
+            "primary",
+            "text",
+            "value",
+            "custom",
+        ],
+    )
+    .unwrap();
+    themes.load_bundled().unwrap();
+    let output =
+        themes
+            .get("robbyrussell")
+            .unwrap()
+            .render(Slot::Primary, &context, &HashMap::new());
+    assert_eq!(output[0].text, "custom");
+}
+
+#[test]
+fn browse_lists_registered_themes_and_requires_a_terminal() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut themes = ThemeManager::new();
+    command(&mut themes, &["define", "custom"]).unwrap();
+    assert_eq!(
+        command(&mut themes, &["browse"]).unwrap(),
+        ThemeAction::Browse(vec!["custom".into(), "rc".into(), "workbench".into()])
+    );
+    assert!(command(&mut themes, &["browse", "custom"]).is_err());
+
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"theme browse\n")
+        .unwrap();
+    let output = shell.wait_with_output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("theme: browse requires an interactive terminal")
+    );
+}
+
+#[test]
 fn bulk_definitions_preserve_values_and_publish_atomically() {
     let mut themes = ThemeManager::new();
     command(

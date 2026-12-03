@@ -29,6 +29,13 @@ working directory and Git branch, and calls out failures, stopped jobs, and
 commands that take at least two seconds. Use `theme use rc` for the classic
 prompt, or start with `--rc-compat` to use it by default.
 
+Run `theme browse` in an interactive terminal. Press `/` to filter by name,
+use Up and Down to preview a match, and press Enter to apply it for this
+session. Escape clears the filter or closes the picker. The
+[bundled library](docs/theme-library/README.md) has 50 prompt ports from
+Zsh, Bash, and Fish, with source links and porting notes. Run `theme licenses`
+to read the upstream notices.
+
 `rcrs --init` prints the path to your config. It creates a starter rc file
 with examples and preserves an existing config. The file lives at
 `$XDG_CONFIG_HOME/rcrs/rc`, or at `~/.config/rcrs/rc` when

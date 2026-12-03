@@ -1,0 +1,102 @@
+# Bash-it prompt ports. MIT. See THIRD-PARTY.txt and docs/theme-library/bash-it.md.
+(
+    (atomic (
+        -- style identity fg bright-cyan attr bold
+        -- style directory fg bright-white
+        -- style branch fg bright-green attr bold
+        -- style marker fg bright-white attr bold
+        -- segment primary text value '┌─'
+        -- segment primary user prefix ' ' suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' ' style branch
+        -- segment primary line_break
+        -- segment primary text value '└──●  ' style marker
+        -- segment continuation text value '└──●  ' style marker
+    ))
+    (bobby (
+        -- style host fg magenta
+        -- style green fg green
+        -- style branch fg cyan attr bold
+        -- segment primary host style host
+        -- segment primary cwd prefix ' in ' style green
+        -- segment primary line_break
+        -- segment primary git prefix '± |' suffix '| ' style branch
+        -- segment primary text value '→ ' style green
+        -- segment continuation text value '> ' style green
+    ))
+    (doubletime (
+        -- style host fg blue
+        -- style branch fg cyan attr bold
+        -- segment primary text value '± ' style branch when git
+        -- segment primary user prefix '[' suffix '@' style host
+        -- segment primary host suffix '] ' style host
+        -- segment primary cwd
+        -- segment primary line_break
+        -- segment primary git suffix ' ' style branch
+        -- segment primary text value '$ '
+        -- segment continuation text value '> '
+    ))
+    (modern (
+        -- style failure fg bright-red attr bold
+        -- style field fg cyan
+        -- style branch fg bright-green attr bold
+        -- segment primary text value '┌─'
+        -- segment primary git prefix '[±][' suffix ']' style branch
+        -- segment primary user prefix '[' suffix ']' style field
+        -- segment primary cwd prefix '[' suffix ']' style field
+        -- segment primary line_break
+        -- segment primary text value '└─▪ '
+        -- segment right status when failure prefix 'exit ' style failure
+        -- segment continuation text value '▪ '
+    ))
+    (nwinkler (
+        -- style user fg blue
+        -- style host fg green
+        -- style directory fg yellow
+        -- style branch fg cyan
+        -- style success fg green
+        -- style failure fg bright-red attr bold
+        -- segment primary text value '± ' when git style branch
+        -- segment primary user prefix '[' suffix '@' style user
+        -- segment primary host full true suffix '] ' style host
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' (' suffix ')' style branch
+        -- segment primary line_break
+        -- segment primary text value '→ ' style success
+        -- segment right status when failure prefix 'exit ' style failure
+        -- segment continuation text value '> ' style success
+    ))
+    (powerline (
+        -- style identity fg bright-white bg '#0087D7'
+        -- style branch fg bright-white bg '#005FAF'
+        -- style directory fg bright-white bg '#585858'
+        -- style end fg '#585858'
+        -- segment primary user prefix ' ' suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary git prefix ' ± ' suffix ' ' style branch
+        -- segment primary cwd prefix ' ' suffix ' ' style directory
+        -- segment primary text value '▶ ' style end
+        -- segment continuation text value '▶ ' style end
+    ))
+    (redline (
+        -- style identity fg bright-white bg '#5F0000'
+        -- style directory fg bright-white bg '#444444'
+        -- style branch fg bright-white bg '#262626'
+        -- style end fg '#870000'
+        -- segment primary user prefix ' ' suffix ' ' style identity
+        -- segment primary host prefix ' ' suffix ' ' style identity
+        -- segment primary cwd prefix ' ' suffix ' ' style directory
+        -- segment primary git prefix ' ± ' suffix ' ' style branch
+        -- segment primary text value '▶ ' style end
+        -- segment continuation text value '▶ ' style end
+    ))
+    (simple (
+        -- style directory fg green
+        -- style branch fg bright-blue attr bold
+        -- segment primary cwd style directory
+        -- segment primary git prefix '(' suffix ')' style branch
+        -- segment primary text value ' '
+        -- segment continuation text value '> '
+    ))
+)

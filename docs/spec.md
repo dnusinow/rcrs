@@ -7,6 +7,7 @@
 - [Job control](specs/job-control.md)
 - [History](specs/history.md)
 - [Themes](specs/themes.md)
+- [Programmable prompt proposal](specs/programmable-themes.md)
 - [Completion](specs/completion.md)
 - [Daily-driver roadmap](specs/daily-driver.md)
 - [Structured values and data readers](specs/structured-values.md)

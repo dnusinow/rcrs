@@ -1,0 +1,240 @@
+# Prompt layouts adapted from Oh My Zsh under the MIT License.
+# Upstream sources and porting notes: docs/theme-library/oh-my-zsh-core.md.
+(
+    (robbyrussell (
+        -- style arrow fg green attr bold
+        -- style directory fg cyan
+        -- style branch fg red
+        -- style failure fg red attr bold
+        -- segment primary text value '➜  ' style arrow
+        -- segment primary cwd components '1' suffix ' ' style directory
+        -- segment primary git prefix 'git:(' suffix ') ' style branch
+        -- segment primary status when failure prefix '[' suffix '] ' style failure
+    ))
+    (agnoster (
+        -- style status fg bright-red bg black attr bold
+        -- style jobs fg bright-cyan bg black
+        -- style identity fg bright-white bg black
+        -- style directory fg black bg blue
+        -- style directory-edge fg blue
+        -- style branch fg black bg green
+        -- style branch-edge fg green
+        -- segment primary status when failure prefix ' ✘ ' suffix ' ' style status
+        -- segment primary jobs prefix ' ⚙ ' suffix ' ' style jobs
+        -- segment primary user prefix ' ' suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd prefix ' ' suffix ' ' style directory
+        -- segment primary text value '▶' style directory-edge
+        -- segment primary git prefix ' ⎇ ' suffix ' ' style branch
+        -- segment primary text when git value '▶' style branch-edge
+        -- segment primary text value ' '
+    ))
+    (af-magic (
+        -- style separator fg '#3a3a3a'
+        -- style directory fg '#0087d7'
+        -- style branch fg '#5fd787'
+        -- style arrow fg '#8787ff'
+        -- style failure fg red
+        -- segment primary text value '------------------------' style separator
+        -- segment primary line_break
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' (' suffix ')' style branch
+        -- segment primary text value ' » ' style arrow
+        -- segment continuation text value ' ' style failure
+        -- segment right status when failure suffix ' ↵ ' style failure
+        -- segment right user suffix '@' style separator
+        -- segment right host style separator
+    ))
+    (afowler (
+        -- style blue-mark fg blue attr bold
+        -- style red-status fg red
+        -- style directory fg green
+        -- style branch fg yellow
+        -- segment primary host suffix ' '
+        -- segment primary text value ':: ' style blue-mark
+        -- segment primary cwd components '3' suffix ' ' style directory
+        -- segment primary git prefix '‹' suffix '› ' style branch
+        -- segment primary text value '» ' style blue-mark
+        -- segment right status when failure suffix ' ↵' style red-status
+    ))
+    (alanpeabody (
+        -- style identity fg magenta
+        -- style directory fg blue
+        -- style branch fg green
+        -- style failure fg red
+        -- segment primary user suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd style directory
+        -- segment primary text value '$ '
+        -- segment right status when failure suffix ' ↵ ' style failure
+        -- segment right git style branch
+    ))
+    (amuse (
+        -- style directory fg green attr bold
+        -- style branch fg magenta
+        -- segment primary line_break
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' on ⎇ ' style branch
+        -- segment primary line_break
+        -- segment primary text value '$ '
+    ))
+    (apple (
+        -- style symbol fg magenta
+        -- style branch fg green
+        -- segment primary text value '◆ ' style symbol
+        -- segment primary cwd suffix '/ '
+        -- segment primary git prefix '[' suffix '] ' style branch
+    ))
+    (arrow (
+        -- style accent fg yellow
+        -- segment primary cwd components '1' suffix ' ' style accent
+        -- segment primary text value '➤ ' style accent
+        -- segment right git prefix 'git:' style accent
+    ))
+    (aussiegeek (
+        -- style frame fg blue attr bold
+        -- style context fg red
+        -- style branch fg green attr bold
+        -- segment primary text value '[ ' style frame
+        -- segment primary user suffix '@' style context
+        -- segment primary host suffix ':' style context
+        -- segment primary cwd style context
+        -- segment primary git prefix '(' suffix ')' style branch
+        -- segment primary text value ' ]' style frame
+        -- segment primary line_break
+        -- segment primary text value ' $ '
+    ))
+    (avit (
+        -- style directory fg blue attr bold
+        -- style branch fg green
+        -- style cursor fg white
+        -- style mode fg yellow attr bold
+        -- style failure fg red attr bold
+        -- segment primary line_break
+        -- segment primary cwd components '3' suffix ' ' style directory
+        -- segment primary git style branch
+        -- segment primary line_break
+        -- segment primary text value '▶ ' style cursor
+        -- segment continuation text value '◀ ' style cursor
+        -- segment right mode suffix ' ' style mode
+        -- segment right text when failure value '⍉' style failure
+    ))
+    (awesomepanda (
+        -- style arrow fg green attr bold
+        -- style directory fg cyan
+        -- style branch fg red
+        -- style failure fg red attr bold
+        -- segment primary text value '➜ ' style arrow
+        -- segment primary status when failure suffix ' ' style failure
+        -- segment primary cwd components '1' suffix ' ' style directory
+        -- segment primary git prefix 'git:(' suffix ') ' style branch
+    ))
+    (bira (
+        -- style identity fg green attr bold
+        -- style directory fg blue attr bold
+        -- style branch fg yellow
+        -- style input attr bold
+        -- style failure fg red
+        -- segment primary text value '╭─'
+        -- segment primary user suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd suffix ' ' style directory
+        -- segment primary git prefix '‹' suffix '› ' style branch
+        -- segment primary line_break
+        -- segment primary text value '╰─$ ' style input
+        -- segment right status when failure suffix ' ↵' style failure
+    ))
+    (blinks (
+        -- style user fg green attr bold
+        -- style at fg blue attr bold
+        -- style host fg cyan attr bold
+        -- style directory fg yellow
+        -- style branch fg blue attr bold
+        -- segment primary line_break
+        -- segment primary user style user
+        -- segment primary text value '@' style at
+        -- segment primary host suffix ' ' style host
+        -- segment primary cwd style directory
+        -- segment primary git prefix ' [' suffix ']' style branch
+        -- segment primary line_break
+        -- segment primary text when git value '±' style branch
+        -- segment primary text value ' % '
+    ))
+    (bureau (
+        -- style identity fg white attr bold
+        -- style directory fg white attr bold
+        -- style input fg green
+        -- style branch fg bright-white attr bold
+        -- segment primary line_break
+        -- segment primary user suffix '@' style identity
+        -- segment primary host suffix ' '
+        -- segment primary cwd style directory
+        -- segment primary line_break
+        -- segment primary text value '> '
+        -- segment primary text value '$ ' style input
+        -- segment right git prefix '[±' suffix ']' style branch
+    ))
+    (candy (
+        -- style identity fg green attr bold
+        -- style directory fg white
+        -- style branch fg green
+        -- style input fg blue attr bold
+        -- segment primary user suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd prefix '[' suffix ']' style directory
+        -- segment primary git prefix ' [' suffix ']' style branch
+        -- segment primary line_break
+        -- segment primary text value '-> % ' style input
+    ))
+    (clean (
+        -- style identity fg white attr bold
+        -- style directory fg blue attr bold
+        -- style branch fg yellow attr bold
+        -- segment primary user suffix ':' style identity
+        -- segment primary cwd components '1' suffix '/ ' style directory
+        -- segment primary git prefix '(' suffix ') ' style branch
+        -- segment primary text value '$ '
+    ))
+    (cloud (
+        -- style icon fg cyan attr bold
+        -- style directory fg green
+        -- style branch fg cyan
+        -- style input fg blue attr bold
+        -- segment primary text value '☁  ' style icon
+        -- segment primary cwd components '1' suffix ' ' style directory
+        -- segment primary git prefix '[' suffix '] ' style branch
+        -- segment primary text value ' % ' style input
+    ))
+    (crcandy (
+        -- style identity fg green attr bold
+        -- style directory fg white
+        -- style branch fg green
+        -- style input fg blue attr bold
+        -- segment primary line_break
+        -- segment primary user suffix '@' style identity
+        -- segment primary host suffix ' ' style identity
+        -- segment primary cwd prefix '[' suffix ']' style directory
+        -- segment primary git prefix ' [' suffix ']' style branch
+        -- segment primary line_break
+        -- segment primary text value '-> % ' style input
+    ))
+    (crunch (
+        -- style directory fg cyan
+        -- style branch fg green
+        -- style cursor fg white
+        -- segment primary cwd style directory
+        -- segment primary git prefix ':' style branch
+        -- segment primary text value ' ➭ ' style cursor
+    ))
+    (cypher (
+        -- style separator fg red attr bold
+        -- style directory fg green
+        -- style failure fg red
+        -- style arrow fg blue
+        -- segment primary host suffix ' '
+        -- segment primary text value ':: ' style separator
+        -- segment primary cwd components '3' suffix ' ' style directory
+        -- segment primary status when failure suffix ' ' style failure
+        -- segment primary text value '» ' style arrow
+    ))
+)

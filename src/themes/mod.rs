@@ -344,6 +344,7 @@ impl Theme {
     }
 }
 
+mod catalog;
 mod schema;
 use schema::{apply_edit, apply_records, check_name};
 
@@ -351,7 +352,9 @@ use schema::{apply_edit, apply_records, check_name};
 pub enum ThemeAction {
     None,
     List(Vec<String>),
+    Browse(Vec<String>),
     Preview(String),
+    Licenses(&'static str),
 }
 
 pub struct ThemeManager {
@@ -452,6 +455,14 @@ impl ThemeManager {
         self.themes.get(name)
     }
 
+    /// Register the bundled layouts before loading any user configuration.
+    pub fn load_bundled(&mut self) -> Result<(), String> {
+        for (name, theme) in catalog::load()? {
+            self.themes.entry(name).or_insert(theme);
+        }
+        Ok(())
+    }
+
     pub fn define_value(
         &mut self,
         name: &OsStr,
@@ -481,6 +492,18 @@ impl ThemeManager {
         };
         if command == "list" && args.len() == 1 {
             return Ok(ThemeAction::List(self.themes.keys().cloned().collect()));
+        }
+        if command == "browse" {
+            if args.len() != 1 {
+                return Err("theme browse takes no arguments".into());
+            }
+            return Ok(ThemeAction::Browse(self.themes.keys().cloned().collect()));
+        }
+        if command == "licenses" {
+            if args.len() != 1 {
+                return Err("theme licenses takes no arguments".into());
+            }
+            return Ok(ThemeAction::Licenses(catalog::LICENSES));
         }
         let name = args
             .get(1)
