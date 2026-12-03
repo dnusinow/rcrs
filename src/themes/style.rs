@@ -69,7 +69,7 @@ fn color(text: &str) -> Result<Color, String> {
 }
 
 impl Style {
-    pub(super) fn from_options(options: &[(&str, &std::ffi::OsStr)]) -> Result<Self, String> {
+    pub(crate) fn from_options(options: &[(&str, &std::ffi::OsStr)]) -> Result<Self, String> {
         let mut style = Self::default();
         for (key, raw) in options {
             let value = raw
@@ -140,6 +140,21 @@ fn sequence(color: Color, background: bool, capability: ColorCapability) -> Stri
 }
 
 impl Style {
+    pub(crate) fn separator(left: &Self, right: Option<&Self>) -> Self {
+        let visible_background = |style: &Self| {
+            if style.attributes.contains(&7) {
+                style.fg
+            } else {
+                style.bg
+            }
+        };
+        Self {
+            fg: Some(visible_background(left).unwrap_or(Color::Default)),
+            bg: Some(right.and_then(visible_background).unwrap_or(Color::Default)),
+            attributes: Vec::new(),
+        }
+    }
+
     pub fn ansi_prefix(&self, capability: ColorCapability, no_color: bool) -> String {
         if capability == ColorCapability::Plain {
             return String::new();

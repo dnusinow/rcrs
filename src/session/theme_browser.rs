@@ -1,9 +1,8 @@
-use super::{Capture, prompt_context};
+use super::prompt_program::{Appearance, Evaluation, Input};
+use super::{Capture, configured_editor_mode, prompt_context};
 use rcrs::core::Shell;
-use rcrs::editor::{Prompt, ThemePreview, browse_themes};
-use rcrs::themes::{
-    ColorCapability, EditorMode, GitPoll, GitRequest, GitWorker, Slot, ThemeManager, ansi,
-};
+use rcrs::editor::{ThemePreview, browse_themes};
+use rcrs::themes::{ColorCapability, GitPoll, GitRequest, GitWorker, Slot, ThemeManager, ansi};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Duration;
@@ -21,20 +20,17 @@ pub(super) fn choose(
         .position(|name| name == themes.active_name())
         .unwrap_or(0);
     let mut context = prompt_context(shell, shell.status(), duration);
-    if shell
-        .variable(b"rcrs_keymap")
-        .is_some_and(|keymap| keymap == ["vi"])
-    {
-        context.mode = Some(EditorMode::Insert);
-    }
+    context.mode = configured_editor_mode(shell);
+    let appearance = Appearance::new(shell, color, no_color);
     let status_words = shell.variable(b"status").unwrap_or_default();
     let mut git = GitWorker::new();
     let mut git_started = false;
     let mut captures = HashMap::new();
     let mut results = HashMap::new();
     let mut previous = None;
+    let mut program = Evaluation::default();
 
-    browse_themes(names, active, |index| {
+    browse_themes(names, active, |index, viewport| {
         let git_ready = match git.poll() {
             GitPoll::Ready(_, data) => {
                 context.git = data;
@@ -45,9 +41,24 @@ pub(super) fn choose(
         let Some(index) = index else {
             previous = None;
             captures.clear();
+            program = Evaluation::default();
             return None;
         };
         let theme = themes.get(&names[index]).expect("registered theme");
+        if previous != Some(index) {
+            program = Evaluation::default();
+        }
+        program.refresh(
+            shell,
+            theme,
+            Input {
+                context: &context,
+                status_words: &status_words,
+                appearance,
+                viewport,
+                preview: true,
+            },
+        );
         if theme.needs_git() && !git_started {
             git_started = true;
             git.start(GitRequest {
@@ -86,11 +97,14 @@ pub(super) fn choose(
         });
         let layout = |slot| ansi(&theme.render(slot, &context, &results), color, no_color);
         Some(ThemePreview {
-            prompt: Prompt {
-                left: layout(Slot::Primary),
-                right: layout(Slot::Right),
-            },
-            continuation: layout(Slot::Continuation),
+            prompt: appearance.prompt(
+                program.result.as_ref(),
+                layout(Slot::Primary),
+                layout(Slot::Right),
+            ),
+            continuation: appearance
+                .slot(program.result.as_ref(), Slot::Continuation)
+                .unwrap_or_else(|| layout(Slot::Continuation)),
         })
     })
 }

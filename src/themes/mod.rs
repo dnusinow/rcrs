@@ -235,7 +235,7 @@ fn cwd_display(cwd: &Path, home: Option<&Path>, limit: Option<usize>) -> Vec<u8>
     output
 }
 
-fn display_text(bytes: &[u8]) -> String {
+pub fn display_text(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut text = String::new();
     for chunk in bytes.utf8_chunks() {
@@ -266,9 +266,13 @@ pub struct Theme {
     styles: BTreeMap<String, Style>,
     roles: BTreeMap<String, String>,
     legacy: bool,
+    prompt: Option<FunctionRequest>,
 }
 
 impl Theme {
+    pub fn prompt_function(&self) -> Option<&FunctionRequest> {
+        self.prompt.as_ref()
+    }
     pub fn is_legacy(&self) -> bool {
         self.legacy
     }
@@ -278,7 +282,13 @@ impl Theme {
     }
 
     pub fn needs_git(&self) -> bool {
-        self.slots.iter().flatten().flatten().any(|segment| {
+        [Slot::Primary, Slot::Continuation, Slot::Right]
+            .into_iter()
+            .any(|slot| self.slot_needs_git(slot))
+    }
+
+    pub fn slot_needs_git(&self, slot: Slot) -> bool {
+        self.slots[slot as usize].iter().flatten().any(|segment| {
             matches!(segment.kind, Kind::Git) || matches!(segment.when, Predicate::Git)
         })
     }
@@ -345,6 +355,9 @@ impl Theme {
 }
 
 mod catalog;
+pub use catalog::BUNDLED_PROMPT_PROGRAMS;
+mod program;
+pub use program::PromptResult;
 mod schema;
 use schema::{apply_edit, apply_records, check_name};
 

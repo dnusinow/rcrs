@@ -271,3 +271,115 @@ fn duration_segments_accept_a_millisecond_threshold() {
         .is_err()
     );
 }
+
+fn preview_script(source: &str) -> std::process::Output {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut shell = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    shell.wait_with_output().unwrap()
+}
+
+#[test]
+fn programmable_preview_returns_styled_slots_with_context_and_arguments() {
+    let output = preview_script(
+        "
+            fn preview-demo {
+                echo output-must-not-leak
+                place=words{get cwd $3}
+                yield {{
+                    primary ({{text $1 style {{fg green}}}} {{kind line_break}} {{text $place}})
+                    right ({{text right-marker}})
+                    right_line 1
+                    continuation ()
+                }}
+            }
+            layout=(
+                {{record prompt name preview-demo args ('two words' '')}}
+                {{record segment slot continuation kind text value do-not-display}}
+            )
+            theme define program $layout
+            theme preview program
+        ",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("primary: two words"), "{stdout}");
+    assert!(stdout.contains("right-marker"), "{stdout}");
+    assert!(
+        stdout.contains(&std::env::current_dir().unwrap().display().to_string()),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("output-must-not-leak"), "{stdout}");
+    assert!(!stdout.contains("do-not-display"), "{stdout}");
+}
+
+#[test]
+fn invalid_programmable_preview_uses_the_declarative_fallback() {
+    let output = preview_script(
+        "
+            fn malformed { yield {{primary ({{text wrong-field wrong true}})}} }
+            theme define invalid -- segment primary text value fallback -- prompt malformed
+            theme preview invalid
+        ",
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("primary: fallback"),
+        "{output:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("primary node 1"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn preview_ignores_callbacks_for_slots_replaced_by_a_program() {
+    let output = preview_script(
+        "fn unused { false }
+         fn success { yield {{primary ({{text rendered}})}} }
+         theme define replaced -- segment primary function name unused -- prompt success
+         theme preview replaced
+        ",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"primary: rendered\ncontinuation:  \n");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("unused"));
+}
+
+#[test]
+fn preview_escapes_control_bytes_in_program_output_and_diagnostics() {
+    let output = preview_script(
+        r#"fn safe-bytes {
+            ifs='' { bytes=`{printf '\377\033'} }
+            yield {{primary ({{text $bytes}})}}
+        }
+        theme define safe -- prompt safe-bytes
+        theme preview safe
+        fn bad-style {
+            ifs='' { control=`{printf '\033[2J'} }
+            yield {{primary ({{text example style $control}})}}
+        }
+        theme define invalid -- prompt bad-style
+        theme preview invalid
+        "#,
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains(r"primary: \xff\x1b"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(r"undefined style \x1b[2J"));
+    assert!(!output.stdout.contains(&0x1b));
+    assert!(!output.stderr.contains(&0x1b));
+}

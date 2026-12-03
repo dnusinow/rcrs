@@ -8,10 +8,9 @@ it live, and rc functions can supply prompt text. The interactive session gather
 context and captures function output. The renderer produces styled text, and
 [line editing](line-editing.md) measures and draws it.
 
-The [programmable prompt proposal](programmable-themes.md) adds functions
-that return whole layouts, structured prompt context, and new layout
-primitives. The commands and text-producing segments below describe the
-current theme model.
+The [programmable prompt spec](programmable-themes.md) covers functions
+that return whole layouts, structured prompt context, and layout primitives.
+Its prompt records can be combined with the text-producing segments below.
 
 ## Prior art and decisions
 
@@ -24,8 +23,7 @@ current theme model.
 Theme code uses the active rc dialect. It can use variables, conditionals,
 loops, command substitutions, and sourced files to build a layout. A function
 segment calls rc code when prompting, so its output can depend on the current
-directory, environment, shell state, or external commands. The existing
-Rakitzis `prompt` function continues to work alongside these segments.
+directory, environment, shell state, or external commands.
 
 ## Selection and rc compatibility
 
@@ -74,8 +72,8 @@ Rakitzis `prompt` function continues to work alongside these segments.
   in the primary or continuation prompt, respectively. An explicitly empty
   element stays empty. `$prompt` remains an ordinary rc list regardless of the
   active theme.
-- Run the Rakitzis `prompt` function where the reference would run it, before a
-  fresh primary prompt. Its output follows the usual shell output path, and
+- In classic Rakitzis compatibility mode, run `fn prompt` before a fresh
+  primary prompt. Its output follows the usual shell output path, and
   changes it makes to `$prompt` are visible in the new layout. Snapshot command
   status for display before the hook and preserve the reference dialect's
   script-visible hook semantics. Continuation, redisplay, and preview do not

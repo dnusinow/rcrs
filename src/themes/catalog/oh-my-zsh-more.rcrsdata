@@ -13,6 +13,8 @@
         -- segment primary git prefix '@' style branch
         -- segment primary user prefix ' ' style account
         -- segment primary text value '% ' style symbol
+        -- style clock fg yellow
+        -- prompt _rcrs-theme-zsh-dallas
     ))
     (darkblood (
         -- style border fg red
@@ -48,6 +50,8 @@
         -- segment primary git prefix ' ' style branch
         -- segment primary line_break
         -- segment primary text value '$ '
+        -- style clock fg green
+        -- prompt _rcrs-theme-zsh-clock-right
     ))
     (dstufft (
         -- style account fg magenta
@@ -63,6 +67,7 @@
         -- segment primary git prefix ' on ' style account
         -- segment primary line_break
         -- segment primary text value '○ '
+        -- prompt _rcrs-theme-zsh-dstufft
     ))
     (eastwood (
         -- style branch fg green
@@ -120,6 +125,8 @@
         -- segment primary text value '% ' style symbol
         -- segment right mode when vi suffix ' ' style divider
         -- segment right status when failure suffix ' ↵' style failure
+        -- style privileged fg red attr bold
+        -- prompt _rcrs-theme-zsh-flazz
     ))
     (gallifrey (
         -- style machine fg green
@@ -154,6 +161,7 @@
         -- segment primary cwd components '1' style directory
         -- segment primary git prefix ' git:(' suffix ')' style branch
         -- segment primary text value ' $ '
+        -- prompt _rcrs-theme-zsh-geoffgarside
     ))
     (gianu (
         -- style account fg white attr bold
@@ -188,6 +196,8 @@
         -- segment primary text value '> ' style frame
         -- segment right status when failure suffix ' ↵' style failure
         -- segment continuation text value '──(…)── ' style frame
+        -- style clock fg yellow
+        -- prompt _rcrs-theme-zsh-jonathan
     ))
     (josh (
         -- style directory fg green
@@ -203,6 +213,7 @@
         -- segment primary text value '⚡ ' style symbol
         -- segment right git prefix '(' suffix ')' style branch
         -- segment right status when failure prefix ' ' style failure
+        -- prompt _rcrs-theme-zsh-josh
     ))
     (kolo (
         -- style directory fg magenta attr bold
@@ -230,6 +241,10 @@
         -- segment primary git prefix ' (' suffix ')' style branch
         -- segment primary status when failure prefix ' [' suffix ']' style failure
         -- segment primary text value ' ᐅ ' style symbol
+        -- style success fg bright-green
+        -- style dirty fg magenta
+        -- style untracked fg bright-yellow
+        -- prompt _rcrs-theme-zsh-muse
     ))
     (sorin (
         -- style directory fg cyan
@@ -241,6 +256,10 @@
         -- segment primary git prefix ' git:' style branch
         -- segment primary text value ' ❯ ' style symbol
         -- segment right text value '⏎' when failure style failure
+        -- style privileged fg red attr bold
+        -- style changes fg blue
+        -- style untracked fg cyan
+        -- prompt _rcrs-theme-zsh-sorin
     ))
     (ys (
         -- style hash fg blue attr bold
@@ -262,5 +281,8 @@
         -- segment primary status when failure prefix ' C:' style failure
         -- segment primary line_break
         -- segment primary text value '$ ' style symbol
+        -- style root fg black bg yellow
+        -- style status fg red attr bold
+        -- prompt _rcrs-theme-zsh-ys
     ))
 )

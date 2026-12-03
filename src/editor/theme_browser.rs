@@ -72,7 +72,7 @@ impl<'a> ThemeBrowser<'a> {
 pub fn browse_themes(
     names: &[String],
     active: usize,
-    mut preview: impl FnMut(Option<usize>) -> Option<ThemePreview>,
+    mut preview: impl FnMut(Option<usize>, (usize, usize)) -> Option<ThemePreview>,
 ) -> io::Result<Option<usize>> {
     if names.is_empty() {
         return Ok(None);
@@ -84,8 +84,9 @@ pub fn browse_themes(
     let selection = (|| -> io::Result<Option<usize>> {
         loop {
             let selected = browser.selected_row().map(|row| browser.matches[row]);
-            let preview = preview(selected);
-            let frame = Frame::theme_browser(&browser, preview.as_ref(), terminal.viewport());
+            let viewport = terminal.viewport();
+            let preview = preview(selected, viewport);
+            let frame = Frame::theme_browser(&browser, preview.as_ref(), viewport);
             display.draw(&mut output, frame)?;
             match terminal.read_event()? {
                 Event::Up | Event::Ctrl(b'p') => browser.navigate(false),

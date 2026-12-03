@@ -10,6 +10,8 @@
         -- segment primary cwd components '1' suffix ' ' style directory
         -- segment primary git prefix 'git:(' suffix ') ' style branch
         -- segment primary status when failure prefix '[' suffix '] ' style failure
+        -- style dirty fg bright-yellow
+        -- prompt _rcrs-theme-zsh-robby
     ))
     (agnoster (
         -- style status fg bright-red bg black attr bold
@@ -28,6 +30,10 @@
         -- segment primary git prefix ' ⎇ ' suffix ' ' style branch
         -- segment primary text when git value '▶' style branch-edge
         -- segment primary text value ' '
+        -- style privilege fg yellow bg black attr bold
+        -- style python fg black bg cyan
+        -- style branch-dirty fg black bg yellow
+        -- prompt _rcrs-theme-zsh-agnoster
     ))
     (af-magic (
         -- style separator fg '#3a3a3a'
@@ -44,6 +50,8 @@
         -- segment right status when failure suffix ' ↵ ' style failure
         -- segment right user suffix '@' style separator
         -- segment right host style separator
+        -- style dirty fg '#FFAF00'
+        -- prompt _rcrs-theme-zsh-af-magic
     ))
     (afowler (
         -- style blue-mark fg blue attr bold
@@ -77,6 +85,9 @@
         -- segment primary git prefix ' on ⎇ ' style branch
         -- segment primary line_break
         -- segment primary text value '$ '
+        -- style clock fg red attr bold
+        -- style dirty fg red
+        -- prompt _rcrs-theme-zsh-amuse
     ))
     (apple (
         -- style symbol fg magenta
@@ -90,6 +101,8 @@
         -- segment primary cwd components '1' suffix ' ' style accent
         -- segment primary text value '➤ ' style accent
         -- segment right git prefix 'git:' style accent
+        -- style privileged fg red
+        -- prompt _rcrs-theme-zsh-arrow
     ))
     (aussiegeek (
         -- style frame fg blue attr bold
@@ -103,6 +116,7 @@
         -- segment primary text value ' ]' style frame
         -- segment primary line_break
         -- segment primary text value ' $ '
+        -- prompt _rcrs-theme-zsh-aussiegeek
     ))
     (avit (
         -- style directory fg blue attr bold
@@ -118,6 +132,8 @@
         -- segment continuation text value '◀ ' style cursor
         -- segment right mode suffix ' ' style mode
         -- segment right text when failure value '⍉' style failure
+        -- style identity fg cyan
+        -- prompt _rcrs-theme-zsh-avit
     ))
     (awesomepanda (
         -- style arrow fg green attr bold
@@ -128,6 +144,8 @@
         -- segment primary status when failure suffix ' ' style failure
         -- segment primary cwd components '1' suffix ' ' style directory
         -- segment primary git prefix 'git:(' suffix ') ' style branch
+        -- style dirty fg bright-yellow
+        -- prompt _rcrs-theme-zsh-robby
     ))
     (bira (
         -- style identity fg green attr bold
@@ -143,6 +161,9 @@
         -- segment primary line_break
         -- segment primary text value '╰─$ ' style input
         -- segment right status when failure suffix ' ↵' style failure
+        -- style privileged fg red attr bold
+        -- style environment fg green
+        -- prompt _rcrs-theme-zsh-bira
     ))
     (blinks (
         -- style user fg green attr bold
@@ -173,6 +194,8 @@
         -- segment primary text value '> '
         -- segment primary text value '$ ' style input
         -- segment right git prefix '[±' suffix ']' style branch
+        -- style failure fg red attr bold
+        -- prompt _rcrs-theme-zsh-bureau
     ))
     (candy (
         -- style identity fg green attr bold
@@ -185,6 +208,9 @@
         -- segment primary git prefix ' [' suffix ']' style branch
         -- segment primary line_break
         -- segment primary text value '-> % ' style input
+        -- style clock fg blue
+        -- style dirty fg red
+        -- prompt _rcrs-theme-zsh-candy arg candy
     ))
     (clean (
         -- style identity fg white attr bold
@@ -194,6 +220,9 @@
         -- segment primary cwd components '1' suffix '/ ' style directory
         -- segment primary git prefix '(' suffix ') ' style branch
         -- segment primary text value '$ '
+        -- style clock fg default
+        -- style privileged fg red attr bold
+        -- prompt _rcrs-theme-zsh-clean
     ))
     (cloud (
         -- style icon fg cyan attr bold
@@ -217,6 +246,9 @@
         -- segment primary git prefix ' [' suffix ']' style branch
         -- segment primary line_break
         -- segment primary text value '-> % ' style input
+        -- style clock fg blue
+        -- style dirty fg red
+        -- prompt _rcrs-theme-zsh-candy arg crcandy
     ))
     (crunch (
         -- style directory fg cyan
@@ -225,6 +257,9 @@
         -- segment primary cwd style directory
         -- segment primary git prefix ':' style branch
         -- segment primary text value ' ➭ ' style cursor
+        -- style clock fg yellow
+        -- style dirty fg red
+        -- prompt _rcrs-theme-zsh-crunch
     ))
     (cypher (
         -- style separator fg red attr bold

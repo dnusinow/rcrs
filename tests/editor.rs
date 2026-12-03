@@ -59,6 +59,7 @@ fn editor_pty_child() {
                     format!("{mode:?}> ")
                 },
                 right: "right-prompt".to_owned(),
+                layout: None,
             }
         }
 
@@ -549,6 +550,98 @@ fn theme_browser_previews_cancels_and_applies() {
 }
 
 #[test]
+fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
+    let dir = std::env::temp_dir().join(format!("rcrs-prompt-pty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-p"])
+        .env("TERM_PROGRAM", "ghostty")
+        .env("NO_COLOR", "1")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env_remove("RCRS_TERMINAL_INTEGRATION")
+        .current_dir(&dir)
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+    let opening = format!("\x1b]133;A;redraw=1;aid={}\x07", child.id());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b]133;P;k=i\x07");
+        tty.write_all(
+            concat!(
+                "fn pty-theme { badge=LIVE-ONLY; ",
+                "if (data test get preview $1) badge=PREVIEW-ONLY; ",
+                "if (! data test get preview $1) ",
+                "/bin/sh -c 'while [ ! -f release ]; do sleep 0.01; done'; ",
+                "yield {{primary ({{text $badge}} {{kind fill glyph '-'}} ",
+                "{{kind line_break}} {{text 'dynamic> '}}) ",
+                "right ({{text RIGHT-SIDE}}) right_line 1 ",
+                "continuation ({{text 'continue> '}})}} }; ",
+                "theme define pty-program (-- segment primary text value 'fallback> ' ",
+                "-- segment continuation text value 'wait> ' -- prompt pty-theme); ",
+                "theme use pty-program\r",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "fallback> ");
+        tty.write_all(b"{\r").unwrap();
+        read_until(&mut tty, &mut received, "wait> ");
+        tty.write_all(b"echo held-first\r").unwrap();
+        read_until(&mut tty, &mut received, "echo held-first");
+        read_until(&mut tty, &mut received, "wait> ");
+        tty.write_all(b"echo typed-text").unwrap();
+        read_until(&mut tty, &mut received, "typed-text");
+        std::fs::write(dir.join("release"), "").unwrap();
+
+        let bytes = read_until(&mut tty, &mut received, "RIGHT-SIDE");
+        let frame = String::from_utf8_lossy(&bytes);
+        let row = frame.rsplit("\r\n").next().unwrap();
+        assert!(row.contains("LIVE-ONLY---"), "{frame:?}");
+        assert!(row.contains("\x1b]133;P;k=r\x07"), "{frame:?}");
+        read_until(&mut tty, &mut received, "dynamic> ");
+        read_until(&mut tty, &mut received, "continue> ");
+        read_until(&mut tty, &mut received, "echo held-first");
+        read_until(&mut tty, &mut received, "continue> ");
+        read_until(&mut tty, &mut received, "typed-text");
+        tty.write_all(b"}\r").unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "dynamic> ");
+
+        tty.write_all(b"theme browse\r").unwrap();
+        read_until(&mut tty, &mut received, "Themes");
+        let bytes = read_until(&mut tty, &mut received, "RIGHT-SIDE");
+        assert!(String::from_utf8_lossy(&bytes).contains("PREVIEW-ONLY---"));
+        read_until(&mut tty, &mut received, "continue> ");
+        tty.write_all(b"\x1b").unwrap();
+        read_until(&mut tty, &mut received, &opening);
+        read_until(&mut tty, &mut received, "dynamic> ");
+        tty.write_all(b"\x04").unwrap();
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(stdout, "held-first\ntyped-text\n");
+    }));
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
 fn session_delivers_async_completion_and_drops_stale_results() {
     use std::fs::{self, File};
     use std::io::{Read, Write};
@@ -673,6 +766,56 @@ fn session_delivers_async_completion_and_drops_stale_results() {
     }
     fs::remove_dir_all(dir).unwrap();
     if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .arg("-p")
+        .env("NO_COLOR", "1")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(
+            concat!(
+                "rcrs_keymap=vi; ",
+                "fn mode-right { yield {{right ({{text words{get mode $1}}}) right_line 1}} }; ",
+                "theme define mode-test (-- segment primary mode prefix LEFT- ",
+                "-- segment primary line_break -- segment primary text value 'READY> ' ",
+                "-- segment continuation text value 'MORE> ' -- prompt mode-right); ",
+                "theme use mode-test\r",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "vi-insert");
+        tty.write_all(b"echo (\r").unwrap();
+        read_until(&mut tty, &mut received, "MORE> ");
+        tty.write_all(b"\x1b").unwrap();
+        let bytes = read_until(&mut tty, &mut received, "vi-normal");
+        let frame = String::from_utf8_lossy(&bytes);
+        assert!(
+            frame.rsplit("\r\n").next().unwrap().contains("LEFT-NORMAL"),
+            "{frame:?}"
+        );
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "READY> ");
+        tty.write_all(b"\x04").unwrap();
+        assert!(child.wait().unwrap().success());
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
         std::panic::resume_unwind(error);
     }
 }

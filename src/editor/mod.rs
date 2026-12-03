@@ -1,9 +1,12 @@
 //! Stateful line editing and terminal rendering for an interactive session.
 mod bindings;
 mod input;
+mod prompt;
 mod render;
 mod theme_browser;
 
+pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
+pub use render::render_prompt;
 pub use theme_browser::{ThemePreview, browse_themes};
 
 use std::collections::HashSet;
@@ -29,6 +32,11 @@ pub enum Mode {
 pub struct Prompt {
     pub left: String,
     pub right: String,
+    pub layout: Option<PromptLayout>,
+}
+
+pub fn terminal_viewport() -> (usize, usize) {
+    input::viewport(libc::STDIN_FILENO)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -73,6 +81,13 @@ pub trait Hooks {
     fn check(&mut self, source: &str) -> Validation;
 
     fn prompt_open(&mut self, _continuation: bool) {}
+
+    fn prompt_viewport(&mut self, _viewport: (usize, usize)) {}
+
+    /// Refresh the primary and right fallbacks while editing continuation lines.
+    fn redraw_primary(&mut self) -> Option<(String, String)> {
+        None
+    }
 
     fn semantic_prompt(&self) -> bool {
         false
@@ -503,6 +518,7 @@ impl Editor {
         let mut delete_pending = false;
         let mut prompt_count = 0;
         let mut prompts = Vec::new();
+        let mut right = String::new();
         let mut display = render::Display::default();
         let mut output = io::stderr().lock();
         loop {
@@ -523,13 +539,27 @@ impl Editor {
                 prompts.truncate(prompt_count + 1);
                 hooks.prompt_open(prompt_count > 0);
             }
+            let viewport = terminal.viewport();
+            hooks.prompt_viewport(viewport);
             let prompt = hooks.prompt(prompt_count > 0, state.mode());
+            if prompt_count == 0 {
+                right = prompt.right;
+            }
             if prompts.len() <= prompt_count {
                 prompts.resize(prompt_count + 1, prompt.left.clone());
             }
             prompts[prompt_count] = prompt.left;
+            if prompt_count > 0
+                && let Some((primary, updated_right)) = hooks.redraw_primary()
+            {
+                prompts[0] = primary;
+                right = updated_right;
+                let (earlier, current) = prompts.split_at_mut(prompt_count);
+                for line in &mut earlier[1..] {
+                    line.clone_from(&current[0]);
+                }
+            }
             let highlights = hooks.highlight(state.source());
-            let viewport = terminal.viewport();
             let menu_styles = if menu.is_some() {
                 (
                     hooks.style("completion_selected"),
@@ -548,7 +578,12 @@ impl Editor {
                 .flatten();
             let frame = render::Frame::build(
                 &state,
-                (&prompts, &prompt.right, hooks.semantic_prompt()),
+                render::Prompts {
+                    left: &prompts,
+                    right: &right,
+                    layout: prompt.layout.as_ref(),
+                    semantic: hooks.semantic_prompt(),
+                },
                 &highlights,
                 search.as_ref(),
                 menu.as_ref().map(|menu| render::Menu {

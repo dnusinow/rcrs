@@ -74,7 +74,7 @@ fn emit_defaults_to_native_format_and_supports_stdout_capture() {
                  printf '<%s>\\n' $foostring\n\
                  emit json $foo | cat\n\
                  phrase=('two words')\n\
-                 foostring=``''{emit $phrase}\n\
+                 ifs='' { foostring=`{emit $phrase} }\n\
                  printf '<%s>\\n' $foostring",
             )
             .output()
@@ -472,5 +472,84 @@ fn an_empty_data_pipe_stage_does_not_run_its_incoming_value() {
         ));
         assert!(!output.status.success(), "{variable}: {output:?}");
         assert!(output.stdout.is_empty(), "{variable}: {output:?}");
+    }
+}
+
+#[test]
+fn structured_dialects_accept_else_loop_control_and_status_return() {
+    let source = r#"
+        if (false) { echo wrong } else { echo 'else' }
+        if (false) { echo wrong }; if not { echo if-not }
+        fn find {
+            for (item in skip found wrong) {
+                if (~ $item skip) continue
+                echo $item
+                break
+            }
+            return 7
+            echo wrong
+        }
+        find || echo $status
+        fn forward { false | true; return $status; echo wrong }
+        forward || echo forwarded
+        output=`{exit 9}
+        echo $bqstatus
+    "#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--structured-data", "--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout, b"else\nif-not\nfound\n7\nforwarded\n9\n",
+            "{dialect}"
+        );
+    }
+}
+
+#[test]
+fn retired_substitution_and_redirection_are_available_in_classic_rakitzis() {
+    for source in ["value=``''{echo hi}", "value=`pwd", "cat <<< hi"] {
+        for dialect in ["plan9port", "rakitzis"] {
+            let native = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args(["--structured-data", "--dialect", dialect, "-c", source])
+                .output()
+                .unwrap();
+            assert!(!native.status.success(), "{dialect}: {source}");
+        }
+        let classic = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--rc-compat", "--dialect=rakitzis", "-c", source])
+            .output()
+            .unwrap();
+        assert!(classic.status.success(), "{source}: {classic:?}");
+    }
+}
+
+#[test]
+fn prompt_runs_automatically_only_in_classic_rakitzis() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for (mode, expected) in [
+        ("--structured-data", b"manually\nran\n".as_slice()),
+        ("--rc-compat", b"ran\nmanually\nran\nran\n"),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args([mode, "--dialect=rakitzis", "-i"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"fn prompt { echo ran }\necho manually; prompt\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(output.stdout, expected, "{mode}");
     }
 }

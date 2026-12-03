@@ -1,24 +1,27 @@
 mod capture;
 mod completion_worker;
+mod prompt_program;
 mod terminal_integration;
 mod theme_browser;
 
 use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
+use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
 use rcrs::completion::{Environment, Registry};
 use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
-    Completion, Editor, Highlight, Hooks, Keymap, Mode, Outcome, Prompt, Validation,
+    Completion, Editor, Highlight, Hooks, Keymap, Mode, Outcome, Prompt, Validation, render_prompt,
+    terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{
     ColorCapability, EditorMode, FunctionRequest, GitPoll, GitRequest, GitWorker, PromptContext,
-    Slot, ThemeAction, ThemeManager, ansi,
+    Slot, Theme, ThemeAction, ThemeManager, ansi, display_text,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -42,6 +45,14 @@ impl Session {
         let mut themes = ThemeManager::new();
         if let Err(error) = themes.load_bundled() {
             eprintln!("theme: bundled library: {error}");
+        }
+        if shell.structured_data() {
+            let status = shell.status();
+            let status_words = shell.variable(b"status").unwrap_or_default();
+            if let Err(error) = shell.run(rcrs::themes::BUNDLED_PROMPT_PROGRAMS) {
+                eprintln!("theme: bundled programs: {error}");
+            }
+            shell.restore_status(status, status_words);
         }
         if terminal && shell.structured_data() {
             themes
@@ -144,86 +155,20 @@ impl Session {
                     }
                 }
                 Ok(ThemeAction::Preview(name)) => {
-                    let theme = registry.borrow().get(&name).cloned();
+                    let (theme, generation) = {
+                        let themes = registry.borrow();
+                        (themes.get(&name).cloned(), themes.generation())
+                    };
                     match theme {
-                        Some(theme) => {
-                            let mut context =
-                                prompt_context(shell, shell.status(), preview_duration.get());
-                            if theme.needs_git() {
-                                let mut worker = GitWorker::new();
-                                worker.start(GitRequest {
-                                    cwd: context.cwd.clone(),
-                                    theme_generation: registry.borrow().generation(),
-                                    prompt_generation: 0,
-                                });
-                                context.git = loop {
-                                    match worker.poll() {
-                                        GitPoll::Ready(_, data) => break data,
-                                        GitPoll::Idle => break None,
-                                        GitPoll::Pending => {
-                                            std::thread::sleep(std::time::Duration::from_millis(5))
-                                        }
-                                    }
-                                };
-                            }
-                            let status_words = shell.variable(b"status").unwrap_or_default();
-                            let slots = [
-                                ("primary", Slot::Primary),
-                                ("continuation", Slot::Continuation),
-                                ("right", Slot::Right),
-                            ];
-                            let mut captures = HashMap::new();
-                            let mut results = HashMap::new();
-                            let mut failed = false;
-                            for (_, slot) in slots {
-                                for request in theme.requests(slot, &context) {
-                                    match captures.entry(request) {
-                                        std::collections::hash_map::Entry::Occupied(_) => (),
-                                        std::collections::hash_map::Entry::Vacant(entry) => {
-                                            match Capture::start(
-                                                shell,
-                                                entry.key(),
-                                                context.status,
-                                                &status_words,
-                                            ) {
-                                                Ok(capture) => {
-                                                    entry.insert(capture);
-                                                }
-                                                Err(error) => {
-                                                    eprintln!(
-                                                        "theme: {:?}: {error}",
-                                                        entry.key().name
-                                                    );
-                                                    failed = true;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            while !captures.is_empty() {
-                                captures.retain(|request, capture| match capture.poll() {
-                                    Some(Ok(output)) => {
-                                        results.insert(request.clone(), output);
-                                        false
-                                    }
-                                    Some(Err(error)) => {
-                                        eprintln!("theme: {:?}: {error}", request.name);
-                                        failed = true;
-                                        false
-                                    }
-                                    None => true,
-                                });
-                                if !captures.is_empty() {
-                                    std::thread::sleep(std::time::Duration::from_millis(5));
-                                }
-                            }
-                            for (label, slot) in slots {
-                                let runs = theme.render(slot, &context, &results);
-                                println!("{label}: {}", ansi(&runs, color, no_color));
-                            }
-                            i32::from(failed)
-                        }
+                        Some(theme) => preview_theme(
+                            shell,
+                            &name,
+                            &theme,
+                            generation,
+                            preview_duration.get(),
+                            color,
+                            no_color,
+                        ),
                         None => 1,
                     }
                 }
@@ -281,9 +226,7 @@ impl Session {
                 bindings = configured;
             }
             let status_words = shell.variable(b"status").unwrap_or_default();
-            if shell.dialect() == Dialect::Rakitzis
-                && let Err(error) = shell.run_function(b"prompt", &[])
-            {
+            if let Err(error) = shell.run_prompt_hook() {
                 eprintln!("rcrs: {error}");
             }
             if let Err(error) = history.refresh() {
@@ -339,10 +282,15 @@ impl Session {
         shell.set_interactive_data(true);
         let mut source = Vec::new();
         let mut status = shell.status();
+        let mut program = Evaluation::default();
+        let mut status_words = Vec::new();
         loop {
+            if source.is_empty() {
+                program = Evaluation::default();
+                status_words = shell.variable(b"status").unwrap_or_default();
+            }
             if source.is_empty()
-                && shell.dialect() == Dialect::Rakitzis
-                && let Err(error) = shell.run_function(b"prompt", &[])
+                && let Err(error) = shell.run_prompt_hook()
             {
                 eprintln!("rcrs: {error}");
             }
@@ -360,6 +308,15 @@ impl Session {
                 }
                 .into_vec()
             } else {
+                let appearance = Appearance::new(shell, self.color, self.no_color);
+                let snapshot = || PromptInput {
+                    context: &displayed,
+                    status_words: &status_words,
+                    appearance,
+                    viewport: terminal_viewport(),
+                    preview: false,
+                };
+                program.refresh(shell, &theme, snapshot());
                 let mut results = HashMap::new();
                 for request in theme.requests(slot, &displayed) {
                     let output = shell
@@ -369,8 +326,20 @@ impl Session {
                         .unwrap_or_default();
                     results.insert(request, output);
                 }
-                let runs = theme.render(slot, &displayed, &results);
-                ansi(&runs, self.color, self.no_color).into_bytes()
+                while program.pending() {
+                    std::thread::sleep(Duration::from_millis(5));
+                    program.refresh(shell, &theme, snapshot());
+                }
+                appearance
+                    .slot(program.result.as_ref(), slot)
+                    .unwrap_or_else(|| {
+                        ansi(
+                            &theme.render(slot, &displayed, &results),
+                            self.color,
+                            self.no_color,
+                        )
+                    })
+                    .into_bytes()
             };
             io::stderr().write_all(&prompt)?;
             io::stderr().flush()?;
@@ -469,6 +438,9 @@ struct EditSession<'a> {
     status_words: Vec<OsString>,
     captures: HashMap<FunctionRequest, Capture>,
     results: HashMap<FunctionRequest, Vec<u8>>,
+    program: Evaluation,
+    appearance: Appearance,
+    viewport: (usize, usize),
 }
 
 impl<'a> EditSession<'a> {
@@ -480,6 +452,7 @@ impl<'a> EditSession<'a> {
         status_words: Vec<OsString>,
     ) -> Self {
         let context = prompt_context(shell, status, session.previous_duration.get());
+        let appearance = Appearance::new(shell, session.color, session.no_color);
         let mut git = GitWorker::new();
         let themes = session.themes.borrow();
         let generation = themes.generation();
@@ -502,6 +475,9 @@ impl<'a> EditSession<'a> {
             status_words,
             captures: HashMap::new(),
             results: HashMap::new(),
+            program: Evaluation::default(),
+            appearance,
+            viewport: (80, 24),
         }
     }
 
@@ -539,6 +515,24 @@ impl<'a> EditSession<'a> {
 }
 
 impl Hooks for EditSession<'_> {
+    fn prompt_viewport(&mut self, viewport: (usize, usize)) {
+        self.viewport = viewport;
+    }
+
+    fn redraw_primary(&mut self) -> Option<(String, String)> {
+        if !self.shell.structured_data()
+            || self
+                .session
+                .themes
+                .borrow()
+                .active()
+                .prompt_function()
+                .is_none()
+        {
+            return None;
+        }
+        Some((self.render(Slot::Primary), self.render(Slot::Right)))
+    }
     fn semantic_prompt(&self) -> bool {
         self.semantic_prompt
     }
@@ -590,6 +584,9 @@ impl Hooks for EditSession<'_> {
                     .chain([&b"data"[..], &b"emit"[..], &b"yield"[..]].iter())
                     .map(|name| OsStr::from_bytes(name).to_owned()),
             );
+        }
+        if self.shell.structured_data() || self.shell.dialect() == Dialect::Rakitzis {
+            builtins.extend(["break", "continue", "return"].map(OsString::from));
         }
         let environment = Environment {
             cwd: self.context.cwd.clone(),
@@ -712,18 +709,151 @@ impl Hooks for EditSession<'_> {
             Mode::ViInsert => Some(EditorMode::Insert),
             Mode::ViNormal => Some(EditorMode::Normal),
         };
+        let theme = self.session.themes.borrow().active().clone();
+        self.program.refresh(
+            self.shell,
+            &theme,
+            PromptInput {
+                context: &self.context,
+                status_words: &self.status_words,
+                appearance: self.appearance,
+                viewport: self.viewport,
+                preview: false,
+            },
+        );
         if continuation {
-            Prompt {
-                left: self.render(Slot::Continuation),
-                right: String::new(),
-            }
+            let left = self.render(Slot::Continuation);
+            self.appearance
+                .prompt(self.program.result.as_ref(), left, String::new())
         } else {
-            Prompt {
-                left: self.render(Slot::Primary),
-                right: self.render(Slot::Right),
+            let left = self.render(Slot::Primary);
+            let right = self.render(Slot::Right);
+            self.appearance
+                .prompt(self.program.result.as_ref(), left, right)
+        }
+    }
+}
+
+fn preview_theme(
+    shell: &mut Shell,
+    name: &str,
+    theme: &Theme,
+    generation: u64,
+    duration: Option<Duration>,
+    color: ColorCapability,
+    no_color: bool,
+) -> i32 {
+    let mut context = prompt_context(shell, shell.status(), duration);
+    context.mode = configured_editor_mode(shell);
+    let viewport = terminal_viewport();
+    let appearance = Appearance::new(shell, color, no_color);
+    let status_words = shell.variable(b"status").unwrap_or_default();
+    let input = || PromptInput {
+        context: &context,
+        status_words: &status_words,
+        appearance,
+        viewport,
+        preview: true,
+    };
+    let mut program = Evaluation::default();
+    program.refresh(shell, theme, input());
+    while program.pending() {
+        std::thread::sleep(Duration::from_millis(5));
+        program.refresh(shell, theme, input());
+    }
+    let mut failed = false;
+    if let Some(error) = &program.error {
+        eprintln!("theme: {name}: {}", display_text(error.as_bytes()));
+        failed = true;
+    }
+
+    let slots = [
+        ("primary", Slot::Primary),
+        ("continuation", Slot::Continuation),
+        ("right", Slot::Right),
+    ];
+    let result = program.result.as_ref();
+    let fallback_slots = slots
+        .iter()
+        .map(|&(_, slot)| slot)
+        .filter(|&slot| !result.is_some_and(|value| value.overrides(slot)))
+        .collect::<Vec<_>>();
+    if fallback_slots
+        .iter()
+        .any(|&slot| theme.slot_needs_git(slot))
+    {
+        let mut worker = GitWorker::new();
+        worker.start(GitRequest {
+            cwd: context.cwd.clone(),
+            theme_generation: generation,
+            prompt_generation: 0,
+        });
+        context.git = loop {
+            match worker.poll() {
+                GitPoll::Ready(_, data) => break data,
+                GitPoll::Idle => break None,
+                GitPoll::Pending => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+    }
+    let requests: HashSet<_> = fallback_slots
+        .into_iter()
+        .flat_map(|slot| theme.requests(slot, &context))
+        .collect();
+    let mut captures = HashMap::new();
+    let mut results = HashMap::new();
+    for request in requests {
+        match Capture::start(shell, &request, context.status, &status_words) {
+            Ok(capture) => {
+                captures.insert(request, capture);
+            }
+            Err(error) => {
+                eprintln!("theme: {:?}: {error}", request.name);
+                failed = true;
             }
         }
     }
+    while !captures.is_empty() {
+        captures.retain(|request, capture| match capture.poll() {
+            Some(Ok(output)) => {
+                results.insert(request.clone(), output);
+                false
+            }
+            Some(Err(error)) => {
+                eprintln!("theme: {:?}: {error}", request.name);
+                failed = true;
+                false
+            }
+            None => true,
+        });
+        if !captures.is_empty() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    let fallback = |slot| ansi(&theme.render(slot, &context, &results), color, no_color);
+    if result.is_some() {
+        let prompt = appearance.prompt(result, fallback(Slot::Primary), fallback(Slot::Right));
+        println!("primary: {}", render_prompt(&prompt, viewport.0).join("\n"));
+        println!(
+            "continuation: {}",
+            appearance
+                .slot(result, Slot::Continuation)
+                .unwrap_or_else(|| fallback(Slot::Continuation))
+        );
+    } else {
+        for (label, slot) in slots {
+            println!("{label}: {}", fallback(slot));
+        }
+    }
+    i32::from(failed)
+}
+
+fn configured_editor_mode(shell: &Shell) -> Option<EditorMode> {
+    shell
+        .variable(b"rcrs_keymap")
+        .is_some_and(|keymap| keymap == ["vi"])
+        .then_some(EditorMode::Insert)
 }
 
 fn prompt_context(shell: &Shell, status: i32, duration: Option<Duration>) -> PromptContext {

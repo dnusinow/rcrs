@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 
 pub(super) const LICENSES: &str = include_str!("catalog/THIRD-PARTY.txt");
+pub const BUNDLED_PROMPT_PROGRAMS: &[u8] = include_bytes!("catalog/prompt-programs.rc");
 const SOURCES: &[(&str, &[u8])] = &[
     (
         "Oh My Zsh",

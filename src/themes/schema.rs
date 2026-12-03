@@ -176,6 +176,23 @@ fn record(theme: &mut Theme, tag: &str, words: &[OsString]) -> Result<(), String
                 .get_or_insert_with(Vec::new)
                 .push(segment);
         }
+        ("prompt", [name, fields @ ..]) => {
+            if theme.prompt.is_some() {
+                return Err("duplicate prompt record".into());
+            }
+            if name.is_empty() {
+                return Err("prompt function name cannot be empty".into());
+            }
+            let opts = options(fields)?;
+            allowed(&opts, &["arg"], &[])?;
+            theme.prompt = Some(FunctionRequest {
+                name: name.clone(),
+                args: opts
+                    .into_iter()
+                    .map(|(_, value)| value.to_owned())
+                    .collect(),
+            });
+        }
         ("clear", [slot]) => theme.slots[Slot::parse(slot)? as usize] = Some(Vec::new()),
         ("role", [role, style]) => {
             let role = as_text(role)?;
@@ -232,7 +249,7 @@ pub(super) fn apply_records(theme: &mut Theme, words: &[OsString]) -> Result<(),
             .ok_or("missing record after --")
             .and_then(|word| word.to_str().ok_or("invalid theme record"))?;
         let (fixed, has_options) = match tag {
-            "style" => (1, true),
+            "style" | "prompt" => (1, true),
             "segment" => (2, true),
             "role" => (2, false),
             "clear" => (1, false),
@@ -304,6 +321,7 @@ pub(super) fn apply_structured(
                     vec![slot, text(&take("kind").ok_or("missing kind")?)?]
                 }
                 "style" => vec![text(&take("name").ok_or("missing style name")?)?],
+                "prompt" => vec![text(&take("name").ok_or("missing prompt function name")?)?],
                 "role" => vec![
                     text(&take("role").ok_or("missing role")?)?,
                     text(&take("style").ok_or("missing role style")?)?,
@@ -312,6 +330,9 @@ pub(super) fn apply_structured(
                 _ => return Err(format!("unknown record kind {tag}")),
             };
             for (key, value) in fields {
+                if tag == "prompt" && key != "args" {
+                    return Err(format!("unknown prompt field {key}"));
+                }
                 if matches!(key.as_str(), "args" | "attrs") {
                     let option = if key == "args" { "arg" } else { "attr" };
                     let Value::Vector(values) = value else {

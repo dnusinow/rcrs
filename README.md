@@ -36,6 +36,12 @@ session. Escape clears the filter or closes the picker. The
 Zsh, Bash, and Fish, with source links and porting notes. Run `theme licenses`
 to read the upstream notices.
 
+Try `theme preview atomic` to see a terminal-width rule with a right-aligned
+clock. For a theme that uses Powerline separators, set
+`rcrs_prompt_glyphs=powerline` if your terminal font includes those glyphs.
+The [programmable themes spec](docs/specs/programmable-themes.md) shows how
+to build a prompt from an rcrs function that returns a layout.
+
 `rcrs --init` prints the path to your config. It creates a starter rc file
 with examples and preserves an existing config. The file lives at
 `$XDG_CONFIG_HOME/rcrs/rc`, or at `~/.config/rcrs/rc` when

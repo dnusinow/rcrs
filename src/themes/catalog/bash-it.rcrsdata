@@ -13,6 +13,9 @@
         -- segment primary line_break
         -- segment primary text value '└──●  ' style marker
         -- segment continuation text value '└──●  ' style marker
+        -- style clock fg bright-cyan attr bold
+        -- style failure fg bright-red attr bold
+        -- prompt _rcrs-theme-bash-atomic
     ))
     (bobby (
         -- style host fg magenta
@@ -24,6 +27,8 @@
         -- segment primary git prefix '± |' suffix '| ' style branch
         -- segment primary text value '→ ' style green
         -- segment continuation text value '> ' style green
+        -- style dirty fg red
+        -- prompt _rcrs-theme-bash-bobby
     ))
     (doubletime (
         -- style host fg blue
@@ -36,6 +41,8 @@
         -- segment primary git suffix ' ' style branch
         -- segment primary text value '$ '
         -- segment continuation text value '> '
+        -- style python fg green
+        -- prompt _rcrs-theme-bash-doubletime
     ))
     (modern (
         -- style failure fg bright-red attr bold
@@ -49,6 +56,8 @@
         -- segment primary text value '└─▪ '
         -- segment right status when failure prefix 'exit ' style failure
         -- segment continuation text value '▪ '
+        -- style frame fg default
+        -- prompt _rcrs-theme-bash-modern
     ))
     (nwinkler (
         -- style user fg blue
@@ -66,6 +75,7 @@
         -- segment primary text value '→ ' style success
         -- segment right status when failure prefix 'exit ' style failure
         -- segment continuation text value '> ' style success
+        -- prompt _rcrs-theme-bash-nwinkler
     ))
     (powerline (
         -- style identity fg bright-white bg '#0087D7'
@@ -78,6 +88,11 @@
         -- segment primary cwd prefix ' ' suffix ' ' style directory
         -- segment primary text value '▶ ' style end
         -- segment continuation text value '▶ ' style end
+        -- style python fg bright-white bg '#00AF5F'
+        -- style branch-dirty fg bright-white bg '#870000'
+        -- style branch-staged fg bright-white bg '#008787'
+        -- style branch-modified fg bright-white bg '#870087'
+        -- prompt _rcrs-theme-bash-powerline arg powerline
     ))
     (redline (
         -- style identity fg bright-white bg '#5F0000'
@@ -90,6 +105,11 @@
         -- segment primary git prefix ' ± ' suffix ' ' style branch
         -- segment primary text value '▶ ' style end
         -- segment continuation text value '▶ ' style end
+        -- style python fg bright-white bg '#005F5F'
+        -- style branch-dirty fg bright-white bg '#5F0000'
+        -- style branch-staged fg bright-white bg '#262626'
+        -- style branch-modified fg bright-white bg '#870000'
+        -- prompt _rcrs-theme-bash-powerline arg redline
     ))
     (simple (
         -- style directory fg green

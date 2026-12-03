@@ -1,10 +1,14 @@
 use super::theme_browser::ThemeBrowser;
-use super::{CompletionMenu, Highlight, Keymap, Search, State, ThemePreview};
+use super::{
+    CompletionMenu, Highlight, Keymap, Prompt, PromptLayout, PromptNode, Search, State,
+    ThemePreview,
+};
+use std::borrow::Cow;
 use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const RESET: &str = "\x1b[0m";
+pub(super) const RESET: &str = "\x1b[0m";
 const PRIMARY_PROMPT: &str = "\x1b]133;P;k=i\x07";
 const SECONDARY_PROMPT: &str = "\x1b]133;P;k=s\x07";
 const RIGHT_PROMPT: &str = "\x1b]133;P;k=r\x07";
@@ -123,10 +127,65 @@ pub(super) struct Menu<'a> {
     pub description_style: Option<&'a str>,
 }
 
+pub(super) struct Prompts<'a> {
+    pub left: &'a [String],
+    pub right: &'a str,
+    pub layout: Option<&'a PromptLayout>,
+    pub semantic: bool,
+}
+
+enum PrimaryLine<'a> {
+    Static(&'a str),
+    Nodes(&'a [PromptNode]),
+}
+
+impl PrimaryLine<'_> {
+    fn render(&self, program: &PromptLayout, fill: usize) -> Cow<'_, str> {
+        match self {
+            Self::Static(text) => Cow::Borrowed(text),
+            Self::Nodes(nodes) => Cow::Owned(program.render_nodes(nodes, fill)),
+        }
+    }
+
+    fn has_fill(&self) -> bool {
+        matches!(self, Self::Nodes(nodes) if nodes.iter().any(|node| matches!(node, PromptNode::Fill { .. })))
+    }
+}
+
+/// Render a prompt's primary and right slots for a preview at the given width.
+pub fn render_prompt(prompt: &Prompt, columns: usize) -> Vec<String> {
+    Frame::build(
+        &State::new(Keymap::Emacs),
+        Prompts {
+            left: std::slice::from_ref(&prompt.left),
+            right: &prompt.right,
+            layout: prompt.layout.as_ref(),
+            semantic: false,
+        },
+        &[],
+        None,
+        None,
+        None,
+        (columns, usize::MAX),
+    )
+    .rows
+    .into_iter()
+    .map(|row| {
+        let plain = row.replace(RESET, "");
+        if plain.contains('\x1b') { row } else { plain }
+    })
+    .collect()
+}
+
 impl Frame {
     pub(super) fn build(
         state: &State,
-        (prompts, right, semantic): (&[String], &str, bool),
+        Prompts {
+            left: prompts,
+            right,
+            layout: program,
+            semantic,
+        }: Prompts<'_>,
         highlights: &[Highlight],
         search: Option<&Search>,
         menu: Option<Menu<'_>>,
@@ -136,6 +195,11 @@ impl Frame {
         let (columns, height) = viewport;
         let mut layout = Layout::new(columns);
         let prompt_for = |line: usize| {
+            if line != 0
+                && let Some(continuation) = program.and_then(|p| p.continuation.as_deref())
+            {
+                return continuation;
+            }
             prompts
                 .get(line)
                 .or_else(|| if line == 0 { None } else { prompts.get(1) })
@@ -143,7 +207,14 @@ impl Frame {
                 .unwrap_or("")
         };
         let mut logical_line = 0;
-        Self::left_prompt(&mut layout, prompt_for(logical_line), true, semantic);
+        let right = Self::primary_prompt(
+            &mut layout,
+            prompt_for(logical_line),
+            right,
+            program,
+            semantic,
+            search.is_none() && menu.is_none(),
+        );
         let primary_row = layout.rows.len() - 1;
         let mut cursor = None;
         let mut style = "";
@@ -165,7 +236,13 @@ impl Frame {
                     logical_line += 1;
                     layout.row().text.push_str(RESET);
                     layout.advance();
-                    Self::left_prompt(&mut layout, prompt_for(logical_line), false, semantic);
+                    Self::left_prompt(
+                        &mut layout,
+                        prompt_for(logical_line),
+                        false,
+                        semantic,
+                        false,
+                    );
                     style = "";
                 }
                 "\t" => {
@@ -193,23 +270,9 @@ impl Frame {
             && suggestion.is_none()
             && layout.rows.len() == primary_row + 1
             && logical_line == 0
-            && !right.is_empty()
+            && let Some(right) = right
         {
-            let mut right_layout = Layout::new(columns);
-            right_layout.styled(right);
-            if right_layout.rows.len() == 1 {
-                let right_width = right_layout.row().width;
-                let left = layout.row();
-                let right_start = columns.saturating_sub(right_width + 1);
-                if right_start > left.width {
-                    if semantic {
-                        left.text.push_str(RIGHT_PROMPT);
-                    }
-                    left.text.push_str(&" ".repeat(right_start - left.width));
-                    left.text.push_str(&right_layout.row().text);
-                    left.text.push_str(RESET);
-                }
-            }
+            Self::put_right(layout.row(), &right, columns, semantic);
         }
 
         if let Some(search) = search {
@@ -348,11 +411,12 @@ impl Frame {
         {
             Self::build(
                 &state,
-                (
-                    std::slice::from_ref(&preview.prompt.left),
-                    &preview.prompt.right,
-                    false,
-                ),
+                Prompts {
+                    left: std::slice::from_ref(&preview.prompt.left),
+                    right: &preview.prompt.right,
+                    layout: preview.prompt.layout.as_ref(),
+                    semantic: false,
+                },
                 &[],
                 None,
                 None,
@@ -414,7 +478,7 @@ impl Frame {
         rows.extend(primary);
         if let Some(continuation) = continuation {
             let mut layout = Layout::new(columns);
-            Self::left_prompt(&mut layout, continuation, false, false);
+            Self::left_prompt(&mut layout, continuation, false, false, false);
             rows.push(layout.rows.pop().unwrap().text);
         }
         Self {
@@ -425,9 +489,117 @@ impl Frame {
         }
     }
 
-    fn left_prompt(layout: &mut Layout, prompt: &str, primary: bool, semantic: bool) {
-        let mut probe = Layout::new(usize::MAX);
-        probe.styled(prompt);
+    fn primary_prompt(
+        layout: &mut Layout,
+        left: &str,
+        right: &str,
+        program: Option<&PromptLayout>,
+        semantic: bool,
+        show_right: bool,
+    ) -> Option<Row> {
+        let columns = layout.width;
+        let mut right = if show_right {
+            let mut probe = Layout::new(columns);
+            if let Some(program) = program
+                && let Some(nodes) = &program.right
+            {
+                probe.styled(&program.render_nodes(nodes, 0));
+            } else {
+                probe.styled(right);
+            }
+            if probe.rows.len() == 1 && probe.row().width > 0 {
+                probe.rows.pop()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let Some(program) = program else {
+            Self::left_prompt(layout, left, true, semantic, false);
+            return right;
+        };
+        let lines: Vec<_> = if let Some(nodes) = &program.primary {
+            nodes
+                .split(|node| matches!(node, PromptNode::LineBreak))
+                .map(PrimaryLine::Nodes)
+                .collect()
+        } else {
+            left.split('\n').map(PrimaryLine::Static).collect()
+        };
+        let last = lines.len() - 1;
+        let right_line = program.right_line.unwrap_or(last + 1);
+        for (index, line) in lines.iter().enumerate() {
+            let text = line.render(program, 0);
+            let first = index == 0;
+            if index == last {
+                Self::left_prompt(layout, &text, first, semantic, program.primary.is_some());
+                break;
+            }
+            let right = if index + 1 == right_line {
+                right.take()
+            } else {
+                None
+            };
+            let start = layout.rows.len() - 1;
+            if semantic {
+                layout.row().text.push_str(if first {
+                    PRIMARY_PROMPT
+                } else {
+                    SECONDARY_PROMPT
+                });
+            }
+            if line.has_fill() {
+                let limit = right
+                    .as_ref()
+                    .and_then(|row| Self::right_column(row, columns, prompt_width(&text)))
+                    .map_or(columns, |column| column - 1);
+                // A visible fill can introduce a separator on either side. Measure
+                // with one fill glyph before budgeting the rest of the cells.
+                let fixed = prompt_width(&line.render(program, 1)).saturating_sub(1);
+                let fill = limit.saturating_sub(fixed);
+                layout.styled(&if fill > 0 {
+                    line.render(program, fill)
+                } else {
+                    text
+                });
+            } else {
+                layout.styled(&text);
+            }
+            if semantic {
+                for row in &mut layout.rows[start + 1..] {
+                    row.text.insert_str(0, SECONDARY_PROMPT);
+                }
+            }
+            layout.row().text.push_str(RESET);
+            if layout.rows.len() == start + 1
+                && let Some(right) = right
+            {
+                Self::put_right(layout.row(), &right, columns, semantic);
+            }
+            layout.advance();
+        }
+        if right_line == last + 1 { right } else { None }
+    }
+
+    fn right_column(right: &Row, columns: usize, left_width: usize) -> Option<usize> {
+        let start = columns.saturating_sub(right.width + 1);
+        (start > left_width).then_some(start)
+    }
+
+    fn put_right(left: &mut Row, right: &Row, columns: usize, semantic: bool) {
+        if let Some(start) = Self::right_column(right, columns, left.width) {
+            if semantic {
+                left.text.push_str(RIGHT_PROMPT);
+            }
+            left.text.push_str(&" ".repeat(start - left.width));
+            left.text.push_str(&right.text);
+            left.text.push_str(RESET);
+        }
+    }
+
+    fn left_prompt(layout: &mut Layout, prompt: &str, primary: bool, semantic: bool, wrap: bool) {
         let start = layout.rows.len() - 1;
         if semantic {
             layout.row().text.push_str(if primary {
@@ -436,7 +608,7 @@ impl Frame {
                 SECONDARY_PROMPT
             });
         }
-        if probe.row().width >= layout.width {
+        if !wrap && prompt_width(prompt) >= layout.width {
             if primary && layout.width >= 3 {
                 layout.literal("% ");
             } else if layout.width >= 2 {
@@ -453,6 +625,12 @@ impl Frame {
         }
         layout.row().text.push_str(RESET);
     }
+}
+
+fn prompt_width(text: &str) -> usize {
+    let mut probe = Layout::new(usize::MAX);
+    probe.styled(text);
+    probe.row().width
 }
 
 fn single_line(text: &str, columns: usize) -> String {
@@ -580,7 +758,155 @@ fn move_up(output: &mut impl Write, rows: usize) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::Prompt;
+    use crate::editor::{Prompt, PromptLayout, PromptNode, render_prompt, render_prompt_nodes};
+    use crate::themes::{ColorCapability, Style, StyledRun};
+
+    fn prompt_text(text: &str) -> PromptNode {
+        PromptNode::Text(StyledRun {
+            text: text.into(),
+            style: Style::default(),
+        })
+    }
+
+    #[test]
+    fn an_early_right_prompt_reserves_room_before_allocating_fill() {
+        let prompt = Prompt {
+            layout: Some(PromptLayout {
+                primary: Some(vec![
+                    prompt_text("界"),
+                    PromptNode::Fill {
+                        glyph: "-".into(),
+                        style: Style::default(),
+                    },
+                    PromptNode::LineBreak,
+                    prompt_text("$ "),
+                ]),
+                right: Some(vec![prompt_text("T")]),
+                continuation: None,
+                right_line: Some(1),
+                color: ColorCapability::Plain,
+                no_color: true,
+                powerline: false,
+            }),
+            ..Prompt::default()
+        };
+        let rows = render_prompt(&prompt, 12);
+        assert_eq!(rows[0].replace(RESET, ""), "界------- T");
+        assert_eq!(rows[1].replace(RESET, ""), "$ ");
+
+        let rows = render_prompt(&prompt, 4);
+        assert_eq!(rows[0].replace(RESET, ""), "界--");
+    }
+
+    #[test]
+    fn a_wrapped_early_prompt_line_has_no_right_prompt() {
+        let prompt = Prompt {
+            layout: Some(PromptLayout {
+                primary: Some(vec![
+                    prompt_text("wide界界"),
+                    PromptNode::LineBreak,
+                    prompt_text("$ "),
+                ]),
+                right: Some(vec![prompt_text("T")]),
+                continuation: None,
+                right_line: Some(1),
+                color: ColorCapability::Plain,
+                no_color: true,
+                powerline: false,
+            }),
+            ..Prompt::default()
+        };
+        let rows = render_prompt(&prompt, 6);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.replace(RESET, ""))
+                .collect::<Vec<_>>(),
+            ["wide界", "界", "$ "]
+        );
+    }
+
+    #[test]
+    fn a_long_programmable_prompt_keeps_its_final_line_content() {
+        let prompt = Prompt {
+            layout: Some(PromptLayout {
+                primary: Some(vec![prompt_text("abc界def ")]),
+                right: Some(vec![prompt_text("R")]),
+                continuation: None,
+                right_line: None,
+                color: ColorCapability::Plain,
+                no_color: true,
+                powerline: false,
+            }),
+            ..Prompt::default()
+        };
+        assert_eq!(render_prompt(&prompt, 6), ["abc界d", "ef  R"]);
+    }
+
+    #[test]
+    fn visible_fill_accounts_for_extra_separator_cells() {
+        let separator = PromptNode::Separator {
+            glyph: "".into(),
+            fallback: ">".into(),
+        };
+        let prompt = Prompt {
+            layout: Some(PromptLayout {
+                primary: Some(vec![
+                    prompt_text("A"),
+                    separator.clone(),
+                    PromptNode::Fill {
+                        glyph: "-".into(),
+                        style: Style::default(),
+                    },
+                    separator,
+                    prompt_text("B"),
+                    PromptNode::LineBreak,
+                    prompt_text("$ "),
+                ]),
+                right: Some(vec![prompt_text("T")]),
+                continuation: None,
+                right_line: Some(1),
+                color: ColorCapability::Plain,
+                no_color: true,
+                powerline: false,
+            }),
+            ..Prompt::default()
+        };
+        let rows = render_prompt(&prompt, 12);
+        assert_eq!(rows[0].replace(RESET, ""), "A>----->B T");
+        assert_eq!(rows[1].replace(RESET, ""), "$ ");
+    }
+
+    #[test]
+    fn powerline_separators_use_only_visible_adjacent_backgrounds() {
+        let style = |name: &str| Style::from_options(&[("bg", name.as_ref())]).unwrap();
+        let text = |text: &str, bg: &str| {
+            PromptNode::Text(StyledRun {
+                text: text.into(),
+                style: style(bg),
+            })
+        };
+        let separator = || PromptNode::Separator {
+            glyph: "".into(),
+            fallback: ">".into(),
+        };
+        let nodes = [
+            separator(),
+            text("A", "red"),
+            separator(),
+            text("", "yellow"),
+            separator(),
+            text("B", "blue"),
+            separator(),
+        ];
+        assert_eq!(
+            render_prompt_nodes(&nodes, ColorCapability::Ansi16, false, true),
+            "\x1b[41mA\x1b[0m\x1b[31;44m\x1b[0m\x1b[44mB\x1b[0m\x1b[34;49m\x1b[0m"
+        );
+        assert_eq!(
+            render_prompt_nodes(&nodes, ColorCapability::Ansi16, true, true),
+            "A>B>"
+        );
+    }
 
     #[test]
     fn theme_browser_keeps_selection_visible_and_shows_prompt_slots() {
@@ -591,6 +917,7 @@ mod tests {
             prompt: Prompt {
                 left: "\x1b[31mprimary\x1b[0m ".into(),
                 right: "right".into(),
+                layout: None,
             },
             continuation: "continue ".into(),
         };
@@ -619,6 +946,7 @@ mod tests {
             prompt: Prompt {
                 left: "first primary line\nsecond primary line ".into(),
                 right: "right".into(),
+                layout: None,
             },
             continuation: "continue ".into(),
         };
@@ -645,6 +973,7 @@ mod tests {
             prompt: Prompt {
                 left: "test> ".into(),
                 right: String::new(),
+                layout: None,
             },
             continuation: "very long continuation ".into(),
         };

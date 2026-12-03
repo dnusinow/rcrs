@@ -12,6 +12,12 @@
         -- segment primary git prefix ' ± ' suffix ' ' style branch
         -- segment primary text value '▶ ' style end
         -- segment continuation text value '▶ ' style end
+        -- style normal fg '#999999' bg '#333333' attr bold
+        -- style insert fg '#189303' bg '#333333' attr bold
+        -- style branch-dirty fg '#CE000F' bg '#FFFFFF'
+        -- style branch-staged fg '#F6B117' bg '#3A2A03'
+        -- style branch-modified fg '#CE000F' bg '#FFFFFF'
+        -- prompt _rcrs-theme-fish-bobthefish
     ))
     (tide-lean (
         -- style path fg '#00AFFF'
@@ -28,5 +34,7 @@
         -- segment right duration min_ms 3000 prefix ' ' style elapsed
         -- segment right jobs when jobs prefix ' ×' style jobs
         -- segment continuation text value '❯ ' style character
+        -- style dirty fg '#D7AF00'
+        -- prompt _rcrs-theme-fish-tide
     ))
 )

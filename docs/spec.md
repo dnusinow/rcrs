@@ -7,7 +7,7 @@
 - [Job control](specs/job-control.md)
 - [History](specs/history.md)
 - [Themes](specs/themes.md)
-- [Programmable prompt proposal](specs/programmable-themes.md)
+- [Programmable prompt themes](specs/programmable-themes.md)
 - [Completion](specs/completion.md)
 - [Daily-driver roadmap](specs/daily-driver.md)
 - [Structured values and data readers](specs/structured-values.md)
@@ -31,7 +31,7 @@ invocations so upstream tests can launch nested shells.
 | Basic command substitution | Backquote followed by a braced command | Also accepts a single command word |
 | Source a file by name | Search `$path` | Open the supplied path |
 | Command status | String status, with pipeline status encoded using separators | List of numeric or signal statuses |
-| Rakitzis extensions | Follow plan9port's builtins and grammar | Cover `return`, `break`, `continue`, here strings, `bqstatus`, and the `prompt` function |
+| Rakitzis extensions | Follow plan9port's builtins and grammar | Cover `return`, `break`, `continue`, here strings, `$bqstatus`, and the `prompt` hook |
 
 For corner cases, record the reference revision, dialect, input, argv, stdout,
 stderr, and process exit status. Check host-dependent output against the
@@ -58,13 +58,19 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
   assignments, computed names, one-based subscripts, counts, dialect-specific
   flattening, and pairwise or singleton-broadcast concatenation.
   Track wildcard eligibility so quoted metacharacters stay literal.
-- **Substitution and patterns.** Implement command substitution with rc's
-  `ifs` rules and dialect-specific explicit separators. Implement globbing
+- **Substitution and patterns.** In rcrs mode, capture stdout with a single
+  backquote and a braced command. Use a temporary `ifs` assignment around a
+  brace group to choose the separators. `$bqstatus` holds the last substitution's
+  status. Double backquotes, Rakitzis single-word substitutions, and `<<<` here
+  strings are available through the classic compatibility grammar. Implement globbing
   and `~` matching with dialect-specific pattern behavior and preserve an
   unmatched filename pattern according to the reference.
 - **Commands and scope.** Support sequences, groups, subshells, boolean
   operators, pipelines, asynchronous commands, functions and their positional
   parameters, sourced files, `if`, `for`, `while`, and `switch`/`case`.
+  Both dialects in rcrs mode accept `} else {`, `if not`, `break`, `continue`,
+  and `return [STATUS]`. The loop commands affect the innermost active loop.
+  `return` ends the current function and preserves its status when omitted.
   In rcrs mode, `lam{ ... }` constructs an anonymous function and `|>` passes
   a structured result as the last argument of the next command. See
   [data operations](specs/data-operations.md) for their value and scope rules.

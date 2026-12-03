@@ -37,6 +37,26 @@ pub(super) struct Terminal {
     raw: libc::termios,
 }
 
+pub(super) fn viewport(fd: RawFd) -> (usize, usize) {
+    let mut value = MaybeUninit::<libc::winsize>::uninit();
+    // TIOCGWINSZ initializes winsize on success.
+    if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, value.as_mut_ptr()) } == -1 {
+        return (80, 24);
+    }
+    let value = unsafe { value.assume_init() };
+    let columns = if value.ws_col > 0 {
+        value.ws_col.into()
+    } else {
+        80
+    };
+    let rows = if value.ws_row > 0 {
+        value.ws_row.into()
+    } else {
+        24
+    };
+    (columns, rows)
+}
+
 impl Terminal {
     pub(super) fn new(fd: RawFd) -> io::Result<Self> {
         let mut saved = MaybeUninit::<libc::termios>::uninit();
@@ -56,24 +76,7 @@ impl Terminal {
     }
 
     pub(super) fn viewport(&self) -> (usize, usize) {
-        let mut value = MaybeUninit::<libc::winsize>::uninit();
-        // TIOCGWINSZ initializes winsize on success.
-        if unsafe { libc::ioctl(self.fd, libc::TIOCGWINSZ, value.as_mut_ptr()) } == -1 {
-            return (80, 24);
-        }
-        let value = unsafe { value.assume_init() };
-        (
-            if value.ws_col > 0 {
-                value.ws_col.into()
-            } else {
-                80
-            },
-            if value.ws_row > 0 {
-                value.ws_row.into()
-            } else {
-                24
-            },
-        )
+        viewport(self.fd)
     }
 
     fn set_raw(&self, enable: bool) -> io::Result<()> {

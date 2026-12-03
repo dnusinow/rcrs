@@ -404,6 +404,25 @@ impl Shell {
         Ok(true)
     }
 
+    /// Invoke a named shell callable with typed arguments and take its result.
+    pub fn run_function_value(&mut self, name: &[u8], args: Vec<Argument>) -> Result<Value, Error> {
+        self.run_entry(|shell| {
+            shell.take_data_result();
+            let called = shell.call_data_name(name, args);
+            match called {
+                Ok(true) => shell.require_result(),
+                Ok(false) => Err(Error::eval(format!(
+                    "unknown function {:?}",
+                    OsStr::from_bytes(name)
+                ))),
+                Err(error) => {
+                    shell.take_data_result();
+                    Err(error)
+                }
+            }
+        })
+    }
+
     fn call_value(&mut self, id: u64, name: Option<&[u8]>, args: Slots) -> Result<(), Error> {
         let function = self
             .structured
@@ -1023,6 +1042,34 @@ fn uses_structured(command: &Command) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_typed_callback_accepts_context_and_requires_a_structured_result() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let mut shell = Shell::new(dialect, "rcrs".into(), Vec::new());
+            shell.set_structured_data(true);
+            shell.run(b"fn prompt-value { yield ($1 $2) }; fn final-value { get cwd $1 }; fn no-value { true }").unwrap();
+            let path = Value::Bytes(b"/tmp/path \xff".to_vec());
+            let context = Value::Dict(vec![("cwd".into(), path.clone())]);
+            assert_eq!(
+                shell
+                    .run_function_value(
+                        b"prompt-value",
+                        vec![Argument::Word("".into()), Argument::Value(context.clone())]
+                    )
+                    .unwrap(),
+                Value::Vector(vec![Value::String(String::new()), context.clone()])
+            );
+            assert_eq!(
+                shell
+                    .run_function_value(b"final-value", vec![Argument::Value(context)])
+                    .unwrap(),
+                path
+            );
+            assert!(shell.run_function_value(b"no-value", Vec::new()).is_err());
+            assert!(shell.run_function_value(b"missing", Vec::new()).is_err());
+        }
+    }
 
     #[test]
     fn reclaims_unreachable_functions_but_keeps_nested_captures() {

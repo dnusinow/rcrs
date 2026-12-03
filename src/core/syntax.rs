@@ -196,6 +196,12 @@ pub fn lex_with_data(
                 }
             }
             b'`' if next == Some(b'`') => {
+                if structured_data {
+                    return Err(Error::new(
+                        start..i + 1,
+                        "use a scoped ifs assignment for command substitution",
+                    ));
+                }
                 i += 1;
                 Op::SplitSubstitute
             }
@@ -232,6 +238,12 @@ pub fn lex_with_data(
                 let mut kind = match (ch, next) {
                     (b'<', Some(b'<')) => {
                         i += 1;
+                        if structured_data && source.get(i) == Some(&b'<') {
+                            return Err(Error::new(
+                                start..i + 1,
+                                "here strings require classic Rakitzis rc compatibility",
+                            ));
+                        }
                         if dialect == Dialect::Rakitzis && source.get(i) == Some(&b'<') {
                             i += 1;
                             RedirectKind::HereString
@@ -702,7 +714,8 @@ impl Parser<'_> {
             return Ok(Command::Match(subject, self.words()?));
         }
         if self.reserved(b"if") {
-            if self.dialect == Dialect::Plan9Port && self.keyword(b"not") {
+            if (self.structured_data || self.dialect == Dialect::Plan9Port) && self.keyword(b"not")
+            {
                 self.newline();
                 return Ok(Command::IfNot(Box::new(self.command(0)?)));
             }
@@ -710,7 +723,7 @@ impl Parser<'_> {
             self.newline();
             let yes = self.command(0)?;
             let mut no = None;
-            if self.dialect == Dialect::Rakitzis {
+            if self.structured_data || self.dialect == Dialect::Rakitzis {
                 let before = self.index;
                 self.newline();
                 if self.reserved(b"else") {
@@ -1063,7 +1076,7 @@ impl Parser<'_> {
                 };
                 let body = if self.take(Op::LeftBrace) {
                     self.list(Some(Op::RightBrace))?
-                } else if self.dialect == Dialect::Rakitzis {
+                } else if !self.structured_data && self.dialect == Dialect::Rakitzis {
                     Command::Simple(vec![self.atom(true)?], Vec::new())
                 } else {
                     return Err(self.error("expected command substitution body"));

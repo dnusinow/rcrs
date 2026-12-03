@@ -20,8 +20,8 @@ status. A function forwards the result of
 its final command, including the result of a final group or the selected
 branch of a final conditional. Use `yield VALUE` for an explicit early
 result or to return a constructed value. It requires one value and completes
-the current function successfully. Existing status-oriented `return`
-retains its dialect behavior.
+the current function successfully. `return [STATUS]` ends the current
+function with a shell status, using the current status when omitted.
 
 A structured result stays structured until a consumer explicitly projects,
 serializes, or discards it. A standalone value at the interactive prompt is
@@ -96,8 +96,14 @@ Backquote substitution continues to capture stdout in a subshell, using
 the selected dialect's byte-splitting and status rules. A structured result
 from the body needs an explicit consumer inside that body. Use
 `` foostring=`{emit $foo} `` to capture serialized output with ordinary `ifs`
-splitting. Use ``` foostring=``''{emit $foo} ``` to keep the entire document,
-including its final newline, in one word.
+splitting. To keep the entire document in one word, including its final
+newline, use a scoped empty `ifs`:
+
+```rc
+ifs='' {
+    foostring=`{emit $foo}
+}
+```
 
 ## Data pipe
 

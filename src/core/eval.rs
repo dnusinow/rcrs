@@ -921,7 +921,7 @@ impl Shell {
             match command {
                 Command::If(test, yes, no) => {
                     let truth = self.test(test)?;
-                    *conditional = Some(truth);
+                    *conditional = no.is_none().then_some(truth);
                     if truth {
                         self.eval(yes)?;
                     } else if let Some(no) = no {
@@ -1779,14 +1779,21 @@ impl Shell {
     }
 
     fn write_source_prompt(&mut self, primary: bool) -> Result<(), Error> {
-        if primary && self.dialect == Dialect::Rakitzis {
-            self.run_function(b"prompt", &[])?;
+        if primary {
+            self.run_prompt_hook()?;
         }
         if let Some(prompt) = self
             .lookup(b"prompt")
             .and_then(|values| values.into_iter().nth(usize::from(!primary)))
         {
             io::stderr().write_all(&prompt)?;
+        }
+        Ok(())
+    }
+
+    pub fn run_prompt_hook(&mut self) -> Result<(), Error> {
+        if !self.structured_data() && self.dialect == Dialect::Rakitzis {
+            self.run_function(b"prompt", &[])?;
         }
         Ok(())
     }
@@ -1864,7 +1871,9 @@ impl Shell {
                 self.set_status(i32::from(!success));
             }
             b"exit" => {
-                let outcome = (!args.is_empty()).then(|| parse_status(args)).transpose()?;
+                let outcome = (!args.is_empty())
+                    .then(|| parse_status(args.iter().map(Vec::as_slice)))
+                    .transpose()?;
                 if !self.can_exit() {
                     eprintln!("rcrs: there are stopped jobs");
                     return Ok(true);
@@ -1875,16 +1884,21 @@ impl Shell {
                 }
                 self.flow = Flow::Exit;
             }
-            b"return" if self.dialect == Dialect::Rakitzis => {
+            b"return" if self.structured_data() || self.dialect == Dialect::Rakitzis => {
                 if self.function_depth == 0 {
                     return Err(Error::eval("return outside of function"));
                 }
                 if !args.is_empty() {
-                    self.update_status(parse_status(args)?);
+                    let outcomes = parse_status(args.iter().flat_map(|word| {
+                        word.split(|&byte| self.dialect == Dialect::Plan9Port && byte == b'|')
+                    }))?;
+                    self.update_status(outcomes);
                 }
                 self.flow = Flow::Return;
             }
-            b"break" | b"continue" if self.dialect == Dialect::Rakitzis => {
+            b"break" | b"continue"
+                if self.structured_data() || self.dialect == Dialect::Rakitzis =>
+            {
                 let name = String::from_utf8_lossy(name);
                 if !args.is_empty() {
                     return Err(Error::eval(format!("too many arguments to {name}")));
@@ -2215,7 +2229,7 @@ fn parse_number(word: &[u8]) -> Result<usize, Error> {
         })
 }
 
-fn parse_status(values: &[Bytes]) -> Result<Vec<Outcome>, Error> {
+fn parse_status<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Outcome>, Error> {
     const SIGNALS: [i32; 12] = [
         libc::SIGHUP,
         libc::SIGINT,
@@ -2231,7 +2245,7 @@ fn parse_status(values: &[Bytes]) -> Result<Vec<Outcome>, Error> {
         libc::SIGTERM,
     ];
     values
-        .iter()
+        .into_iter()
         .map(|value| {
             if let Ok(code) = parse_number(value) {
                 Ok(Outcome::Exit((code & 255) as i32))
