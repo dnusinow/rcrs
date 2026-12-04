@@ -689,6 +689,7 @@ fn history_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>
     }
     let action = match sequence {
         [Event::Alt(b'.')] => "insert-last-word",
+        [Event::Alt(b'q')] => "push-line",
         _ => return None,
     };
     Some(editor_command(action))
@@ -704,6 +705,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("ctrl-n", "history-next"),
         ("ctrl-r", "history-search"),
         ("alt-.", "insert-last-word"),
+        ("alt-q", "push-line"),
         ("left", "backward-char"),
         ("ctrl-b", "backward-char"),
         ("home", "beginning-of-line"),

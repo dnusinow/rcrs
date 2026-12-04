@@ -64,8 +64,10 @@ to browse, and press Enter to load the command for editing.
 
 - Press Alt-. (or Esc then `.`) to insert the last argument from history,
   preserving its quoting. Repeat to replace it with an older argument.
+- Press Alt-Q (or Esc then `q`) to stash the current draft. Run another
+  command and the draft returns at the next prompt with its cursor restored.
 
-The bindable editor action is `insert-last-word`.
+The bindable editor actions are `insert-last-word` and `push-line`.
 
 To import Zsh history once, run `rcrs --import-zsh-history "$HOME/.zsh_history"`
 from Zsh. The import preserves commands as written, including multiline

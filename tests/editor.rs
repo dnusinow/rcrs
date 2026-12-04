@@ -1032,7 +1032,7 @@ fn help_browser_searches_and_runs_only_explicitly_bound_commands() {
 }
 
 #[test]
-fn last_argument_cycles_preserving_quotes() {
+fn last_argument_cycles_and_stashed_drafts_return_after_one_command() {
     let (mut tty, slave) = editor_pty();
     let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .args(["--structured-data", "-p", "-i"])
@@ -1060,6 +1060,11 @@ fn last_argument_cycles_preserving_quotes() {
             wait_for_keys_prompt(&mut tty, &mut received);
         }
 
+        tty.write_all(b"echo drft\x1b[D\x1b[D\x1bqecho interim\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"a\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
         tty.write_all(b"\x04").unwrap();
         assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
         let mut output = String::new();
@@ -1069,7 +1074,7 @@ fn last_argument_cycles_preserving_quotes() {
             .unwrap()
             .read_to_string(&mut output)
             .unwrap();
-        assert_eq!(output, "old one\n");
+        assert_eq!(output, "old one\ninterim\ndraft\n");
     }));
     if let Err(error) = result {
         let _ = child.kill();

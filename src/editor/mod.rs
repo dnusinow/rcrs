@@ -107,6 +107,7 @@ editor_actions! {
     HistorySearch, "history-search", "Open incremental history search.";
     HistoryAccept, "history-accept", "Insert the selected command from history.";
     InsertLastWord, "insert-last-word", "Insert the last history argument. Repeat to use an older entry.";
+    PushLine, "push-line", "Stash the current draft and restore it after the next prompt turn.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -639,6 +640,7 @@ pub struct Editor {
     keymap: Keymap,
     kill: String,
     bindings: bindings::Bindings,
+    stashed: Vec<State>,
 }
 
 impl Editor {
@@ -647,6 +649,7 @@ impl Editor {
             keymap,
             kill: String::new(),
             bindings: bindings::Bindings::default(),
+            stashed: Vec::new(),
         }
     }
 
@@ -664,7 +667,10 @@ impl Editor {
     pub fn read(&mut self, hooks: &mut impl Hooks) -> io::Result<Outcome> {
         hooks.prompt_open(false);
         let terminal = input::Terminal::new(libc::STDIN_FILENO)?;
-        let mut state = State::new(self.keymap);
+        let mut state = self
+            .stashed
+            .pop()
+            .unwrap_or_else(|| State::new(self.keymap));
         state.kill = std::mem::take(&mut self.kill);
         let mut history = History::default();
         let mut search = None::<Search>;
@@ -858,6 +864,23 @@ impl Editor {
                                     display.erase(&mut output)?;
                                     Some(Outcome::Eof)
                                 }
+                                ActionEffect::Stash => {
+                                    if !state.text.is_empty() {
+                                        let kill = std::mem::take(&mut state.kill);
+                                        self.stashed.push(std::mem::replace(
+                                            &mut state,
+                                            State::new(self.keymap),
+                                        ));
+                                        state.kill = kill;
+                                        history = History::default();
+                                        delete_pending = false;
+                                        search = None;
+                                        menu = None;
+                                        chord.discard();
+                                        hooks.prompt_open(false);
+                                    }
+                                    None
+                                }
                             };
                             if let Some(outcome) = outcome {
                                 self.kill = state.kill;
@@ -1035,6 +1058,7 @@ enum ActionEffect {
     Submit,
     Interrupted,
     Eof,
+    Stash,
 }
 
 fn apply_editor_action(
@@ -1054,6 +1078,7 @@ fn apply_editor_action(
         .then(|| (state.text.clone(), state.cursor, state.mode));
     match action {
         Submit => return ActionEffect::Submit,
+        PushLine => return ActionEffect::Stash,
         InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),
