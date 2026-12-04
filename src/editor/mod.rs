@@ -391,6 +391,32 @@ impl State {
             .map_or(self.text.len(), |index| self.cursor + index)
     }
 
+    fn move_line(&mut self, older: bool) -> bool {
+        let start = self.line_start();
+        let end = self.line_end();
+        let destination = if older && start > 0 {
+            let previous_end = start - 1;
+            let previous_start = self.text[..previous_end]
+                .rfind('\n')
+                .map_or(0, |index| index + 1);
+            previous_start..previous_end
+        } else if !older && end < self.text.len() {
+            let next_start = end + 1;
+            let next_end = self.text[next_start..]
+                .find('\n')
+                .map_or(self.text.len(), |index| next_start + index);
+            next_start..next_end
+        } else {
+            return false;
+        };
+        let column = self.text[start..self.cursor].graphemes(true).count();
+        self.cursor = self.text[destination.clone()]
+            .grapheme_indices(true)
+            .nth(column)
+            .map_or(destination.end, |(offset, _)| destination.start + offset);
+        true
+    }
+
     fn word_back(&self) -> usize {
         let mut previous = self.text[..self.cursor]
             .grapheme_indices(true)
@@ -532,22 +558,35 @@ impl History {
     }
 
     fn move_to(&mut self, state: &mut State, older: bool, hooks: &mut impl Hooks) {
-        if self.position.is_none() && older {
-            self.entries = hooks.history();
-            if self.entries.is_empty() {
+        if self.position.is_none() {
+            if state.move_line(older) || !older {
                 return;
             }
+            self.entries = hooks.history();
             self.draft = Some(state.snapshot());
-            self.position = Some(self.entries.len() - 1);
-        } else if let Some(position) = self.position {
-            self.position = if older {
-                Some(position.saturating_sub(1))
-            } else if position + 1 < self.entries.len() {
-                Some(position + 1)
-            } else {
-                None
-            };
         }
+
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let prefix = &draft.text[..draft.cursor];
+        let matches = |entry: &String| entry.starts_with(prefix);
+        if older {
+            let before = self.position.unwrap_or(self.entries.len());
+            let Some(position) = self.entries[..before].iter().rposition(matches) else {
+                if self.position.is_none() {
+                    self.draft = None;
+                }
+                return;
+            };
+            self.position = Some(position);
+        } else if let Some(position) = self.position {
+            self.position = self.entries[position + 1..]
+                .iter()
+                .position(matches)
+                .map(|offset| position + 1 + offset);
+        }
+
         if let Some(position) = self.position {
             state.load(self.entries[position].clone());
         } else if let Some(draft) = self.draft.take() {

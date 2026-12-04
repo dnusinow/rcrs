@@ -1318,3 +1318,66 @@ fn directory_trail_skips_unavailable_entries_and_discards_old_forward_paths() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn arrows_browse_a_fixed_history_prefix_and_restore_the_draft_cursor() {
+    with_keys_prompt(
+        |tty, received| {
+            for command in [
+                b"echo old-alpha\r".as_slice(),
+                b"echo unrelated\r",
+                b"echo old-beta\r",
+            ] {
+                tty.write_all(command).unwrap();
+                wait_for_keys_prompt(tty, received);
+            }
+
+            tty.write_all(b"echo old-\x1b[A\x1b[A\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            // Move the cursor before the suffix, browse, then restore and insert at that cursor.
+            tty.write_all(b"echo old-stay\x1b[D\x1b[D\x1b[D\x1b[D\x1b[A\x1b[Bnew-\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "old-alpha\nunrelated\nold-beta\nold-alpha\nold-new-stay\n",
+    );
+}
+
+fn with_keys_prompt(run: impl FnOnce(&mut File, &mut Vec<u8>), expected_stdout: &str) {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' '')\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        run(&mut tty, &mut received);
+
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert_eq!(stdout, expected_stdout);
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
