@@ -419,3 +419,28 @@ fn theme_context_exposes_a_current_structured_snapshot() {
     );
     assert_eq!(lines.collect::<Vec<_>>(), ["false"]);
 }
+
+#[test]
+fn theme_context_can_be_serialized_inside_a_pipe_or_command_substitution() {
+    let output = preview_script(
+        "false
+         {theme context |> emit json} | cat
+         ifs='' { snapshot=`{theme context |> emit json} }
+         printf '%s' $snapshot
+        ",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("theme:"),
+        "{output:?}"
+    );
+    let snapshots: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(snapshots.len(), 2, "{output:?}");
+    assert_eq!(snapshots[0]["status"]["failed"], true);
+    assert_eq!(snapshots[1]["status"]["failed"], false);
+    assert_eq!(snapshots[0]["cwd"], snapshots[1]["cwd"]);
+}

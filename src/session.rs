@@ -178,7 +178,11 @@ impl Session {
                     0
                 }
                 Ok(ThemeAction::Browse(names)) => {
-                    if !terminal || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+                    if shell.is_subshell()
+                        || !terminal
+                        || !io::stdin().is_terminal()
+                        || !io::stderr().is_terminal()
+                    {
                         eprintln!("theme: browse requires an interactive terminal");
                         return Some(1);
                     }

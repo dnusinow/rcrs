@@ -95,6 +95,9 @@ impl KeymapConfig {
         }
         let action =
             EditorAction::parse(word).ok_or_else(|| format!("unknown editor action {word:?}"))?;
+        if shell.is_subshell() {
+            return Err("editor action requires the active shell".into());
+        }
         let mut queue = self.actions.borrow_mut();
         let queue = queue
             .as_mut()

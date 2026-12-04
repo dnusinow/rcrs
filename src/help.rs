@@ -63,7 +63,11 @@ fn request(
             )));
         }
         [name] if name == "browse" => {
-            if !interactive || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            if shell.is_subshell()
+                || !interactive
+                || !io::stdin().is_terminal()
+                || !io::stderr().is_terminal()
+            {
                 return Err("browse requires an interactive terminal".into());
             }
             let topics = inventory(shell, interactive);

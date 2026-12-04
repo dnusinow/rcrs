@@ -279,12 +279,14 @@ impl Shell {
         }
     }
 
-    pub(super) fn detached_data(&mut self) {
+    pub(super) fn reset_subshell_data(&mut self, inherit_builtins: bool) {
         if let Some(state) = &mut self.structured {
             state.interactive = false;
             state.result = None;
             state.result_span = None;
-            state.hook = None;
+            if !inherit_builtins {
+                state.hook = None;
+            }
         }
     }
 

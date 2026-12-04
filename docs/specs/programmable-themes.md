@@ -84,6 +84,7 @@ and the editor mode a fresh prompt starts in. Its `preview` field is false.
 ```rc
 theme context |> emit json
 theme context |> get (status code)
+{theme context |> emit json} | jq .
 ```
 
 | Field | Type and meaning |

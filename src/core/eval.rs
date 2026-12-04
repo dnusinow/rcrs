@@ -97,6 +97,7 @@ pub struct Shell {
     loop_depth: usize,
     in_child: bool,
     jobs: Option<Jobs>,
+    inherited_job_counts: (usize, usize),
     current_source: String,
     conditional: Option<bool>,
     signal_handlers: HashMap<i32, libc::sighandler_t>,
@@ -192,6 +193,7 @@ impl Shell {
             loop_depth: 0,
             in_child: false,
             jobs: None,
+            inherited_job_counts: (0, 0),
             current_source: String::new(),
             conditional: None,
             signal_handlers: HashMap::new(),
@@ -246,19 +248,35 @@ impl Shell {
     }
 
     pub fn detach_interactive(&mut self) {
+        self.enter_subshell(false);
+    }
+
+    fn enter_subshell(&mut self, inherit_builtins: bool) {
+        self.inherited_job_counts = (self.job_count(), self.stopped_job_count());
         self.jobs = None;
-        self.hook = None;
+        if !inherit_builtins {
+            self.hook = None;
+        }
         self.in_child = true;
         self.children.clear();
-        self.detached_data();
+        self.reset_subshell_data(inherit_builtins);
+    }
+
+    /// Whether this evaluator is running in a forked child of the shell.
+    pub fn is_subshell(&self) -> bool {
+        self.in_child
     }
 
     pub fn job_count(&self) -> usize {
-        self.jobs.as_ref().map_or(0, Jobs::active_count)
+        self.jobs
+            .as_ref()
+            .map_or(self.inherited_job_counts.0, Jobs::active_count)
     }
 
     pub fn stopped_job_count(&self) -> usize {
-        self.jobs.as_ref().map_or(0, Jobs::stopped_count)
+        self.jobs
+            .as_ref()
+            .map_or(self.inherited_job_counts.1, Jobs::stopped_count)
     }
 
     pub fn poll_jobs(&mut self) -> io::Result<Vec<String>> {
@@ -1389,7 +1407,7 @@ impl Shell {
         io::stderr().flush()?;
         let pid = process::spawn()?;
         if pid == 0 {
-            self.detach_interactive();
+            self.enter_subshell(true);
             self.function_depth = 0;
             self.loop_depth = 0;
             self.flow = Flow::Normal;
