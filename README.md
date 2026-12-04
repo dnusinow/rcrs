@@ -21,7 +21,9 @@ covers Ghostty, Zsh history import, and updating or uninstalling.
 
 In default rcrs mode, `~` and `~/` expand to your home directory in path
 words. For example, `path=(/usr/bin ~/bin)` sets the command search path
-and exports the colon-separated `PATH` to child processes.
+and exports the colon-separated `PATH` to child processes. Use `pushd DIR`
+to change directories and save your current location, `popd` to return,
+and `dirs` to print the directory stack.
 
 ## Interactive configuration
 

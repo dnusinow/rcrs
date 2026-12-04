@@ -1,6 +1,7 @@
 use super::process::{self, Outcome};
 use super::syntax::{self, Command, Op, Redirect, RedirectKind, Word, WordKind};
 use super::{Dialect, Error};
+mod directories;
 mod structured;
 use super::{environment, format};
 use crate::data::Value;
@@ -103,6 +104,7 @@ pub struct Shell {
     signal_handlers: HashMap<i32, libc::sighandler_t>,
     structured: Option<Structured>,
     entry_depth: usize,
+    directory_stack: Vec<PathBuf>,
 }
 
 impl Shell {
@@ -199,6 +201,7 @@ impl Shell {
             signal_handlers: HashMap::new(),
             structured: None,
             entry_depth: 0,
+            directory_stack: Vec::new(),
         };
         shell.update_status(vec![Outcome::Exit(0)]);
         shell
@@ -1826,8 +1829,10 @@ impl Shell {
                 && (name != b"echo" || self.dialect == Dialect::Rakitzis)
                 && (self.hook.is_some() && self.handler_names.contains(name)
                     || self.structured_data()
-                        && (matches!(name.as_slice(), b"data" | b"emit" | b"yield")
-                            || crate::data::operations::is_operation(name))
+                        && (matches!(
+                            name.as_slice(),
+                            b"data" | b"emit" | b"yield" | b"pushd" | b"popd" | b"dirs"
+                        ) || crate::data::operations::is_operation(name))
                     || matches!(
                         name.as_slice(),
                         b"cd"
@@ -1959,43 +1964,9 @@ impl Shell {
                 output.flush()?;
                 self.set_status(0);
             }
-            b"cd" => {
-                if args.len() > 1 {
-                    return Err(Error::eval("too many arguments to cd"));
-                }
-                let target = args
-                    .first()
-                    .cloned()
-                    .or_else(|| self.lookup(b"home")?.into_iter().next())
-                    .unwrap_or_default();
-                let path = Path::new(OsStr::from_bytes(&target));
-                let search = if path.is_absolute()
-                    || target.starts_with(b"./")
-                    || target.starts_with(b"../")
-                {
-                    vec![Vec::new()]
-                } else {
-                    self.lookup(b"cdpath").unwrap_or_else(|| vec![Vec::new()])
-                };
-                let mut success = false;
-                for dir in search {
-                    let full = Path::new(OsStr::from_bytes(&dir)).join(path);
-                    if std::env::set_current_dir(&full).is_ok() {
-                        if !dir.is_empty() && dir != b"." {
-                            if self.dialect == Dialect::Plan9Port {
-                                eprintln!("{}", full.display());
-                            } else {
-                                println!("{}", full.display());
-                            }
-                        }
-                        success = true;
-                        break;
-                    }
-                }
-                if !success {
-                    eprintln!("couldn't cd to {}", path.display());
-                }
-                self.set_status(i32::from(!success));
+            b"cd" => self.cd(args)?,
+            b"pushd" | b"popd" | b"dirs" if self.structured_data() => {
+                self.directory_stack_command(name, args)?;
             }
             b"exit" => {
                 let outcome = (!args.is_empty())

@@ -138,6 +138,21 @@ const SESSION: &[Doc] = &[
 
 const NATIVE: &[Doc] = &[
     doc(
+        "dirs",
+        "dirs",
+        "Print the current directory and saved directory stack.",
+    ),
+    doc(
+        "popd",
+        "popd",
+        "Return to the newest directory on the stack and remove it.",
+    ),
+    doc(
+        "pushd",
+        "pushd [DIRECTORY]",
+        "Change directory and save the old directory, or swap the top two directories.",
+    ),
+    doc(
         "data",
         "data SUBCOMMAND [ARG ...]",
         "Test, write, or explicitly discard structured results.",

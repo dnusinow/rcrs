@@ -126,3 +126,48 @@ fn tilde_uses_live_home_and_falls_back_to_rc_home() {
         String::from_utf8_lossy(&result.stderr).contains("HOME must contain a single pathname")
     );
 }
+
+#[test]
+fn directory_stack_shares_cd_resolution_and_survives_failed_changes() {
+    let dir = std::env::temp_dir().join(format!("rcrs-directory-stack-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let dir = dir.canonicalize().unwrap();
+    for name in ["one", "two three", "gone"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+    for dialect in ["plan9port", "rakitzis"] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .current_dir(&dir)
+            .arg(format!("--dialect={dialect}"))
+            .args(["-c", "cdpath=..; cd ./one; pushd gone && popd"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(result.stdout.is_empty(), "{result:?}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+    }
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .current_dir(&dir)
+        .args([
+            "-c",
+            "cdpath=.; if (popd) exit 1; pushd one && pushd ../'two three' && pushd && /bin/pwd; @ { popd; /bin/pwd }; dirs; popd && /bin/pwd; popd && /bin/pwd; cd gone; pushd ../one; /bin/rmdir ../gone; if (popd) exit 2; dirs; if (pushd missing) exit 3; dirs",
+        ])
+        .output()
+        .unwrap();
+    let initial = dir.display();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!(
+            "{initial}/one\n{initial}/two three\n{initial}/one\n'{initial}/two three'\n{initial}\n{initial}/two three\n{initial}\n{initial}/one\n{initial}/gone\n{initial}/one\n{initial}/gone\n"
+        )
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("popd"));
+}
