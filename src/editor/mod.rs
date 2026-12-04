@@ -9,6 +9,7 @@ mod theme_browser;
 
 pub use bindings::{BindingMap, Bindings, DEFAULT_CHORD_TIMEOUT};
 pub use help_browser::{BrowserHooks, HelpTopic, browse_help};
+pub use picker::PickerKind;
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
 pub use theme_browser::{ThemePreview, browse_themes, browse_themes_with_bindings};
@@ -110,6 +111,7 @@ editor_actions! {
     InsertLastWord, "insert-last-word", "Insert the last history argument. Repeat to use an older entry.";
     PushLine, "push-line", "Stash the current draft and restore it after the next prompt turn.";
     PickFile, "pick-file", "Search for files or directories to insert as arguments.";
+    PickDirectory, "pick-directory", "Search for a directory and change to it.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -232,7 +234,7 @@ pub trait Hooks {
     }
 
     /// Start a picker request. Its result arrives through `poll_completion`.
-    fn start_picker(&mut self, _source: &str, _cursor: usize) -> bool {
+    fn start_picker(&mut self, _kind: PickerKind, _source: &str, _cursor: usize) -> bool {
         false
     }
 
@@ -803,9 +805,31 @@ impl Editor {
                         if let Some(active) = menu.as_mut().filter(|menu| menu.picker.is_some())
                             && event != Event::End
                         {
-                            if active.picker_event(event, &mut state) {
-                                menu = None;
-                                hooks.cancel_completion();
+                            let change = match active.picker_event(event, &mut state) {
+                                picker::Effect::Stay => continue 'editing,
+                                picker::Effect::Close => None,
+                                picker::Effect::ChangeDirectory(path) => Some(path),
+                            };
+                            menu = None;
+                            hooks.cancel_completion();
+                            if let Some(path) = change {
+                                display.erase(&mut output)?;
+                                terminal.leave(&mut output)?;
+                                drop(output);
+                                let result = hooks.run_binding(
+                                    &["builtin".into(), "cd".into(), path.into()],
+                                    map,
+                                );
+                                output = io::stderr().lock();
+                                if result.as_ref().is_ok_and(|run| run.exited) {
+                                    self.kill = state.kill;
+                                    return Ok(Outcome::Eof);
+                                }
+                                terminal.resume(&mut output)?;
+                                result?;
+                                let prompt = hooks.prompt(false, state.mode());
+                                prompts[0] = prompt.left;
+                                right = prompt.right;
                             }
                             continue 'editing;
                         }
@@ -1103,10 +1127,15 @@ fn apply_editor_action(
     match action {
         Submit => return ActionEffect::Submit,
         PushLine => return ActionEffect::Stash,
-        PickFile => {
-            if hooks.start_picker(state.source(), state.cursor()) {
+        PickFile | PickDirectory => {
+            let kind = if action == PickFile {
+                PickerKind::File
+            } else {
+                PickerKind::Directory
+            };
+            if hooks.start_picker(kind, state.source(), state.cursor()) {
                 *search = None;
-                *menu = Some(CompletionMenu::picker());
+                *menu = Some(CompletionMenu::picker(kind));
             }
             return ActionEffect::None;
         }

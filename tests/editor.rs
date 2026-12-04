@@ -1137,3 +1137,60 @@ fn file_picker_replaces_a_quoted_word_and_inserts_multiple_literal_paths() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn directory_picker_changes_directory_without_replacing_the_draft() {
+    let dir = std::env::temp_dir().join(format!("rcrs-directory-picker-{}", std::process::id()));
+    let target = dir.join("pick a directory");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(dir.join("pick a file"), "").unwrap();
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-p", "-i"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(
+            b"theme use rc; prompt=(keys^'> ' ''); bind emacs alt-c editor pick-directory\r",
+        )
+        .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"/bin/pwd\x1bc").unwrap();
+        let picker = read_until(&mut tty, &mut received, "pick a directory/");
+        assert!(!String::from_utf8_lossy(&picker).contains("pick a file"));
+        tty.write_all(b"\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut output = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert_eq!(
+            output.trim(),
+            target.canonicalize().unwrap().to_str().unwrap()
+        );
+    }));
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}

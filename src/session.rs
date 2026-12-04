@@ -16,7 +16,7 @@ use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
     BindingMap, BindingRun, Bindings, Completion, Editor, EditorAction, Highlight, Hooks, Keymap,
-    Mode, Outcome, Prompt, Validation, render_prompt, terminal_viewport,
+    Mode, Outcome, PickerKind, Prompt, Validation, render_prompt, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{
@@ -756,19 +756,24 @@ impl Hooks for EditSession<'_> {
         self.session.completion_worker.borrow_mut().poll()
     }
 
-    fn start_picker(&mut self, source: &str, cursor: usize) -> bool {
-        let Some(replace) = rcrs::completion::picker_replacement(
-            source,
-            cursor,
-            self.shell.dialect(),
-            self.shell.structured_data(),
-        ) else {
+    fn start_picker(&mut self, kind: PickerKind, source: &str, cursor: usize) -> bool {
+        let replace = if kind == PickerKind::Directory {
+            Some(cursor..cursor)
+        } else {
+            rcrs::completion::picker_replacement(
+                source,
+                cursor,
+                self.shell.dialect(),
+                self.shell.structured_data(),
+            )
+        };
+        let Some(replace) = replace else {
             return false;
         };
         self.session
             .completion_worker
             .borrow_mut()
-            .start(|| Some(picker::scan(&self.context.cwd, replace)))
+            .start(|| Some(picker::scan(&self.context.cwd, kind, replace)))
             .is_ok()
     }
 

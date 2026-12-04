@@ -1,5 +1,5 @@
 use rcrs::completion::check_cancellation;
-use rcrs::editor::{Choice, Completion};
+use rcrs::editor::{Choice, Completion, PickerKind};
 use std::collections::VecDeque;
 use std::fs;
 use std::ops::Range;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const LIMIT: usize = 1000;
 const SCAN_LIMIT: usize = 4000;
 
-pub(super) fn scan(cwd: &Path, replace: Range<usize>) -> Completion {
+pub(super) fn scan(cwd: &Path, kind: PickerKind, replace: Range<usize>) -> Completion {
     let mut pending = VecDeque::from([PathBuf::new()]);
     let mut choices = Vec::new();
     let mut visited = 0;
@@ -36,9 +36,16 @@ pub(super) fn scan(cwd: &Path, replace: Range<usize>) -> Completion {
             if is_directory {
                 pending.push_back(path.clone());
             }
+            if kind == PickerKind::Directory && !is_directory && !entry.path().is_dir() {
+                continue;
+            }
             choices.push(Choice {
-                value: value.to_owned(),
-                display: if is_directory {
+                value: if kind == PickerKind::Directory {
+                    format!("./{value}")
+                } else {
+                    value.to_owned()
+                },
+                display: if is_directory || kind == PickerKind::Directory {
                     format!("{value}/")
                 } else {
                     value.to_owned()

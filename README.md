@@ -73,6 +73,8 @@ Bind `editor pick-file` to search for paths while editing, for example
 `bind emacs alt-i editor pick-file`. Type to filter, use the arrows to move,
 and press Tab to mark multiple paths. Enter inserts the selected paths as
 shell arguments. Escape closes the picker and restores your draft.
+Bind `editor pick-directory` to change directories while preserving the
+draft, for example `bind emacs alt-c editor pick-directory`.
 
 To import Zsh history once, run `rcrs --import-zsh-history "$HOME/.zsh_history"`
 from Zsh. The import preserves commands as written, including multiline
