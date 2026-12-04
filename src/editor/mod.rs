@@ -104,6 +104,7 @@ editor_actions! {
     BackwardKillWord, "backward-kill-word", "Save and delete the previous word.";
     DeletePathComponent, "delete-path-component", "Cut the previous path component.";
     Yank, "yank", "Insert the last killed text.";
+    YankPop, "yank-pop", "Replace the last yank with an older cut.";
     TransposeChars, "transpose-chars", "Swap neighboring characters.";
     TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
     Undo, "undo", "Undo the last buffer edit.";
@@ -321,12 +322,18 @@ struct Snapshot {
     cursor: usize,
 }
 
+struct YankCycle {
+    range: Range<usize>,
+    index: usize,
+}
+
 pub struct State {
     text: String,
     cursor: usize,
     mode: Mode,
     undo: Vec<Snapshot>,
-    kill: String,
+    kill_ring: VecDeque<String>,
+    yank_cycle: Option<YankCycle>,
 }
 
 impl State {
@@ -339,7 +346,8 @@ impl State {
                 Keymap::Vi => Mode::ViInsert,
             },
             undo: Vec::new(),
-            kill: String::new(),
+            kill_ring: VecDeque::new(),
+            yank_cycle: None,
         }
     }
 
@@ -376,6 +384,7 @@ impl State {
     }
 
     fn undo(&mut self) {
+        self.yank_cycle = None;
         if let Some(snapshot) = self.undo.pop() {
             self.restore(snapshot);
         }
@@ -517,6 +526,7 @@ impl State {
     }
 
     fn replace(&mut self, range: Range<usize>, value: &str) {
+        self.yank_cycle = None;
         self.record();
         self.cursor = range.start + value.len();
         self.text.replace_range(range, value);
@@ -553,7 +563,10 @@ impl State {
 
     fn kill(&mut self, range: Range<usize>) {
         if !range.is_empty() {
-            self.kill = self.text[range.clone()].to_owned();
+            const MAX_KILLS: usize = 16;
+            self.kill_ring
+                .push_front(self.text[range.clone()].to_owned());
+            self.kill_ring.truncate(MAX_KILLS);
             self.replace(range, "");
         }
     }
@@ -576,7 +589,28 @@ impl State {
     }
 
     fn yank(&mut self) {
-        self.insert(&self.kill.clone());
+        let cursor = self.cursor;
+        self.yank_from_ring(cursor..cursor, 0);
+    }
+
+    fn yank_pop(&mut self) {
+        if self.kill_ring.len() > 1
+            && let Some(cycle) = self.yank_cycle.take()
+        {
+            let index = (cycle.index + 1) % self.kill_ring.len();
+            self.yank_from_ring(cycle.range, index);
+        }
+    }
+
+    fn yank_from_ring(&mut self, range: Range<usize>, index: usize) {
+        if let Some(text) = self.kill_ring.get(index).cloned() {
+            let start = range.start;
+            self.replace(range, &text);
+            self.yank_cycle = Some(YankCycle {
+                range: start..start + text.len(),
+                index,
+            });
+        }
     }
 
     pub fn apply_completion(&mut self, completion: &Completion, index: usize) {
@@ -805,7 +839,7 @@ impl CompletionMenu {
 
 pub struct Editor {
     keymap: Keymap,
-    kill: String,
+    kill_ring: VecDeque<String>,
     bindings: bindings::Bindings,
     stashed: Vec<(State, History)>,
 }
@@ -814,7 +848,7 @@ impl Editor {
     pub fn new(keymap: Keymap) -> Self {
         Self {
             keymap,
-            kill: String::new(),
+            kill_ring: VecDeque::new(),
             bindings: bindings::Bindings::default(),
             stashed: Vec::new(),
         }
@@ -838,7 +872,7 @@ impl Editor {
             .stashed
             .pop()
             .unwrap_or_else(|| (State::new(self.keymap), History::default()));
-        state.kill = std::mem::take(&mut self.kill);
+        state.kill_ring = std::mem::take(&mut self.kill_ring);
         let mut search = None::<Search>;
         let mut menu = None::<CompletionMenu>;
         let mut delete_pending = false;
@@ -990,7 +1024,7 @@ impl Editor {
                                 );
                                 output = io::stderr().lock();
                                 if result.as_ref().is_ok_and(|run| run.exited) {
-                                    self.kill = state.kill;
+                                    self.kill_ring = state.kill_ring;
                                     return Ok(Outcome::Eof);
                                 }
                                 terminal.resume(&mut output)?;
@@ -1041,6 +1075,7 @@ impl Editor {
                                 ..BindingRun::default()
                             }
                         } else {
+                            state.yank_cycle = None;
                             display.erase(&mut output)?;
                             terminal.leave(&mut output)?;
                             drop(output);
@@ -1052,7 +1087,7 @@ impl Editor {
                             result?
                         };
                         if run.exited {
-                            self.kill = state.kill;
+                            self.kill_ring = state.kill_ring;
                             return Ok(Outcome::Eof);
                         }
                         if run.refresh {
@@ -1139,11 +1174,11 @@ impl Editor {
                                 }
                                 ActionEffect::Stash => {
                                     if !state.text.is_empty() {
-                                        let kill = std::mem::take(&mut state.kill);
+                                        let kill = std::mem::take(&mut state.kill_ring);
                                         let draft =
                                             std::mem::replace(&mut state, State::new(self.keymap));
                                         self.stashed.push((draft, History::default()));
-                                        state.kill = kill;
+                                        state.kill_ring = kill;
                                         history = History::default();
                                         delete_pending = false;
                                         search = None;
@@ -1155,7 +1190,7 @@ impl Editor {
                                 }
                             };
                             if let Some(outcome) = outcome {
-                                self.kill = state.kill;
+                                self.kill_ring = state.kill_ring;
                                 return Ok(outcome);
                             }
                         }
@@ -1164,6 +1199,7 @@ impl Editor {
                 }
             };
             history.last_word = None;
+            state.yank_cycle = None;
             match event {
                 Event::Ctrl(b'z') => {
                     display.erase(&mut output)?;
@@ -1174,12 +1210,12 @@ impl Editor {
                     display.erase(&mut output)?;
                     write!(output, "^C\r\n")?;
                     output.flush()?;
-                    self.kill = state.kill;
+                    self.kill_ring = state.kill_ring;
                     return Ok(Outcome::Interrupted);
                 }
                 Event::End => {
                     display.finish(&mut output)?;
-                    self.kill = state.kill;
+                    self.kill_ring = state.kill_ring;
                     return Ok(Outcome::Eof);
                 }
                 _ => {}
@@ -1257,13 +1293,13 @@ impl Editor {
             match event {
                 Event::Enter => {
                     if let Some(outcome) = submit(&mut state, &mut display, &mut output, hooks)? {
-                        self.kill = state.kill;
+                        self.kill_ring = state.kill_ring;
                         return Ok(outcome);
                     }
                 }
                 Event::Ctrl(b'd') if state.text.is_empty() => {
                     display.erase(&mut output)?;
-                    self.kill = state.kill;
+                    self.kill_ring = state.kill_ring;
                     return Ok(Outcome::Eof);
                 }
                 Event::Tab if state.mode != Mode::ViNormal => {
@@ -1343,6 +1379,9 @@ fn apply_editor_action(
     hooks: &mut impl Hooks,
 ) -> ActionEffect {
     use EditorAction::*;
+    if action != YankPop {
+        state.yank_cycle = None;
+    }
     if action != InsertLastWord {
         history.last_word = None;
     }
@@ -1396,6 +1435,7 @@ fn apply_editor_action(
         KillWord => state.kill(state.cursor..state.word_forward()),
         BackwardKillWord => state.kill(state.word_back()..state.cursor),
         Yank => state.yank(),
+        YankPop => state.yank_pop(),
         DeletePathComponent => {
             let context = hooks.word_context(state.source(), state.cursor());
             state.delete_path_component(context);
@@ -1726,4 +1766,21 @@ fn delete_path_component_preserves_the_directory_and_quotes() {
         state.delete_path_component(context);
         assert_eq!(state.source(), expected);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn yank_pop_cycles_and_each_replacement_can_be_undone() {
+    let mut state = State::new(Keymap::Emacs);
+    state.load("older newer".into());
+    state.kill(0..6);
+    state.kill(0..5);
+    state.yank();
+    assert_eq!(state.source(), "newer");
+    state.yank_pop();
+    assert_eq!(state.source(), "older ");
+    state.undo();
+    assert_eq!(state.source(), "newer");
+    state.yank_pop();
+    assert_eq!(state.source(), "newer");
 }

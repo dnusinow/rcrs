@@ -16,6 +16,7 @@ effective maps, and suspending a draft while a bound command runs.
 - Alt-H invokes `editor help-at-cursor`. Show a help page for the command in the active pipeline or block segment. Use `man` for external executables. Return to the draft with its cursor unchanged.
 - In the Emacs map, Ctrl-T transposes neighboring graphemes and Alt-T transposes adjacent shell arguments with their original quoting and separators.
 - Alt-/ cuts one component of a path, leaving its parent directory in the draft.
+- Ctrl-Y inserts the latest cut. Alt-Y replaces it with an older entry from the session kill ring.
 - Acquire raw input mode only while editing, restore terminal settings on suspension, exit and foreground handoff, and redraw when [job notifications](job-control.md) arrive. Nonterminal invocation uses the script entry point. Consume styled [prompt segments](themes.md) and parser spans for syntax highlighting.
 
 ## Implementation and acceptance
