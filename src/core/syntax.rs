@@ -517,6 +517,56 @@ pub fn last_argument(source: &str, dialect: Dialect, structured_data: bool) -> O
     source.get(argument(&command)?.span.clone())
 }
 
+/// Find two adjacent arguments around the cursor for a source-preserving edit.
+pub fn adjacent_arguments(
+    source: &str,
+    cursor: usize,
+    dialect: Dialect,
+    structured_data: bool,
+) -> Option<(Range<usize>, Range<usize>)> {
+    let command = parse_with_data(source.as_bytes(), dialect, structured_data).ok()?;
+    in_simple_command(&command, &|words| {
+        let arguments = words.get(1..)?;
+        let right = arguments.iter().position(|word| cursor <= word.span.end)?;
+        let right = if right == 0 { 1 } else { right };
+        let left = &arguments[right - 1].span;
+        let right = &arguments.get(right)?.span;
+        if cursor < left.start || cursor > right.end {
+            return None;
+        }
+        source
+            .get(left.end..right.start)?
+            .bytes()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
+            .then(|| (left.clone(), right.clone()))
+    })
+}
+
+fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>) -> Option<T> {
+    let visit = |command| in_simple_command(command, find);
+    match command {
+        Command::Simple(words, _) => find(words),
+        Command::List(commands) | Command::Switch(_, commands) => commands.iter().find_map(visit),
+        Command::And(left, right)
+        | Command::Or(left, right)
+        | Command::Pipe(left, _, _, right)
+        | Command::DataPipe(left, right)
+        | Command::While(left, right) => visit(left).or_else(|| visit(right)),
+        Command::If(condition, yes, no) => visit(condition)
+            .or_else(|| visit(yes))
+            .or_else(|| no.as_deref().and_then(visit)),
+        Command::Assign(_, _, Some(body))
+        | Command::Redirect(body, _)
+        | Command::IfNot(body)
+        | Command::For(_, _, body)
+        | Command::Function(_, Some(body))
+        | Command::Not(body)
+        | Command::Subshell(body)
+        | Command::Background(body) => visit(body),
+        _ => None,
+    }
+}
+
 pub(super) fn parse(source: &[u8], dialect: Dialect) -> Result<Command, Error> {
     parse_with_data(source, dialect, false)
 }
@@ -1468,5 +1518,19 @@ mod structured_tests {
                     if matches!(&name.kind, WordKind::Literal(text, false) if text == b"lam")
             ));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn transpose_argument_spans_do_not_cross_redirections_or_pipes() {
+    let source = "echo 'first arg'   second >/tmp/output third | echo final";
+    let cursor = source.find("second").unwrap();
+    let (first, second) = adjacent_arguments(source, cursor, Dialect::Plan9Port, true).unwrap();
+    assert_eq!(&source[first], "'first arg'");
+    assert_eq!(&source[second], "second");
+    for word in ["/tmp/output", "third", "final"] {
+        let cursor = source.find(word).unwrap() + 1;
+        assert!(adjacent_arguments(source, cursor, Dialect::Plan9Port, true).is_none());
     }
 }

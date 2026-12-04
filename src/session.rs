@@ -801,6 +801,19 @@ impl Hooks for EditSession<'_> {
         core::syntax::last_argument(source, self.shell.dialect(), self.shell.structured_data())
     }
 
+    fn argument_pair(
+        &self,
+        source: &str,
+        cursor: usize,
+    ) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        core::syntax::adjacent_arguments(
+            source,
+            cursor,
+            self.shell.dialect(),
+            self.shell.structured_data(),
+        )
+    }
+
     fn suggestion(&self, prefix: &str) -> Option<&str> {
         self.history.suggestion(prefix, Some(&self.context.cwd))
     }

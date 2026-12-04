@@ -103,6 +103,8 @@ editor_actions! {
     KillWord, "kill-word", "Save and delete the following word.";
     BackwardKillWord, "backward-kill-word", "Save and delete the previous word.";
     Yank, "yank", "Insert the last killed text.";
+    TransposeChars, "transpose-chars", "Swap neighboring characters.";
+    TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
     Undo, "undo", "Undo the last buffer edit.";
     HistoryPrevious, "history-previous", "Move to an older command.";
     HistoryNext, "history-next", "Move to a newer command.";
@@ -282,6 +284,15 @@ pub trait Hooks {
         crate::core::syntax::last_argument(source, crate::core::Dialect::Plan9Port, true)
     }
 
+    fn argument_pair(&self, source: &str, cursor: usize) -> Option<(Range<usize>, Range<usize>)> {
+        crate::core::syntax::adjacent_arguments(
+            source,
+            cursor,
+            crate::core::Dialect::Plan9Port,
+            true,
+        )
+    }
+
     fn suggestion(&self, _prefix: &str) -> Option<&str> {
         None
     }
@@ -426,6 +437,40 @@ impl State {
             .nth(column)
             .map_or(destination.end, |(offset, _)| destination.start + offset);
         true
+    }
+
+    fn transpose_chars(&mut self) {
+        let start = self.line_start();
+        let end = self.line_end();
+        let middle = if self.cursor == end {
+            self.previous()
+        } else {
+            self.cursor
+        };
+        if middle <= start {
+            return;
+        }
+        let mut boundaries = self.text[start..end]
+            .grapheme_indices(true)
+            .map(|(index, _)| start + index)
+            .chain([end]);
+        let left = boundaries
+            .by_ref()
+            .take_while(|&index| index < middle)
+            .last()
+            .unwrap();
+        let right = boundaries.next().unwrap_or(end);
+        self.transpose(left..middle, middle..right);
+    }
+
+    fn transpose(&mut self, left: Range<usize>, right: Range<usize>) {
+        let value = format!(
+            "{}{}{}",
+            &self.text[right.clone()],
+            &self.text[left.end..right.start],
+            &self.text[left.clone()]
+        );
+        self.replace(left.start..right.end, &value);
     }
 
     fn word_back(&self) -> usize {
@@ -1330,6 +1375,12 @@ fn apply_editor_action(
         BackwardKillWord => state.kill(state.word_back()..state.cursor),
         Yank => state.yank(),
         Undo => state.undo(),
+        TransposeChars => state.transpose_chars(),
+        TransposeArguments => {
+            if let Some((left, right)) = hooks.argument_pair(state.source(), state.cursor()) {
+                state.transpose(left, right);
+            }
+        }
         HistoryPrevious | HistoryNext => {
             if let Some(search) = search {
                 search.navigate(action == HistoryNext);
@@ -1618,4 +1669,15 @@ fn vi(state: &mut State, pending: &mut bool, event: input::Event) {
         Event::Escape => *pending = false,
         other => insert_mode(state, other),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn transpose_uses_whole_graphemes() {
+    let mut state = State::new(Keymap::Emacs);
+    state.insert("a\u{301}b");
+    state.transpose_chars();
+    assert_eq!(state.source(), "ba\u{301}");
+    state.undo();
+    assert_eq!(state.source(), "a\u{301}b");
 }

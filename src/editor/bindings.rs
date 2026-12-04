@@ -325,7 +325,7 @@ impl Bindings {
             BindingMatch::Unbound => exact
                 .cloned()
                 .or_else(|| self.legacy_command(map, sequence))
-                .or_else(|| interactive_shortcut(map, sequence))
+                .or_else(|| builtin_shortcut(map, sequence))
                 .map_or(BindingMatch::Unbound, BindingMatch::Command),
             prefix => prefix,
         }
@@ -347,7 +347,7 @@ impl Bindings {
             .get(&(map, sequence.to_vec()))
             .map(|entry| entry.command.clone())
             .or_else(|| self.legacy_command(map, &sequence))
-            .or_else(|| interactive_shortcut(map, &sequence))
+            .or_else(|| builtin_shortcut(map, &sequence))
         {
             Some(command) => Dispatch::Command(command),
             None => Dispatch::Key(sequence.into_iter().next().unwrap()),
@@ -685,7 +685,7 @@ fn binding_value(
     ])
 }
 
-fn interactive_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>> {
+fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>> {
     if !map.is_base() {
         return None;
     }
@@ -696,6 +696,8 @@ fn interactive_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsStr
         [Event::AltRight] => "directory-forward",
         [Event::Alt(b'e')] => "edit-buffer",
         [Event::Alt(b'h')] => "help-at-cursor",
+        [Event::Ctrl(b't')] if map == BindingMap::Emacs => "transpose-chars",
+        [Event::Alt(b't')] if map == BindingMap::Emacs => "transpose-arguments",
         _ => return None,
     };
     Some(editor_command(action))
@@ -764,7 +766,15 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("p", "vi-yank-after"),
     ];
     match map {
-        BindingMap::Emacs => [common, inserts].concat(),
+        BindingMap::Emacs => [
+            common,
+            inserts,
+            &[
+                ("ctrl-t", "transpose-chars"),
+                ("alt-t", "transpose-arguments"),
+            ],
+        ]
+        .concat(),
         BindingMap::ViInsert => [common, inserts, &[("escape", "vi-normal")]].concat(),
         BindingMap::ViNormal => [common, normal].concat(),
         BindingMap::Completion => vec![
