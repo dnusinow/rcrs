@@ -102,6 +102,8 @@ editor_actions! {
     BackwardKillLine, "backward-kill-line", "Save and delete to the beginning of the line.";
     KillWord, "kill-word", "Save and delete the following word.";
     BackwardKillWord, "backward-kill-word", "Save and delete the previous word.";
+    SetMark, "set-mark", "Toggle a mark at the cursor for a selection.";
+    QuoteRegion, "quote-region", "Quote the selected text as one rc word.";
     DeletePathComponent, "delete-path-component", "Cut the previous path component.";
     Yank, "yank", "Insert the last killed text.";
     YankPop, "yank-pop", "Replace the last yank with an older cut.";
@@ -320,6 +322,7 @@ pub trait Hooks {
 struct Snapshot {
     text: String,
     cursor: usize,
+    mark: Option<usize>,
 }
 
 struct YankCycle {
@@ -332,6 +335,7 @@ pub struct State {
     cursor: usize,
     mode: Mode,
     undo: Vec<Snapshot>,
+    mark: Option<usize>,
     kill_ring: VecDeque<String>,
     yank_cycle: Option<YankCycle>,
 }
@@ -346,6 +350,7 @@ impl State {
                 Keymap::Vi => Mode::ViInsert,
             },
             undo: Vec::new(),
+            mark: None,
             kill_ring: VecDeque::new(),
             yank_cycle: None,
         }
@@ -367,12 +372,14 @@ impl State {
         Snapshot {
             text: self.text.clone(),
             cursor: self.cursor,
+            mark: self.mark,
         }
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
         self.text = snapshot.text;
         self.cursor = snapshot.cursor;
+        self.mark = snapshot.mark;
     }
 
     fn record(&mut self) {
@@ -528,6 +535,7 @@ impl State {
     fn replace(&mut self, range: Range<usize>, value: &str) {
         self.yank_cycle = None;
         self.record();
+        self.mark = None;
         self.cursor = range.start + value.len();
         self.text.replace_range(range, value);
         // Combining marks may have joined the inserted text to a neighbor.
@@ -588,6 +596,18 @@ impl State {
         }
     }
 
+    fn selection(&self) -> Option<Range<usize>> {
+        let mark = self.mark.filter(|&mark| mark != self.cursor)?;
+        Some(mark.min(self.cursor)..mark.max(self.cursor))
+    }
+
+    fn quote_region(&mut self) {
+        if let Some(range) = self.selection() {
+            let content = format!("'{}'", self.text[range.clone()].replace('\'', "''"));
+            self.replace(range, &content);
+        }
+    }
+
     fn yank(&mut self) {
         let cursor = self.cursor;
         self.yank_from_ring(cursor..cursor, 0);
@@ -629,6 +649,7 @@ impl State {
     }
 
     fn load(&mut self, text: String) {
+        self.mark = None;
         self.cursor = text.len();
         self.text = text;
     }
@@ -921,7 +942,11 @@ impl Editor {
                     line.clone_from(&current[0]);
                 }
             }
-            let highlights = hooks.highlight(state.source());
+            let mut highlights = hooks.highlight(state.source());
+            if let Some(range) = state.selection() {
+                let style = hooks.style("selection").unwrap_or_else(|| "\x1b[7m".into());
+                highlights.insert(0, Highlight { range, style });
+            }
             let menu_styles = if menu.is_some() {
                 (
                     hooks.style("completion_selected"),
@@ -1313,6 +1338,7 @@ impl Editor {
                     search = Some(Search::new(hooks.history()));
                 }
                 Event::Paste(text) => state.insert(&text),
+                Event::Ctrl(b'g') if state.mark.is_some() => state.mark = None,
                 other if state.mode == Mode::ViNormal => {
                     vi(&mut state, &mut delete_pending, other);
                 }
@@ -1436,6 +1462,8 @@ fn apply_editor_action(
         BackwardKillWord => state.kill(state.word_back()..state.cursor),
         Yank => state.yank(),
         YankPop => state.yank_pop(),
+        SetMark => state.mark = state.mark.is_none().then_some(state.cursor),
+        QuoteRegion => state.quote_region(),
         DeletePathComponent => {
             let context = hooks.word_context(state.source(), state.cursor());
             state.delete_path_component(context);
@@ -1783,4 +1811,19 @@ fn yank_pop_cycles_and_each_replacement_can_be_undone() {
     assert_eq!(state.source(), "newer");
     state.yank_pop();
     assert_eq!(state.source(), "newer");
+}
+
+#[cfg(test)]
+#[test]
+fn quote_region_doubles_apostrophes_and_is_undoable() {
+    let mut state = State::new(Keymap::Emacs);
+    state.load("echo Sam's notes".into());
+    state.mark = Some(state.cursor());
+    state.cursor = 5;
+    state.quote_region();
+    assert_eq!(state.source(), "echo 'Sam''s notes'");
+    assert!(state.selection().is_none());
+    state.undo();
+    assert_eq!(state.source(), "echo Sam's notes");
+    assert_eq!(state.selection(), Some(5..16));
 }
