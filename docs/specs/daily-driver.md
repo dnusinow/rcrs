@@ -53,6 +53,9 @@ environment forwarding and terminfo setup.
 
 ## Next releases
 
+The [shell quality-of-life spec](quality-of-life.md) defines the next
+navigation and editor features, including home paths and the directory stack.
+
 - Add a file and directory picker that inserts an rc-quoted path into
   the buffer. Reuse the filtering and navigation interaction from history.
 - Add directory-change hooks for directory jumping and project environment

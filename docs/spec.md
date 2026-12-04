@@ -11,6 +11,7 @@
 - [Programmable prompt themes](specs/programmable-themes.md)
 - [Completion](specs/completion.md)
 - [Daily-driver roadmap](specs/daily-driver.md)
+- [Shell quality of life](specs/quality-of-life.md)
 - [Structured values and data readers](specs/structured-values.md)
 - [Data access, collection operations, and data pipes](specs/data-operations.md)
 - [Type inspection and conversion](specs/data-types.md)
