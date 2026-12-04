@@ -814,6 +814,15 @@ impl Hooks for EditSession<'_> {
         )
     }
 
+    fn word_context(&self, source: &str, cursor: usize) -> Option<rcrs::completion::Context> {
+        rcrs::completion::context_with_mode(
+            source,
+            cursor,
+            self.shell.dialect(),
+            self.shell.structured_data(),
+        )
+    }
+
     fn suggestion(&self, prefix: &str) -> Option<&str> {
         self.history.suggestion(prefix, Some(&self.context.cwd))
     }

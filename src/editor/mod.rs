@@ -102,6 +102,7 @@ editor_actions! {
     BackwardKillLine, "backward-kill-line", "Save and delete to the beginning of the line.";
     KillWord, "kill-word", "Save and delete the following word.";
     BackwardKillWord, "backward-kill-word", "Save and delete the previous word.";
+    DeletePathComponent, "delete-path-component", "Cut the previous path component.";
     Yank, "yank", "Insert the last killed text.";
     TransposeChars, "transpose-chars", "Swap neighboring characters.";
     TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
@@ -291,6 +292,10 @@ pub trait Hooks {
             crate::core::Dialect::Plan9Port,
             true,
         )
+    }
+
+    fn word_context(&self, source: &str, cursor: usize) -> Option<crate::completion::Context> {
+        crate::completion::context(source, cursor, crate::core::Dialect::Plan9Port)
     }
 
     fn suggestion(&self, _prefix: &str) -> Option<&str> {
@@ -550,6 +555,23 @@ impl State {
         if !range.is_empty() {
             self.kill = self.text[range.clone()].to_owned();
             self.replace(range, "");
+        }
+    }
+
+    fn delete_path_component(&mut self, context: Option<crate::completion::Context>) {
+        let Some(context) = context else { return };
+        let word = &self.text[context.replace.start..self.cursor];
+        let closes_quote = context.quoted
+            && self.cursor == context.replace.end
+            && word.bytes().rev().take_while(|&byte| byte == b'\'').count() % 2 == 1;
+        let end = self.cursor - usize::from(closes_quote);
+        let prefix = &self.text[context.replace.start..end];
+        if let Some(slash) = prefix.trim_end_matches('/').rfind('/') {
+            let mut start = context.replace.start + slash + 1;
+            if closes_quote && self.text[start..end].starts_with('\'') {
+                start += 1;
+            }
+            self.kill(start..end);
         }
     }
 
@@ -1374,6 +1396,10 @@ fn apply_editor_action(
         KillWord => state.kill(state.cursor..state.word_forward()),
         BackwardKillWord => state.kill(state.word_back()..state.cursor),
         Yank => state.yank(),
+        DeletePathComponent => {
+            let context = hooks.word_context(state.source(), state.cursor());
+            state.delete_path_component(context);
+        }
         Undo => state.undo(),
         TransposeChars => state.transpose_chars(),
         TransposeArguments => {
@@ -1680,4 +1706,24 @@ fn transpose_uses_whole_graphemes() {
     assert_eq!(state.source(), "ba\u{301}");
     state.undo();
     assert_eq!(state.source(), "a\u{301}b");
+}
+
+#[cfg(test)]
+#[test]
+fn delete_path_component_preserves_the_directory_and_quotes() {
+    let mut state = State::new(Keymap::Emacs);
+    for (source, expected) in [
+        ("cat src/editor/input.rs", "cat src/editor/"),
+        ("cat '/a b/input.rs'", "cat '/a b/'"),
+        ("cat /", "cat /"),
+    ] {
+        state.load(source.into());
+        let context = crate::completion::context(
+            state.source(),
+            state.cursor(),
+            crate::core::Dialect::Plan9Port,
+        );
+        state.delete_path_component(context);
+        assert_eq!(state.source(), expected);
+    }
 }
