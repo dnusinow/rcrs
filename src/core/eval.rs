@@ -230,6 +230,25 @@ impl Shell {
             .map(|values| values.into_iter().map(OsString::from_vec).collect())
     }
 
+    /// The live home-directory value used by native home path expansion.
+    pub fn home_path(&self) -> Result<Option<OsString>, Error> {
+        let home_error = || Error::eval("HOME must contain a single pathname");
+        let words = match self.lookup_slots(b"HOME") {
+            Some(slots) => structured::byte_arguments(&slots).map_err(|_| home_error())?,
+            None => self.lookup(b"HOME").unwrap_or_default(),
+        };
+        let home = match words.as_slice() {
+            [] => None,
+            [word] if word.is_empty() => None,
+            [word] => Some(word.clone()),
+            _ => return Err(home_error()),
+        };
+        Ok(home
+            .or_else(|| self.lookup(b"home")?.into_iter().next())
+            .filter(|word| !word.is_empty())
+            .map(OsString::from_vec))
+    }
+
     pub fn status(&self) -> i32 {
         self.status
     }
@@ -1134,6 +1153,12 @@ impl Shell {
     fn expand(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
         let fields = match &word.kind {
             WordKind::Literal(text, quoted) => vec![Field::new(text.clone(), !quoted)],
+            WordKind::Home(suffix) => {
+                let prefix = self
+                    .home_path()?
+                    .map_or_else(|| b"~".to_vec(), OsStringExt::into_vec);
+                vec![Field::new(prefix, false).concat(Field::new(suffix.clone(), true))]
+            }
             WordKind::List(words) if self.structured_data() => {
                 let arguments = self.typed_arguments(words)?;
                 vec![Field::typed(structured::list_value(arguments))]

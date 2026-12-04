@@ -172,7 +172,18 @@ pub fn lex_with_data(
             b'^' => Op::Concat,
             b'!' => Op::Not,
             b'@' => Op::Subshell,
-            b'~' => Op::Match,
+            b'~' if !(structured_data
+                && starts_shell_word(&tokens, start)
+                && (next == Some(b'/')
+                    || tokens.last().is_some_and(|token| {
+                        matches!(
+                            &token.kind,
+                            TokenKind::Redirect(redirect) if redirect.kind == RedirectKind::Here
+                        )
+                    }))) =>
+            {
+                Op::Match
+            }
             b'$' => {
                 var = true;
                 match next {
@@ -438,6 +449,7 @@ pub(super) struct Word {
 #[derive(Clone, Debug)]
 pub(super) enum WordKind {
     Literal(Vec<u8>, bool),
+    Home(Vec<u8>),
     Data(Value),
     Lambda(Box<Command>),
     Words(Box<Command>),
@@ -984,7 +996,22 @@ impl Parser<'_> {
     }
 
     fn word(&mut self) -> Result<Word, Error> {
+        let match_token = self.peek() == Some(&TokenKind::Op(Op::Match));
         let mut word = self.atom(true)?;
+        if self.structured_data {
+            if match_token
+                && !(self.can_word()
+                    && self.span().start == word.span.end
+                    && self.peek() != Some(&TokenKind::Op(Op::LeftParen)))
+            {
+                word.kind = WordKind::Home(Vec::new());
+            } else if let WordKind::Literal(path, false) = &word.kind
+                && let Some(suffix) = path.strip_prefix(b"~")
+                && suffix.starts_with(b"/")
+            {
+                word.kind = WordKind::Home(suffix.to_vec());
+            }
+        }
         loop {
             if !self.take(Op::Concat)
                 && !(self.can_word()

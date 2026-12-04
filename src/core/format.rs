@@ -64,6 +64,10 @@ impl Formatter {
         match &word.kind {
             WordKind::Literal(bytes, true) => self.append(&quote_literal(bytes)),
             WordKind::Literal(bytes, false) => self.append(bytes),
+            WordKind::Home(suffix) => {
+                self.append(b"~");
+                self.append(suffix);
+            }
             WordKind::Data(value) => self.append(
                 crate::data::encode("rcrs", value)
                     .expect("parsed data literal can be printed in native syntax")

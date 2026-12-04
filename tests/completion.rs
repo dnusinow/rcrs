@@ -318,3 +318,16 @@ fn pinned_git_bash_definition_matches_native_candidates() {
         eprintln!("{input}: adapter elapsed {elapsed:?}");
     }
 }
+
+#[test]
+fn completes_home_paths_without_quoting_the_tilde() {
+    let env = Environment {
+        home: Some(std::env::current_dir().unwrap()),
+        ..Environment::default()
+    };
+    let registry = Registry::default();
+    let line = "echo ~/Cargo.to";
+    let completion = registry.complete(line, line.len(), &env).unwrap();
+    assert_eq!(completion.replace, 5..line.len());
+    assert_eq!(completion.choices[0].value, "~/Cargo.toml ");
+}

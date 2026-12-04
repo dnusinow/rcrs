@@ -31,7 +31,7 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
         && matches!(ctx.command.as_deref(), Some("git" | "ssh" | "scp"))
 }
 
-pub(super) fn candidates(ctx: &Context, env: &Environment) -> Vec<Candidate> {
+pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> Vec<Candidate> {
     let Some(script) = script(ctx) else {
         return Vec::new();
     };
@@ -99,7 +99,7 @@ pub(super) fn candidates(ctx: &Context, env: &Environment) -> Vec<Candidate> {
                 return Some(0);
             }
             ("comp-paths", []) => {
-                result.extend(paths(&ctx, &env));
+                result.extend(paths(&ctx, &env, home_path));
                 return Some(0);
             }
             ("comp-run", [delimiter @ ("line" | "nul"), program, args @ ..]) => {

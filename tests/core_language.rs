@@ -84,3 +84,45 @@ fn escaped_newline_requires_input_for_the_following_line() {
         check(b"echo text \\\nmore", dialect).unwrap();
     }
 }
+
+#[test]
+fn tilde_expands_in_native_home_paths_and_path_lists() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let command = |script: &str, compat: bool| {
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            cmd.arg(format!("--dialect={dialect}"));
+            if compat {
+                cmd.arg("--rc-compat");
+            }
+            cmd.env("HOME", "/home/my user")
+                .args(["-c", script])
+                .output()
+                .unwrap()
+        };
+        let result = command(
+            "path=(/usr/bin ~/bin); /usr/bin/printenv PATH; /bin/echo ~ ~^'/My Notes' ~/notes '~/notes' a/~ ~someone; ~ /usr/bin /usr/*",
+            false,
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            b"/usr/bin:/home/my user/bin\n/home/my user /home/my user/My Notes /home/my user/notes ~/notes a/~ ~someone\n"
+        );
+        let result = command("/bin/echo ~/notes ~", true);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"~/notes ~\n");
+    }
+}
+
+#[test]
+fn tilde_uses_live_home_and_falls_back_to_rc_home() {
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-c", "home=(/rc /ignored); HOME=(); /bin/echo ~/src; HOME=/live /bin/echo ~; home=(); /bin/echo ~/src; HOME=(/a /b); /bin/echo ~"])
+        .output()
+        .unwrap();
+    assert_eq!(result.stdout, b"/rc/src\n/live\n~/src\n");
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("HOME must contain a single pathname")
+    );
+}

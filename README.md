@@ -19,6 +19,10 @@ If your shell cannot find `rcrs`, try `$HOME/.cargo/bin/rcrs` or add
 Cargo’s binary directory to `PATH`. The [setup guide](docs/specs/trial.md)
 covers Ghostty, Zsh history import, and updating or uninstalling.
 
+In default rcrs mode, `~` and `~/` expand to your home directory in path
+words. For example, `path=(/usr/bin ~/bin)` sets the command search path
+and exports the colon-separated `PATH` to child processes.
+
 ## Interactive configuration
 
 See the [daily-driver trial guide](docs/specs/trial.md) to try rcrs alongside

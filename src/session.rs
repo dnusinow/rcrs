@@ -725,7 +725,11 @@ impl Hooks for EditSession<'_> {
         let builtins = crate::help::builtin_names(self.shell, true);
         let environment = Environment {
             cwd: self.context.cwd.clone(),
-            home: self.context.home.clone(),
+            home: if self.shell.structured_data() {
+                self.shell.home_path().ok().flatten().map(PathBuf::from)
+            } else {
+                self.context.home.clone()
+            },
             path: self.shell.variable(b"path").unwrap_or_default(),
             functions: self
                 .shell

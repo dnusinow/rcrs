@@ -328,8 +328,8 @@ impl Candidate {
         }
     }
 
-    fn choice(self, trailing_space: bool, position: Position) -> Choice {
-        let mut value = quote_candidate(&self.value, position);
+    fn choice(self, trailing_space: bool, position: Position, home_path: bool) -> Choice {
+        let mut value = quote_candidate(&self.value, position, home_path);
         match self.suffix {
             Suffix::Space if trailing_space => value.push(' '),
             Suffix::Slash => value.push('/'),
@@ -503,6 +503,10 @@ impl Registry {
         allow_dynamic: bool,
     ) -> Option<Completion> {
         let ctx = context_with_mode(source, cursor, env.dialect, !env.rc_compat)?;
+        let home_path = !env.rc_compat
+            && env.home.is_some()
+            && ctx.position != Position::Variable
+            && source[ctx.replace.clone()].starts_with("~/");
         let mut matches = BTreeMap::new();
         if ctx.position == Position::Argument
             && let Some(command) = &ctx.command
@@ -531,13 +535,17 @@ impl Registry {
             && ctx.position == Position::Argument
             && (allow_dynamic || !catalog::is_dynamic(&ctx))
         {
-            collect(catalog::candidates(&ctx, env), &ctx, &mut matches);
+            collect(
+                catalog::candidates(&ctx, env, home_path),
+                &ctx,
+                &mut matches,
+            );
         }
         if matches.is_empty() {
             let candidates = match ctx.position {
                 Position::Variable => names(env.variables.iter()),
                 Position::Command if !ctx.prefix.contains('/') => commands(env),
-                _ => paths(&ctx, env),
+                _ => paths(&ctx, env, home_path),
             };
             collect(candidates, &ctx, &mut matches);
         }
@@ -545,19 +553,26 @@ impl Registry {
             return None;
         }
         let append_space = ctx.replace.end == source.len();
-        let common = common_prefix(matches.keys(), &ctx.prefix, ctx.position);
+        let common = common_prefix(matches.keys(), &ctx.prefix, ctx.position, home_path);
         Some(Completion {
             replace: ctx.replace,
             common,
             choices: matches
                 .into_values()
-                .map(|item| item.choice(append_space, ctx.position))
+                .map(|item| item.choice(append_space, ctx.position, home_path))
                 .collect(),
         })
     }
 }
 
-fn quote_candidate(value: &str, position: Position) -> String {
+fn quote_candidate(value: &str, position: Position, home_path: bool) -> String {
+    if home_path && let Some(suffix) = value.strip_prefix("~/") {
+        return if suffix.is_empty() {
+            value.to_owned()
+        } else {
+            format!("~/{}", quote(suffix))
+        };
+    }
     if position == Position::Variable
         && (value.starts_with('_') || !value.bytes().all(crate::core::syntax::var_byte))
     {
@@ -571,6 +586,7 @@ fn common_prefix<'a>(
     mut names: impl ExactSizeIterator<Item = &'a String>,
     existing: &str,
     position: Position,
+    home_path: bool,
 ) -> Option<String> {
     if names.len() < 2 {
         return None;
@@ -585,7 +601,7 @@ fn common_prefix<'a>(
             .sum();
         prefix = &prefix[..length];
     }
-    (prefix.len() > existing.len()).then(|| quote_candidate(prefix, position))
+    (prefix.len() > existing.len()).then(|| quote_candidate(prefix, position, home_path))
 }
 
 fn collect(
@@ -629,18 +645,21 @@ fn commands(env: &Environment) -> Vec<Candidate> {
     result
 }
 
-fn paths(ctx: &Context, env: &Environment) -> Vec<Candidate> {
+fn paths(ctx: &Context, env: &Environment, home_path: bool) -> Vec<Candidate> {
     let (parent, prefix) = ctx
         .prefix
         .rsplit_once('/')
         .map_or(("", ctx.prefix.as_str()), |(parent, prefix)| {
             (&ctx.prefix[..parent.len() + 1], prefix)
         });
-    let dir = if parent.is_empty() {
-        env.cwd.clone()
-    } else {
-        env.cwd.join(Path::new(parent))
-    };
+    let dir =
+        if home_path && let (Some(home), Some(suffix)) = (&env.home, parent.strip_prefix("~/")) {
+            env.cwd.join(home).join(suffix.trim_start_matches('/'))
+        } else if parent.is_empty() {
+            env.cwd.clone()
+        } else {
+            env.cwd.join(Path::new(parent))
+        };
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };

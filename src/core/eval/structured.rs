@@ -972,7 +972,7 @@ fn uses_structured(command: &Command) -> bool {
     fn word_depends_on_data(word: &Word) -> bool {
         use super::WordKind::*;
         match &word.kind {
-            Data(_) | Dict(_) | Lambda(_) | Words(_) => true,
+            Data(_) | Dict(_) | Lambda(_) | Words(_) | Home(_) => true,
             Literal(..) => false,
             List(words) => words
                 .iter()
