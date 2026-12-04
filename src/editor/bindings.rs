@@ -325,7 +325,7 @@ impl Bindings {
             BindingMatch::Unbound => exact
                 .cloned()
                 .or_else(|| self.legacy_command(map, sequence))
-                .or_else(|| history_shortcut(map, sequence))
+                .or_else(|| interactive_shortcut(map, sequence))
                 .map_or(BindingMatch::Unbound, BindingMatch::Command),
             prefix => prefix,
         }
@@ -347,7 +347,7 @@ impl Bindings {
             .get(&(map, sequence.to_vec()))
             .map(|entry| entry.command.clone())
             .or_else(|| self.legacy_command(map, &sequence))
-            .or_else(|| history_shortcut(map, &sequence))
+            .or_else(|| interactive_shortcut(map, &sequence))
         {
             Some(command) => Dispatch::Command(command),
             None => Dispatch::Key(sequence.into_iter().next().unwrap()),
@@ -597,6 +597,8 @@ fn key_name(key: &Event) -> String {
         Event::Delete => "delete",
         Event::Left => "left",
         Event::Right => "right",
+        Event::AltLeft => "alt-left",
+        Event::AltRight => "alt-right",
         Event::Up => "up",
         Event::Down => "down",
         Event::Home => "home",
@@ -683,13 +685,15 @@ fn binding_value(
     ])
 }
 
-fn history_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>> {
+fn interactive_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>> {
     if !map.is_base() {
         return None;
     }
     let action = match sequence {
         [Event::Alt(b'.')] => "insert-last-word",
         [Event::Alt(b'q')] => "push-line",
+        [Event::AltLeft] => "directory-back",
+        [Event::AltRight] => "directory-forward",
         _ => return None,
     };
     Some(editor_command(action))
@@ -706,6 +710,8 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("ctrl-r", "history-search"),
         ("alt-.", "insert-last-word"),
         ("alt-q", "push-line"),
+        ("alt-left", "directory-back"),
+        ("alt-right", "directory-forward"),
         ("left", "backward-char"),
         ("ctrl-b", "backward-char"),
         ("home", "beginning-of-line"),
@@ -823,6 +829,8 @@ fn parse_key(name: &str) -> Option<Event> {
     }
     if let Some(key) = name.strip_prefix("alt-") {
         return match key.as_bytes() {
+            b"left" => Some(Event::AltLeft),
+            b"right" => Some(Event::AltRight),
             [key @ (b' '..=b'~')] if !matches!(key, b'[' | b'O') => Some(Event::Alt(*key)),
             _ => None,
         };

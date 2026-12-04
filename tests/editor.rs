@@ -1238,3 +1238,83 @@ fn picker_function_gets_the_query_and_inserts_data_without_running_it() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn directory_trail_skips_unavailable_entries_and_discards_old_forward_paths() {
+    let dir = std::env::temp_dir().join(format!("rcrs-directory-trail-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let dir = dir.canonicalize().unwrap();
+    for name in ["one", "two", "three", "forked"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("TERM_PROGRAM", "ghostty")
+        .env_remove("RCRS_TERMINAL_INTEGRATION")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .current_dir(&dir)
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' '')\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+
+        tty.write_all(b"cdpath=.; pushd one; builtin cd ../two; @ { cd ../forked }\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"\x1b[1;3D").unwrap();
+        let update = read_until(&mut tty, &mut received, "/one\x07");
+        let update = String::from_utf8_lossy(&update);
+        assert!(update.contains("\x1b]7;file://"));
+        assert!(!update.contains("\x1b]133;C;"));
+        for command in [
+            b"/bin/pwd\r".as_slice(),
+            b"\x1b[1;3C/bin/pwd\r",
+            b"/bin/rmdir ../one\r",
+            b"\x1b[1;3D/bin/pwd\r",
+            b"cd three\r",
+            b"\x1b[1;3C/bin/pwd; dirs\r",
+            b"/bin/echo alpha beta\x1b[1;3DX\r",
+        ] {
+            tty.write_all(command).unwrap();
+            wait_for_keys_prompt(&mut tty, &mut received);
+        }
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut output = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        let initial = dir.display();
+        assert_eq!(
+            output,
+            format!(
+                "{initial}/one\n{initial}/two\n{initial}\n{initial}/three\n{initial}/three\n{initial}\nalpha Xbeta\n"
+            )
+        );
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}

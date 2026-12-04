@@ -272,6 +272,7 @@ impl Session {
 
     pub fn edit(&self, shell: &mut Shell) -> io::Result<i32> {
         shell.set_interactive_data(true);
+        shell.enable_directory_trail();
         let mut editor = Editor::new(Keymap::Emacs);
         let mut history = History::new(HistoryConfig::from_env());
         let mut status = shell.status();
@@ -601,6 +602,32 @@ impl Hooks for EditSession<'_> {
 
     fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
         binding_action(self.shell, words)
+    }
+
+    fn navigate_directory(&mut self, older: bool) -> io::Result<bool> {
+        if !self.shell.navigate_directory_trail(older) {
+            return Ok(false);
+        }
+        self.prompt_open(false);
+        self.program = Evaluation::default();
+        self.git = GitWorker::new();
+        self.context = prompt_context(
+            self.shell,
+            self.context.status,
+            self.session.previous_duration.get(),
+        );
+        if self.session.themes.borrow().active().needs_git() {
+            self.git.start(GitRequest {
+                cwd: self.context.cwd.clone(),
+                theme_generation: self.generation,
+                prompt_generation: 0,
+            });
+        }
+        if self.semantic_prompt {
+            self.terminal
+                .report_directory(&mut io::stderr().lock(), &self.context.cwd)?;
+        }
+        Ok(true)
     }
 
     fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {

@@ -23,7 +23,8 @@ In default rcrs mode, `~` and `~/` expand to your home directory in path
 words. For example, `path=(/usr/bin ~/bin)` sets the command search path
 and exports the colon-separated `PATH` to child processes. Use `pushd DIR`
 to change directories and save your current location, `popd` to return,
-and `dirs` to print the directory stack.
+and `dirs` to print the directory stack. In an empty interactive prompt,
+Alt-Left and Alt-Right walk the history of visited directories.
 
 ## Interactive configuration
 

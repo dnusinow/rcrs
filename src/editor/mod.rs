@@ -113,6 +113,8 @@ editor_actions! {
     PickFile, "pick-file", "Search for files or directories to insert as arguments.";
     PickDirectory, "pick-directory", "Search for a directory and change to it.";
     PickProvider, "pick-provider", "Open a picker backed by an rcrs function.";
+    DirectoryBack, "directory-back", "Visit the previous directory on an empty draft or move back a word.";
+    DirectoryForward, "directory-forward", "Visit the next directory on an empty draft or move forward a word.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -256,6 +258,10 @@ pub trait Hooks {
 
     /// Invalidate any pending request before acting on another key.
     fn cancel_completion(&mut self) {}
+
+    fn navigate_directory(&mut self, _older: bool) -> io::Result<bool> {
+        Ok(false)
+    }
 
     fn history(&mut self) -> Vec<String> {
         Vec::new()
@@ -945,6 +951,14 @@ impl Editor {
                                     display.erase(&mut output)?;
                                     Some(Outcome::Eof)
                                 }
+                                ActionEffect::NavigateDirectory(older) => {
+                                    if hooks.navigate_directory(older)? {
+                                        hooks.cancel_completion();
+                                        search = None;
+                                        menu = None;
+                                    }
+                                    None
+                                }
                                 ActionEffect::Stash => {
                                     if !state.text.is_empty() {
                                         let kill = std::mem::take(&mut state.kill);
@@ -1140,6 +1154,7 @@ enum ActionEffect {
     Interrupted,
     Eof,
     Stash,
+    NavigateDirectory(bool),
 }
 
 fn apply_editor_action(
@@ -1172,6 +1187,11 @@ fn apply_editor_action(
             }
             return ActionEffect::None;
         }
+        DirectoryBack | DirectoryForward if state.text.is_empty() => {
+            return ActionEffect::NavigateDirectory(action == DirectoryBack);
+        }
+        DirectoryBack | DirectoryForward if state.mode == Mode::ViNormal => {}
+        DirectoryBack => state.cursor = state.word_back(),
         InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),
@@ -1268,7 +1288,7 @@ fn apply_editor_action(
                 state.insert(text);
             }
         }
-        ForwardCharOrSuggestion | ForwardWordOrSuggestion => {
+        ForwardCharOrSuggestion | ForwardWordOrSuggestion | DirectoryForward => {
             let suffix = (state.mode != Mode::ViNormal
                 && state.cursor() == state.source().len()
                 && !state.source().trim().is_empty()

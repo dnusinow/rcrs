@@ -105,6 +105,7 @@ pub struct Shell {
     structured: Option<Structured>,
     entry_depth: usize,
     directory_stack: Vec<PathBuf>,
+    directory_trail: Option<directories::DirectoryTrail>,
 }
 
 impl Shell {
@@ -202,6 +203,7 @@ impl Shell {
             structured: None,
             entry_depth: 0,
             directory_stack: Vec::new(),
+            directory_trail: None,
         };
         shell.update_status(vec![Outcome::Exit(0)]);
         shell
@@ -280,6 +282,7 @@ impl Shell {
             self.hook = None;
         }
         self.in_child = true;
+        self.directory_trail = None;
         self.children.clear();
         self.reset_subshell_data(inherit_builtins);
     }

@@ -37,7 +37,13 @@ impl TerminalIntegration {
         }
         // A child program may have updated the terminal's working directory.
         // Report ours again when the shell is ready for a new command.
-        if let Some(hostname) = &self.hostname
+        self.report_directory(output, cwd)?;
+        write!(output, "\x1b]133;A;redraw=1;aid={}\x07", std::process::id())
+    }
+
+    pub(super) fn report_directory(&self, output: &mut impl Write, cwd: &Path) -> io::Result<()> {
+        if self.enabled
+            && let Some(hostname) = &self.hostname
             && cwd.is_absolute()
         {
             let mut sequence = b"\x1b]7;file://".to_vec();
@@ -46,7 +52,7 @@ impl TerminalIntegration {
             sequence.push(b'\x07');
             output.write_all(&sequence)?;
         }
-        write!(output, "\x1b]133;A;redraw=1;aid={}\x07", std::process::id())
+        Ok(())
     }
 
     pub(super) fn command_start(&self, output: &mut impl Write) -> io::Result<()> {

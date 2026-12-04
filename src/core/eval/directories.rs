@@ -4,9 +4,56 @@ use std::env;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) struct DirectoryTrail {
+    entries: Vec<PathBuf>,
+    position: usize,
+}
+
+impl DirectoryTrail {
+    fn record(&mut self, current: PathBuf) {
+        if self.entries[self.position] != current {
+            self.entries.truncate(self.position + 1);
+            self.entries.push(current);
+            self.position = self.entries.len() - 1;
+        }
+    }
+
+    fn navigate(&mut self, older: bool) -> bool {
+        let step = if older { -1 } else { 1 };
+        let mut position = self.position;
+        while let Some(next) = position.checked_add_signed(step)
+            && let Some(path) = self.entries.get(next)
+        {
+            if env::set_current_dir(path).is_ok() {
+                self.position = next;
+                return true;
+            }
+            position = next;
+        }
+        false
+    }
+}
 
 impl Shell {
+    pub fn enable_directory_trail(&mut self) {
+        if self.structured_data()
+            && let Ok(current) = env::current_dir()
+        {
+            self.directory_trail = Some(DirectoryTrail {
+                entries: vec![current],
+                position: 0,
+            });
+        }
+    }
+
+    pub fn navigate_directory_trail(&mut self, older: bool) -> bool {
+        self.directory_trail
+            .as_mut()
+            .is_some_and(|trail| trail.navigate(older))
+    }
+
     pub(super) fn cd(&mut self, args: &[Bytes]) -> Result<(), Error> {
         if args.len() > 1 {
             return Err(Error::eval("too many arguments to cd"));
@@ -50,7 +97,13 @@ impl Shell {
     }
 
     fn change_directory(&mut self, directory: &Path) -> io::Result<()> {
-        env::set_current_dir(directory)
+        env::set_current_dir(directory)?;
+        if let Some(trail) = &mut self.directory_trail
+            && let Ok(current) = env::current_dir()
+        {
+            trail.record(current);
+        }
+        Ok(())
     }
 
     pub(super) fn directory_stack_command(
