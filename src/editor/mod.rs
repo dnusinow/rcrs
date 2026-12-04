@@ -108,6 +108,7 @@ editor_actions! {
     HistoryNext, "history-next", "Move to a newer command.";
     HistorySearch, "history-search", "Open incremental history search.";
     HistoryAccept, "history-accept", "Insert the selected command from history.";
+    ReplayNextHistory, "replay-next-history", "Submit the draft and load the next command from the recall snapshot.";
     InsertLastWord, "insert-last-word", "Insert the last history argument. Repeat to use an older entry.";
     PushLine, "push-line", "Stash the current draft and restore it after the next prompt turn.";
     PickFile, "pick-file", "Search for files or directories to insert as arguments.";
@@ -534,6 +535,7 @@ struct History {
     entries: Vec<String>,
     position: Option<usize>,
     draft: Option<Snapshot>,
+    prefix_len: usize,
     last_word: Option<HistoryWord>,
 }
 
@@ -564,12 +566,13 @@ impl History {
             }
             self.entries = hooks.history();
             self.draft = Some(state.snapshot());
+            self.prefix_len = state.cursor();
         }
 
         let Some(draft) = &self.draft else {
             return;
         };
-        let prefix = &draft.text[..draft.cursor];
+        let prefix = &draft.text[..self.prefix_len];
         let matches = |entry: &String| entry.starts_with(prefix);
         if older {
             let before = self.position.unwrap_or(self.entries.len());
@@ -592,6 +595,28 @@ impl History {
         } else if let Some(draft) = self.draft.take() {
             state.restore(draft);
         }
+    }
+    fn accept_search(&mut self, search: &mut Option<Search>, state: &mut State) {
+        let Some(position) = search.as_ref().and_then(|search| search.selected_index()) else {
+            return;
+        };
+        let Some(search) = search.take() else {
+            return;
+        };
+        self.entries = search.entries;
+        self.position = Some(position);
+        self.draft = Some(state.snapshot());
+        self.prefix_len = 0;
+        state.record();
+        state.load(self.entries[position].clone());
+    }
+
+    fn next_replay(&mut self) -> Option<String> {
+        let next = self.position? + 1;
+        let source = self.entries.get(next)?.clone();
+        self.position = Some(next);
+        self.prefix_len = 0;
+        Some(source)
     }
 }
 
@@ -647,10 +672,8 @@ impl Search {
         }
     }
 
-    fn selected(&self) -> Option<&str> {
-        self.matches
-            .get(self.selected)
-            .map(|&index| self.entries[index].as_str())
+    fn selected_index(&self) -> Option<usize> {
+        self.matches.get(self.selected).copied()
     }
 }
 
@@ -707,7 +730,7 @@ pub struct Editor {
     keymap: Keymap,
     kill: String,
     bindings: bindings::Bindings,
-    stashed: Vec<State>,
+    stashed: Vec<(State, History)>,
 }
 
 impl Editor {
@@ -734,12 +757,11 @@ impl Editor {
     pub fn read(&mut self, hooks: &mut impl Hooks) -> io::Result<Outcome> {
         hooks.prompt_open(false);
         let terminal = input::Terminal::new(libc::STDIN_FILENO)?;
-        let mut state = self
+        let (mut state, mut history) = self
             .stashed
             .pop()
-            .unwrap_or_else(|| State::new(self.keymap));
+            .unwrap_or_else(|| (State::new(self.keymap), History::default()));
         state.kill = std::mem::take(&mut self.kill);
-        let mut history = History::default();
         let mut search = None::<Search>;
         let mut menu = None::<CompletionMenu>;
         let mut delete_pending = false;
@@ -980,6 +1002,18 @@ impl Editor {
                                 ActionEffect::Submit => {
                                     submit(&mut state, &mut display, &mut output, hooks)?
                                 }
+                                ActionEffect::ReplayNext => {
+                                    let outcome =
+                                        submit(&mut state, &mut display, &mut output, hooks)?;
+                                    if matches!(outcome, Some(Outcome::Submitted(_)))
+                                        && let Some(source) = history.next_replay()
+                                    {
+                                        let mut next = State::new(self.keymap);
+                                        next.load(source);
+                                        self.stashed.push((next, std::mem::take(&mut history)));
+                                    }
+                                    outcome
+                                }
                                 ActionEffect::Interrupted => {
                                     display.erase(&mut output)?;
                                     write!(output, "^C\r\n")?;
@@ -1001,10 +1035,9 @@ impl Editor {
                                 ActionEffect::Stash => {
                                     if !state.text.is_empty() {
                                         let kill = std::mem::take(&mut state.kill);
-                                        self.stashed.push(std::mem::replace(
-                                            &mut state,
-                                            State::new(self.keymap),
-                                        ));
+                                        let draft =
+                                            std::mem::replace(&mut state, State::new(self.keymap));
+                                        self.stashed.push((draft, History::default()));
                                         state.kill = kill;
                                         history = History::default();
                                         delete_pending = false;
@@ -1050,11 +1083,7 @@ impl Editor {
                 match event {
                     Event::Escape | Event::Ctrl(b'g') => search = None,
                     Event::Enter | Event::Left | Event::Right => {
-                        if let Some(selected) = search_state.selected() {
-                            state.record();
-                            state.load(selected.to_owned());
-                            search = None;
-                        }
+                        history.accept_search(&mut search, &mut state);
                     }
                     Event::Down | Event::Ctrl(b'n' | b'r') => search_state.navigate(true),
                     Event::Up | Event::Ctrl(b'p') => search_state.navigate(false),
@@ -1190,6 +1219,7 @@ fn submit(
 enum ActionEffect {
     None,
     Submit,
+    ReplayNext,
     Interrupted,
     Eof,
     Stash,
@@ -1213,6 +1243,7 @@ fn apply_editor_action(
         .then(|| (state.text.clone(), state.cursor, state.mode));
     match action {
         Submit => return ActionEffect::Submit,
+        ReplayNextHistory => return ActionEffect::ReplayNext,
         PushLine => return ActionEffect::Stash,
         PickFile | PickDirectory | PickProvider => {
             let kind = match action {
@@ -1268,13 +1299,7 @@ fn apply_editor_action(
             *menu = None;
             *search = Some(Search::new(hooks.history()));
         }
-        HistoryAccept => {
-            if let Some(selected) = search.as_ref().and_then(Search::selected) {
-                state.record();
-                state.load(selected.to_owned());
-                *search = None;
-            }
-        }
+        HistoryAccept => history.accept_search(search, state),
         Complete => {
             *search = None;
             *menu = None;

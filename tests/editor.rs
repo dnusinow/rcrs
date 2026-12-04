@@ -1381,3 +1381,29 @@ fn with_keys_prompt(run: impl FnOnce(&mut File, &mut Vec<u8>), expected_stdout: 
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn replay_submits_an_edited_recall_and_loads_the_next_entry_without_running_it() {
+    with_keys_prompt(
+        |tty, received| {
+            for command in [
+                b"bind emacs ctrl-o editor replay-next-history\r".as_slice(),
+                b"echo first\r",
+                b"echo second\r",
+                b"echo third\r",
+            ] {
+                tty.write_all(command).unwrap();
+                wait_for_keys_prompt(tty, received);
+            }
+
+            // Accept the first search result, edit it and submit via replay.
+            tty.write_all(b"\x12first\r-edited\x0f").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"-also-edited\x0f").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"-and-final\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "first\nsecond\nthird\nfirst-edited\nsecond-also-edited\nthird-and-final\n",
+    );
+}
