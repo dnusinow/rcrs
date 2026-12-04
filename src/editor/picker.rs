@@ -1,5 +1,4 @@
-use super::{Completion, CompletionMenu, State, input::Event};
-use crate::completion::quote;
+use super::{Completion, CompletionMenu, EditorAction, State, input::Event};
 use std::ffi::OsString;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,7 +19,7 @@ pub(super) enum Effect {
 pub(super) struct Selection {
     pub(super) kind: PickerKind,
     pub(super) loading: bool,
-    pub(super) marked: Vec<usize>,
+    pub(super) marked: Vec<String>,
 }
 
 impl CompletionMenu {
@@ -50,8 +49,10 @@ impl CompletionMenu {
     pub(super) fn reset_choices(&mut self, loading: bool) {
         let selection = self.picker.as_mut().unwrap();
         selection.loading = loading;
-        selection.marked.clear();
-        self.completion.choices.clear();
+        if matches!(selection.kind, PickerKind::Provider(_)) {
+            selection.marked.clear();
+            self.completion.choices.clear();
+        }
         self.update_matches();
     }
 
@@ -66,11 +67,12 @@ impl CompletionMenu {
             }
             Event::Tab | Event::BackTab => {
                 if let Some(&index) = self.matches.get(self.selected) {
+                    let value = &self.completion.choices[index].value;
                     let marked = &mut self.picker.as_mut().unwrap().marked;
-                    if let Some(position) = marked.iter().position(|&value| value == index) {
+                    if let Some(position) = marked.iter().position(|marked| marked == value) {
                         marked.remove(position);
                     } else {
-                        marked.push(index);
+                        marked.push(value.clone());
                     }
                     self.navigate(event == Event::Tab);
                 }
@@ -81,43 +83,54 @@ impl CompletionMenu {
                     let Some(index) = self.matches.get(self.selected) else {
                         return Effect::Stay;
                     };
-                    std::slice::from_ref(index)
+                    std::slice::from_ref(&self.completion.choices[*index].value)
                 } else {
                     marked
                 };
                 if *kind == PickerKind::Directory {
-                    return Effect::ChangeDirectory(
-                        self.completion.choices[choices[0]].value.clone(),
-                    );
+                    return Effect::ChangeDirectory(choices[0].clone());
                 }
-                let value = choices
+                let mut value = choices
                     .iter()
-                    .map(|&index| quote(&self.completion.choices[index].value))
+                    .map(|value| format!("'{}'", value.replace('\'', "''")))
                     .collect::<Vec<_>>()
                     .join(" ");
-                state.replace(self.completion.replace.clone(), &value);
+                let replace = self.completion.replace.clone();
+                // A comment marker must begin a token.
+                if state.source().as_bytes().get(replace.end) == Some(&b'#') {
+                    value.push(' ');
+                }
+                state.replace(replace, &value);
                 return Effect::Close;
             }
             Event::Text(text) | Event::Paste(text) => {
-                let dynamic = matches!(kind, PickerKind::Provider(_));
                 self.query.as_mut().unwrap().push_str(&text);
-                if dynamic {
-                    return Effect::QueryChanged;
-                }
                 self.update_matches();
+                return Effect::QueryChanged;
             }
             Event::Backspace => {
                 let query = self.query.as_mut().unwrap();
                 if let Some((index, _)) = query.grapheme_indices(true).next_back() {
                     query.truncate(index);
-                    if matches!(kind, PickerKind::Provider(_)) {
-                        return Effect::QueryChanged;
-                    }
                     self.update_matches();
+                    return Effect::QueryChanged;
                 }
             }
             _ => {}
         }
         Effect::Stay
     }
+}
+
+pub(super) fn bound_event(action: EditorAction) -> Option<Option<Event>> {
+    use EditorAction::*;
+    Some(match action {
+        CompletionNext => Some(Event::Down),
+        CompletionPrevious => Some(Event::Up),
+        CompletionAccept => Some(Event::Enter),
+        SearchBackwardDelete => Some(Event::Backspace),
+        Cancel => Some(Event::Escape),
+        CompletionFilter | Ignore => None,
+        _ => return None,
+    })
 }

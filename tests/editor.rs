@@ -1113,6 +1113,12 @@ fn file_picker_replaces_a_quoted_word_and_inserts_multiple_literal_paths() {
         tty.write_all(b"pick\t\t\r\r").unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
 
+        tty.write_all(b"echo #comment\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D\x0f")
+            .unwrap();
+        read_until(&mut tty, &mut received, "pick two.txt");
+        tty.write_all(b"\x1b[B\r\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+
         tty.write_all(b"echo untouched\x0f").unwrap();
         read_until(&mut tty, &mut received, "pick two.txt");
         tty.write_all(b"\x07\r").unwrap();
@@ -1126,7 +1132,10 @@ fn file_picker_replaces_a_quoted_word_and_inserts_multiple_literal_paths() {
             .unwrap()
             .read_to_string(&mut output)
             .unwrap();
-        assert_eq!(output, "pick one's.txt\npick two.txt\nuntouched\n");
+        assert_eq!(
+            output,
+            "pick one's.txt\npick two.txt\npick two.txt\nuntouched\n"
+        );
     }));
     if result.is_err() {
         let _ = child.kill();
@@ -1149,7 +1158,8 @@ fn directory_picker_changes_directory_without_replacing_the_draft() {
         .args(["-p", "-i"])
         .current_dir(&dir)
         .env("NO_COLOR", "1")
-        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("TERM_PROGRAM", "ghostty")
+        .env_remove("RCRS_TERMINAL_INTEGRATION")
         .env("RCRS_HISTORY_PERSIST", "0")
         .stdin(slave.try_clone().unwrap())
         .stderr(slave)
@@ -1160,15 +1170,15 @@ fn directory_picker_changes_directory_without_replacing_the_draft() {
         let mut received = Vec::new();
         read_until(&mut tty, &mut received, "% ");
         tty.write_all(
-            b"theme use rc; prompt=(keys^'> ' ''); bind emacs alt-c editor pick-directory\r",
+            b"theme use rc; prompt=(keys^'> ' ''); bind emacs alt-c editor pick-directory; bind completion ctrl-g editor ignore; fn builtin { echo shadowed }\r",
         )
         .unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
         tty.write_all(b"/bin/pwd\x1bc").unwrap();
         let picker = read_until(&mut tty, &mut received, "pick a directory/");
         assert!(!String::from_utf8_lossy(&picker).contains("pick a file"));
-        tty.write_all(b"\r").unwrap();
-        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"\x07\r").unwrap();
+        read_until(&mut tty, &mut received, "/pick%20a%20directory\x07");
         tty.write_all(b"\r").unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
         tty.write_all(b"\x04").unwrap();
@@ -1275,7 +1285,7 @@ fn directory_trail_skips_unavailable_entries_and_discards_old_forward_paths() {
             .unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
 
-        tty.write_all(b"cdpath=.; pushd one; builtin cd ../two; @ { cd ../forked }\r")
+        tty.write_all(b"cdpath=.; pushd one; builtin cd ../two; @ { cd ../forked }; fn editor { echo shadowed }\r")
             .unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
         tty.write_all(b"\x1b[1;3D").unwrap();

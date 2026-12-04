@@ -96,7 +96,7 @@ impl Shell {
         false
     }
 
-    fn change_directory(&mut self, directory: &Path) -> io::Result<()> {
+    pub fn change_directory(&mut self, directory: &Path) -> io::Result<()> {
         env::set_current_dir(directory)?;
         if let Some(trail) = &mut self.directory_trail
             && let Ok(current) = env::current_dir()

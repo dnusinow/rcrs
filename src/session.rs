@@ -552,6 +552,29 @@ impl<'a> EditSession<'a> {
         }
     }
 
+    fn refresh_directory(&mut self) -> io::Result<()> {
+        self.prompt_open(false);
+        self.program = Evaluation::default();
+        self.git = GitWorker::new();
+        self.context = prompt_context(
+            self.shell,
+            self.context.status,
+            self.session.previous_duration.get(),
+        );
+        if self.session.themes.borrow().active().needs_git() {
+            self.git.start(GitRequest {
+                cwd: self.context.cwd.clone(),
+                theme_generation: self.generation,
+                prompt_generation: 0,
+            });
+        }
+        if self.semantic_prompt {
+            self.terminal
+                .report_directory(&mut io::stderr().lock(), &self.context.cwd)?;
+        }
+        Ok(())
+    }
+
     fn render(&mut self, slot: Slot) -> String {
         let theme = self.session.themes.borrow().active().clone();
         for request in theme.requests(slot, &self.context) {
@@ -609,25 +632,7 @@ impl Hooks for EditSession<'_> {
         if !self.shell.navigate_directory_trail(older) {
             return Ok(false);
         }
-        self.prompt_open(false);
-        self.program = Evaluation::default();
-        self.git = GitWorker::new();
-        self.context = prompt_context(
-            self.shell,
-            self.context.status,
-            self.session.previous_duration.get(),
-        );
-        if self.session.themes.borrow().active().needs_git() {
-            self.git.start(GitRequest {
-                cwd: self.context.cwd.clone(),
-                theme_generation: self.generation,
-                prompt_generation: 0,
-            });
-        }
-        if self.semantic_prompt {
-            self.terminal
-                .report_directory(&mut io::stderr().lock(), &self.context.cwd)?;
-        }
+        self.refresh_directory()?;
         Ok(true)
     }
 
@@ -900,6 +905,11 @@ impl Hooks for EditSession<'_> {
         self.session.completion_worker.borrow_mut().poll()
     }
 
+    fn pick_directory(&mut self, path: &str) -> io::Result<()> {
+        self.shell.change_directory(std::path::Path::new(path))?;
+        self.refresh_directory()
+    }
+
     fn picker_binding(&self, words: &[OsString]) -> Option<OsString> {
         let (shadow, provider) = match words {
             [head, action, provider] if head == "editor" && action == "pick-provider" => {
@@ -973,7 +983,7 @@ impl Hooks for EditSession<'_> {
         self.session
             .completion_worker
             .borrow_mut()
-            .start(|| Some(picker::scan(&self.context.cwd, kind, replace)))
+            .start(|| Some(picker::scan(&self.context.cwd, kind, replace, query)))
             .is_ok()
     }
 

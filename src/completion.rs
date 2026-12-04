@@ -205,6 +205,14 @@ pub fn context_with_mode(
                 pending_redirect = false;
                 variable_at = None;
             }
+            TokenKind::Op(Op::LeftParen)
+                if matches!(ctx.command.as_deref(), Some("if" | "while")) =>
+            {
+                ctx.command = None;
+                ctx.arguments.clear();
+                pending_redirect = false;
+                variable_at = None;
+            }
             TokenKind::Redirect(redirect) => {
                 pending_redirect = matches!(
                     redirect.kind,
@@ -213,7 +221,12 @@ pub fn context_with_mode(
                         | RedirectKind::Append
                         | RedirectKind::ReadWrite
                 );
-                if matches!(redirect.kind, RedirectKind::Here | RedirectKind::HereString) {
+                if redirect.kind == RedirectKind::Here {
+                    // The lexer skips the body in a complete draft. Check the
+                    // prefix too, since the cursor itself may be in that body.
+                    lex_with_data(&source.as_bytes()[..cursor], dialect, structured).ok()?;
+                    pending_redirect = true;
+                } else if redirect.kind == RedirectKind::HereString {
                     return None;
                 }
             }
@@ -229,7 +242,12 @@ pub fn context_with_mode(
         }
         index += 1;
     }
-    if source.get(last_end..cursor)?.contains('#') {
+    if source
+        .get(last_end..cursor)?
+        .rsplit('\n')
+        .next()?
+        .contains('#')
+    {
         return None;
     }
     ctx.position = if variable_at == Some(cursor) {
@@ -270,7 +288,18 @@ pub fn picker_replacement(
             token.kind,
             TokenKind::Word(..)
                 | TokenKind::Op(Op::Concat | Op::Var | Op::Join | Op::Count | Op::Flatten)
-        )
+        ) || token.kind == TokenKind::Op(Op::Match)
+            && context_with_mode(
+                &source[..token.span.start],
+                token.span.start,
+                dialect,
+                structured,
+            )
+            .is_some_and(|ctx| {
+                ctx.position == Position::Redirect
+                    || (ctx.position == Position::Argument
+                        && !matches!(ctx.command.as_deref(), Some("if" | "while")))
+            })
     };
     for token in tokens.iter().rev() {
         if token.span.end == range.start && word_part(token) {
@@ -288,7 +317,7 @@ pub fn picker_replacement(
         (token.span.end == range.start
             && matches!(
                 token.kind,
-                TokenKind::Op(Op::Substitute | Op::RightBrace | Op::RightParen)
+                TokenKind::Op(Op::Match | Op::Substitute | Op::RightBrace | Op::RightParen)
             ))
             || (token.span.start == range.end
                 && matches!(

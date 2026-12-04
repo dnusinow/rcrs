@@ -6,16 +6,24 @@ use std::fs;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const LIMIT: usize = 1000;
 const SCAN_LIMIT: usize = 4000;
 
-pub(super) fn scan(cwd: &Path, kind: &PickerKind, replace: Range<usize>) -> Completion {
+pub(super) fn scan(
+    cwd: &Path,
+    kind: &PickerKind,
+    replace: Range<usize>,
+    query: &str,
+) -> Completion {
     let mut pending = VecDeque::from([PathBuf::new()]);
     let mut choices = Vec::new();
     let mut visited = 0;
+    let query = query.to_lowercase();
+    let deadline = Instant::now() + Duration::from_millis(325);
     'scan: while let Some(directory) = pending.pop_front() {
-        if check_cancellation().is_err() {
+        if Instant::now() >= deadline || check_cancellation().is_err() {
             break;
         }
         let Ok(entries) = fs::read_dir(cwd.join(&directory)) else {
@@ -23,7 +31,11 @@ pub(super) fn scan(cwd: &Path, kind: &PickerKind, replace: Range<usize>) -> Comp
         };
         for entry in entries.flatten() {
             visited += 1;
-            if choices.len() >= LIMIT || visited > SCAN_LIMIT || check_cancellation().is_err() {
+            if choices.len() >= LIMIT
+                || (query.is_empty() && visited > SCAN_LIMIT)
+                || Instant::now() >= deadline
+                || check_cancellation().is_err()
+            {
                 break 'scan;
             }
             let name = entry.file_name();
@@ -40,6 +52,15 @@ pub(super) fn scan(cwd: &Path, kind: &PickerKind, replace: Range<usize>) -> Comp
             }
             if *kind == PickerKind::Directory && !is_directory && !entry.path().is_dir() {
                 continue;
+            }
+            if !query.is_empty() {
+                let searchable = value.to_lowercase();
+                if !query
+                    .split_whitespace()
+                    .all(|word| searchable.contains(word))
+                {
+                    continue;
+                }
             }
             choices.push(Choice {
                 value: if *kind == PickerKind::Directory {
@@ -124,4 +145,30 @@ pub(super) fn provider_choices(value: Value, replace: Range<usize>) -> Option<Co
         choices,
         common: None,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn searching_finds_paths_outside_the_initial_batch() {
+    let root = std::env::temp_dir().join(format!("rcrs-picker-scan-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    std::fs::create_dir(root.join("nested")).unwrap();
+    for index in 0..LIMIT {
+        std::fs::File::create(root.join(index.to_string())).unwrap();
+    }
+    std::fs::File::create(root.join("nested/target")).unwrap();
+    assert_eq!(
+        scan(&root, &PickerKind::File, 0..0, "").choices.len(),
+        LIMIT
+    );
+    let matches = scan(&root, &PickerKind::File, 0..0, "target").choices;
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].value, "nested/target");
 }

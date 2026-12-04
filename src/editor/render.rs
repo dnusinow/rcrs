@@ -366,7 +366,7 @@ impl Frame {
                     if state
                         .picker
                         .as_ref()
-                        .is_some_and(|picker| picker.marked.contains(&choice_index))
+                        .is_some_and(|picker| picker.marked.contains(&choice.value))
                     {
                         "[x] "
                     } else {

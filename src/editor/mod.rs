@@ -265,6 +265,10 @@ pub trait Hooks {
         false
     }
 
+    fn pick_directory(&mut self, _path: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     fn picker_binding(&self, _words: &[OsString]) -> Option<OsString> {
         None
     }
@@ -996,7 +1000,7 @@ impl Editor {
                 BindingMap::from(state.mode())
             };
             hooks.editing_map(map);
-            let event = loop {
+            let event = 'dispatch: loop {
                 if dispatches.is_empty() {
                     let expired = {
                         let configured = hooks.bindings().map(RefCell::borrow);
@@ -1021,51 +1025,9 @@ impl Editor {
                             }
                             continue 'editing;
                         }
-                        if let Some(active) = menu.as_mut().filter(|menu| menu.picker.is_some())
-                            && event != Event::End
-                        {
-                            let change = match active.picker_event(event, &mut state) {
-                                picker::Effect::Stay => continue 'editing,
-                                picker::Effect::QueryChanged => {
-                                    hooks.cancel_completion();
-                                    let query = active.query.as_deref().unwrap_or_default();
-                                    let selection = active.picker.as_ref().unwrap();
-                                    let started = hooks.start_picker(
-                                        &selection.kind,
-                                        state.source(),
-                                        state.cursor(),
-                                        query,
-                                    );
-                                    active.reset_choices(started);
-                                    continue 'editing;
-                                }
-                                picker::Effect::Close => None,
-                                picker::Effect::ChangeDirectory(path) => Some(path),
-                            };
-                            menu = None;
+                        if menu.as_ref().is_none_or(|menu| menu.picker.is_none()) {
                             hooks.cancel_completion();
-                            if let Some(path) = change {
-                                display.erase(&mut output)?;
-                                terminal.leave(&mut output)?;
-                                drop(output);
-                                let result = hooks.run_binding(
-                                    &["builtin".into(), "cd".into(), path.into()],
-                                    map,
-                                );
-                                output = io::stderr().lock();
-                                if result.as_ref().is_ok_and(|run| run.exited) {
-                                    self.kill_ring = state.kill_ring;
-                                    return Ok(Outcome::Eof);
-                                }
-                                terminal.resume(&mut output)?;
-                                result?;
-                                let prompt = hooks.prompt(false, state.mode());
-                                prompts[0] = prompt.left;
-                                right = prompt.right;
-                            }
-                            continue 'editing;
                         }
-                        hooks.cancel_completion();
                         dispatches.push_back(Dispatch::Retry(event));
                     }
                 }
@@ -1088,7 +1050,12 @@ impl Editor {
                         continue;
                     }
                     Dispatch::Key(event) => break event,
-                    Dispatch::Command(words) => {
+                    dispatch @ (Dispatch::Action(_) | Dispatch::Command(_)) => {
+                        let (preset, words) = match dispatch {
+                            Dispatch::Action(action) => (Some(action), Vec::new()),
+                            Dispatch::Command(words) => (None, words),
+                            _ => unreachable!(),
+                        };
                         delete_pending = false;
                         if let Some(name) = hooks.picker_binding(&words) {
                             let kind = PickerKind::Provider(Some(name));
@@ -1099,23 +1066,24 @@ impl Editor {
                             history.last_word = None;
                             continue 'editing;
                         }
-                        let run = if let Some(action) = hooks.binding_action(&words) {
-                            BindingRun {
-                                actions: vec![action],
-                                ..BindingRun::default()
-                            }
-                        } else {
-                            state.yank_cycle = None;
-                            display.erase(&mut output)?;
-                            terminal.leave(&mut output)?;
-                            drop(output);
-                            let result = hooks.run_binding(&words, map);
-                            output = io::stderr().lock();
-                            if !result.as_ref().is_ok_and(|run| run.exited) {
-                                terminal.resume(&mut output)?;
-                            }
-                            result?
-                        };
+                        let run =
+                            if let Some(action) = preset.or_else(|| hooks.binding_action(&words)) {
+                                BindingRun {
+                                    actions: vec![action],
+                                    ..BindingRun::default()
+                                }
+                            } else {
+                                state.yank_cycle = None;
+                                display.erase(&mut output)?;
+                                terminal.leave(&mut output)?;
+                                drop(output);
+                                let result = hooks.run_binding(&words, map);
+                                output = io::stderr().lock();
+                                if !result.as_ref().is_ok_and(|run| run.exited) {
+                                    terminal.resume(&mut output)?;
+                                }
+                                result?
+                            };
                         if run.exited {
                             self.kill_ring = state.kill_ring;
                             return Ok(Outcome::Eof);
@@ -1131,6 +1099,14 @@ impl Editor {
                             right = prompt.right;
                         }
                         for action in run.actions {
+                            if menu.as_ref().is_some_and(|menu| menu.picker.is_some())
+                                && let Some(event) = picker::bound_event(action)
+                            {
+                                if let Some(event) = event {
+                                    break 'dispatch event;
+                                }
+                                continue;
+                            }
                             let outcome = match apply_editor_action(
                                 action,
                                 &mut state,
@@ -1230,6 +1206,44 @@ impl Editor {
             };
             history.last_word = None;
             state.yank_cycle = None;
+            if let Some(active) = menu.as_mut().filter(|menu| menu.picker.is_some())
+                && !matches!(event, Event::End | Event::Ctrl(b'z'))
+            {
+                let change = match active.picker_event(event, &mut state) {
+                    picker::Effect::Stay => continue 'editing,
+                    picker::Effect::QueryChanged => {
+                        hooks.cancel_completion();
+                        let query = active.query.as_deref().unwrap_or_default();
+                        let selection = active.picker.as_ref().unwrap();
+                        let started = hooks.start_picker(
+                            &selection.kind,
+                            state.source(),
+                            state.cursor(),
+                            query,
+                        );
+                        active.reset_choices(started);
+                        continue 'editing;
+                    }
+                    picker::Effect::Close => None,
+                    picker::Effect::ChangeDirectory(path) => Some(path),
+                };
+                menu = None;
+                hooks.cancel_completion();
+                if let Some(path) = change {
+                    display.erase(&mut output)?;
+                    match hooks.pick_directory(&path) {
+                        Ok(()) => {
+                            let prompt = hooks.prompt(false, state.mode());
+                            prompts[0] = prompt.left;
+                            right = prompt.right;
+                        }
+                        Err(error) => {
+                            writeln!(output, "picker: {}\r", render::visible(&error.to_string()))?
+                        }
+                    }
+                }
+                continue 'editing;
+            }
             match event {
                 Event::Ctrl(b'z') => {
                     display.erase(&mut output)?;

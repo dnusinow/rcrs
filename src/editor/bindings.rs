@@ -1,4 +1,4 @@
-use super::{Mode, input::Event};
+use super::{EditorAction, Mode, input::Event};
 use crate::data::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -107,6 +107,7 @@ impl Default for Bindings {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum BindingMatch {
     Command(Vec<OsString>),
+    Action(EditorAction),
     Prefix,
     ChordPrefix,
     Unbound,
@@ -325,8 +326,9 @@ impl Bindings {
             BindingMatch::Unbound => exact
                 .cloned()
                 .or_else(|| self.legacy_command(map, sequence))
-                .or_else(|| builtin_shortcut(map, sequence))
-                .map_or(BindingMatch::Unbound, BindingMatch::Command),
+                .map(BindingMatch::Command)
+                .or_else(|| builtin_shortcut(map, sequence).map(BindingMatch::Action))
+                .unwrap_or(BindingMatch::Unbound),
             prefix => prefix,
         }
     }
@@ -347,9 +349,10 @@ impl Bindings {
             .get(&(map, sequence.to_vec()))
             .map(|entry| entry.command.clone())
             .or_else(|| self.legacy_command(map, &sequence))
-            .or_else(|| builtin_shortcut(map, &sequence))
+            .map(Dispatch::Command)
+            .or_else(|| builtin_shortcut(map, &sequence).map(Dispatch::Action))
         {
-            Some(command) => Dispatch::Command(command),
+            Some(dispatch) => dispatch,
             None => Dispatch::Key(sequence.into_iter().next().unwrap()),
         }
     }
@@ -445,6 +448,7 @@ impl Bindings {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Dispatch {
     Command(Vec<OsString>),
+    Action(EditorAction),
     Key(Event),
     /// Resolve with the current map after running the preceding action.
     Retry(Event),
@@ -526,6 +530,7 @@ impl ChordState {
         keys.push(key);
         match bindings.lookup(map, &keys) {
             BindingMatch::Command(command) => vec![Dispatch::Command(command)],
+            BindingMatch::Action(action) => vec![Dispatch::Action(action)],
             kind @ (BindingMatch::ChordPrefix | BindingMatch::Prefix) => {
                 let deadline = matches!(kind, BindingMatch::ChordPrefix).then(|| {
                     now.checked_add(timeout)
@@ -685,7 +690,7 @@ fn binding_value(
     ])
 }
 
-fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>> {
+fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<EditorAction> {
     if !map.is_base() {
         return None;
     }
@@ -705,7 +710,7 @@ fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>
         [Event::Alt(b't')] if map == BindingMap::Emacs => "transpose-arguments",
         _ => return None,
     };
-    Some(editor_command(action))
+    EditorAction::parse(OsStr::new(action))
 }
 
 fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {

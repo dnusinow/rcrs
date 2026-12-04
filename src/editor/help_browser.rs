@@ -61,6 +61,7 @@ impl BrowserInput {
         };
         let words = match dispatch {
             Dispatch::Key(key) => return Ok(BrowserEvent::Key(key)),
+            Dispatch::Action(action) => return Ok(BrowserEvent::Action(action)),
             Dispatch::Command(words) => words,
             Dispatch::Retry(_) => unreachable!("retry follows an earlier dispatch"),
         };

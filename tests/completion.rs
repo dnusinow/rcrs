@@ -331,3 +331,24 @@ fn completes_home_paths_without_quoting_the_tilde() {
     assert_eq!(completion.replace, 5..line.len());
     assert_eq!(completion.choices[0].value, "~/Cargo.toml ");
 }
+
+#[test]
+fn picker_spans_cover_tilde_words_and_resume_after_a_heredoc() {
+    let dialect = Environment::default().dialect;
+    for word in ["~", "~^'/Notes'", "~/with' space'"] {
+        let source = format!("echo {word}");
+        let range = rcrs::completion::picker_replacement(&source, source.len(), dialect, true);
+        assert_eq!(range, Some(5..source.len()), "{source}");
+    }
+    let source = "cat <<DONE\n# body\nDONE\necho old";
+    let range = rcrs::completion::picker_replacement(source, source.len(), dialect, true).unwrap();
+    assert_eq!(&source[range], "old");
+    assert!(rcrs::completion::picker_replacement(source, 14, dialect, true).is_none());
+}
+
+#[test]
+fn completion_context_identifies_the_command_in_a_condition() {
+    let source = "if (cd /tmp) { true }";
+    let ctx = context(source, 10, Environment::default().dialect).unwrap();
+    assert_eq!(ctx.command.as_deref(), Some("cd"));
+}
