@@ -4,6 +4,8 @@ mod provider;
 pub use provider::Provider;
 #[doc(hidden)]
 pub use provider::cancellable;
+#[doc(hidden)]
+pub use provider::check_cancellation;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -252,6 +254,51 @@ pub fn quote(value: &str) -> String {
     } else {
         format!("'{}'", value.replace('\'', "''"))
     }
+}
+
+pub fn picker_replacement(
+    source: &str,
+    cursor: usize,
+    dialect: Dialect,
+    structured: bool,
+) -> Option<Range<usize>> {
+    let context = context_with_mode(source, cursor, dialect, structured)?;
+    let tokens = tolerant(source, dialect, structured)?;
+    let mut range = context.replace;
+    let word_part = |token: &Token| {
+        matches!(
+            token.kind,
+            TokenKind::Word(..)
+                | TokenKind::Op(Op::Concat | Op::Var | Op::Join | Op::Count | Op::Flatten)
+        )
+    };
+    for token in tokens.iter().rev() {
+        if token.span.end == range.start && word_part(token) {
+            range.start = token.span.start;
+        }
+    }
+    for token in &tokens {
+        if token.span.start == range.end && word_part(token) {
+            range.end = token.span.end;
+        }
+    }
+    // A partial replacement around a subscript or a substitution would
+    // leave shell source attached to the inserted word.
+    if tokens.iter().any(|token| {
+        (token.span.end == range.start
+            && matches!(
+                token.kind,
+                TokenKind::Op(Op::Substitute | Op::RightBrace | Op::RightParen)
+            ))
+            || (token.span.start == range.end
+                && matches!(
+                    token.kind,
+                    TokenKind::Op(Op::Substitute | Op::LeftParen | Op::Eq)
+                ))
+    }) {
+        return None;
+    }
+    Some(range)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

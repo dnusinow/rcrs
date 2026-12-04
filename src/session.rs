@@ -1,6 +1,7 @@
 mod capture;
 mod completion_worker;
 mod keymap;
+mod picker;
 mod prompt_program;
 mod terminal_integration;
 mod theme_browser;
@@ -753,6 +754,22 @@ impl Hooks for EditSession<'_> {
 
     fn poll_completion(&mut self) -> Option<Option<Completion>> {
         self.session.completion_worker.borrow_mut().poll()
+    }
+
+    fn start_picker(&mut self, source: &str, cursor: usize) -> bool {
+        let Some(replace) = rcrs::completion::picker_replacement(
+            source,
+            cursor,
+            self.shell.dialect(),
+            self.shell.structured_data(),
+        ) else {
+            return false;
+        };
+        self.session
+            .completion_worker
+            .borrow_mut()
+            .start(|| Some(picker::scan(&self.context.cwd, replace)))
+            .is_ok()
     }
 
     fn cancel_completion(&mut self) {

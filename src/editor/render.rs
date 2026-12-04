@@ -338,7 +338,9 @@ impl Frame {
             let mut available = height.saturating_sub(layout.rows.len()).clamp(1, 8);
             if let Some(query) = &state.query {
                 let matches = state.matches.len();
-                let message = if matches == 0 {
+                let message = if state.picker.as_ref().is_some_and(|picker| picker.loading) {
+                    format!("Searching: {}", visible(query))
+                } else if matches == 0 {
                     format!("No matches: {}", visible(query))
                 } else {
                     format!("Filter ({matches}): {}", visible(query))
@@ -360,7 +362,16 @@ impl Frame {
                 let choice = &state.completion.choices[choice_index];
                 layout.advance();
                 let label = format!(
-                    "{}{}",
+                    "{}{}{}",
+                    if state
+                        .picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.marked.contains(&choice_index))
+                    {
+                        "[x] "
+                    } else {
+                        ""
+                    },
                     choice
                         .group
                         .as_ref()

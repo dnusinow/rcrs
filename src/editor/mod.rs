@@ -2,6 +2,7 @@
 mod bindings;
 mod help_browser;
 mod input;
+mod picker;
 mod prompt;
 mod render;
 mod theme_browser;
@@ -108,6 +109,7 @@ editor_actions! {
     HistoryAccept, "history-accept", "Insert the selected command from history.";
     InsertLastWord, "insert-last-word", "Insert the last history argument. Repeat to use an older entry.";
     PushLine, "push-line", "Stash the current draft and restore it after the next prompt turn.";
+    PickFile, "pick-file", "Search for files or directories to insert as arguments.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -227,6 +229,11 @@ pub trait Hooks {
     /// Return immediate candidates or start a request that can be polled while editing.
     fn complete(&mut self, _source: &str, _cursor: usize) -> Option<Completion> {
         None
+    }
+
+    /// Start a picker request. Its result arrives through `poll_completion`.
+    fn start_picker(&mut self, _source: &str, _cursor: usize) -> bool {
+        false
     }
 
     /// A completed request may have no candidates. An outer `None` means no reply is ready.
@@ -594,6 +601,7 @@ struct CompletionMenu {
     matches: Vec<usize>,
     selected: usize,
     query: Option<String>,
+    picker: Option<picker::Selection>,
 }
 
 impl CompletionMenu {
@@ -603,6 +611,7 @@ impl CompletionMenu {
             completion,
             selected: 0,
             query: None,
+            picker: None,
         }
     }
 
@@ -779,9 +788,24 @@ impl Editor {
                         let event = terminal.read_event_until(chord.deadline())?;
                         if event == Event::Tick {
                             if chord.deadline().is_none()
-                                && let Some(Some(completion)) = hooks.poll_completion()
+                                && let Some(result) = hooks.poll_completion()
                             {
-                                menu = offer_completion(&mut state, completion);
+                                if let Some(active) =
+                                    menu.as_mut().filter(|menu| menu.picker.is_some())
+                                {
+                                    active.receive_choices(result);
+                                } else if let Some(completion) = result {
+                                    menu = offer_completion(&mut state, completion);
+                                }
+                            }
+                            continue 'editing;
+                        }
+                        if let Some(active) = menu.as_mut().filter(|menu| menu.picker.is_some())
+                            && event != Event::End
+                        {
+                            if active.picker_event(event, &mut state) {
+                                menu = None;
+                                hooks.cancel_completion();
                             }
                             continue 'editing;
                         }
@@ -1079,6 +1103,13 @@ fn apply_editor_action(
     match action {
         Submit => return ActionEffect::Submit,
         PushLine => return ActionEffect::Stash,
+        PickFile => {
+            if hooks.start_picker(state.source(), state.cursor()) {
+                *search = None;
+                *menu = Some(CompletionMenu::picker());
+            }
+            return ActionEffect::None;
+        }
         InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),

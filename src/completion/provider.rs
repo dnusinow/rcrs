@@ -37,7 +37,7 @@ pub fn cancellable<T>(peer: BorrowedFd<'_>, complete: impl FnOnce() -> T) -> T {
     })
 }
 
-fn check_cancellation() -> io::Result<()> {
+pub fn check_cancellation() -> io::Result<()> {
     let closed = WORKER_PEER.with(|active| {
         active.get().is_some_and(|fd| {
             let mut byte = 0u8;

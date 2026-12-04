@@ -1082,3 +1082,58 @@ fn last_argument_cycles_and_stashed_drafts_return_after_one_command() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn file_picker_replaces_a_quoted_word_and_inserts_multiple_literal_paths() {
+    let dir = std::env::temp_dir().join(format!("rcrs-file-picker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pick one's.txt"), "").unwrap();
+    std::fs::write(dir.join("pick two.txt"), "").unwrap();
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .current_dir(&dir)
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' ''); bind emacs ctrl-o editor pick-file\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"/usr/bin/printf '%s\\n' 'old word'\x1b[D\x1b[D\x0f")
+            .unwrap();
+        read_until(&mut tty, &mut received, "pick two.txt");
+        tty.write_all(b"pick\t\t\r\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+
+        tty.write_all(b"echo untouched\x0f").unwrap();
+        read_until(&mut tty, &mut received, "pick two.txt");
+        tty.write_all(b"\x07\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut output = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert_eq!(output, "pick one's.txt\npick two.txt\nuntouched\n");
+    }));
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
