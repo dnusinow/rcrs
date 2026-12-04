@@ -13,6 +13,7 @@ effective maps, and suspending a draft while a bound command runs.
 - Bind `insert-last-word` to Alt-. in the base keymaps. Insert the last argument from the newest usable history entry using its original quoting, skipping redirection targets. Consecutive invocations replace the inserted argument with an older one.
 - Bind `push-line` to Alt-Q in the base keymaps. Stash the draft, including its cursor, editing mode, and undo history. Start an empty edit and restore the latest stashed draft when the next prompt opens.
 - Alt-E invokes `editor edit-buffer`. Set `VISUAL` or `EDITOR` to an executable or an rc list of executable and arguments. The fallback is `vi`. Arguments may contain `{file}`, `{line}`, and `{column}` placeholders. The line and column are 1-based, and the temporary filename is appended when the arguments omit `{file}`. A successful edit returns to the prompt as one undoable change.
+- Alt-H invokes `editor help-at-cursor`. Show a help page for the command in the active pipeline or block segment. Use `man` for external executables. Return to the draft with its cursor unchanged.
 - Acquire raw input mode only while editing, restore terminal settings on suspension, exit and foreground handoff, and redraw when [job notifications](job-control.md) arrive. Nonterminal invocation uses the script entry point. Consume styled [prompt segments](themes.md) and parser spans for syntax highlighting.
 
 ## Implementation and acceptance

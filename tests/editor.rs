@@ -1437,3 +1437,52 @@ fn external_editor_loads_a_multiline_draft_and_keeps_a_failed_edit_out() {
         "SAVED\nSECOND-EDITED\npaft\n",
     );
 }
+
+#[test]
+fn cursor_help_opens_the_pipeline_segments_docs_and_preserves_the_draft() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"true | emit json riht\x1b[D\x1b[D\x1bh")
+                .unwrap();
+            read_until(tty, received, "Usage  emit");
+            tty.write_all(b"q").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"g\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "\"right\"\n",
+    );
+}
+
+#[test]
+fn cursor_help_passes_external_command_names_to_man() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("rcrs-test-man-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let man = dir.join("man");
+        std::fs::write(&man, "#!/bin/sh\nprintf 'manual for <%s>\\n' \"$1\" >&2\n").unwrap();
+        std::fs::set_permissions(&man, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let configure = format!(
+            "path=({} /usr/bin /bin)\r",
+            rcrs::completion::quote(dir.to_str().unwrap())
+        );
+        with_keys_prompt(
+            |tty, received| {
+                tty.write_all(configure.as_bytes()).unwrap();
+                wait_for_keys_prompt(tty, received);
+                tty.write_all(b"/usr/bin/printf 'ex%s' ample\x1bh").unwrap();
+                read_until(tty, received, "manual for <printf>");
+                read_until(tty, received, "\x1b[?2004h");
+                tty.write_all(b"\r").unwrap();
+                wait_for_keys_prompt(tty, received);
+            },
+            "example",
+        );
+    });
+    let _ = std::fs::remove_dir_all(dir);
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}

@@ -695,6 +695,58 @@ impl Hooks for EditSession<'_> {
         buffer_editor::edit(self.shell, source, cursor).map(Some)
     }
 
+    fn help_at_cursor(&mut self, source: &str, cursor: usize) -> io::Result<()> {
+        let context_at = |cursor| {
+            rcrs::completion::context_with_mode(
+                source,
+                cursor,
+                self.shell.dialect(),
+                self.shell.structured_data(),
+            )
+        };
+        let context =
+            context_at(cursor).ok_or_else(|| io::Error::other("no command under the cursor"))?;
+        let command = context
+            .command
+            .or_else(|| {
+                (context.position == rcrs::completion::Position::Command
+                    && !context.replace.is_empty())
+                .then(|| context_at(context.replace.end))
+                .flatten()
+                .map(|token| token.prefix)
+            })
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| io::Error::other("no command under the cursor"))?;
+        if let Some(topic) = crate::help::cursor_page(
+            self.shell,
+            &command,
+            context.arguments.first().map(String::as_str),
+        ) {
+            return rcrs::editor::show_help_topic(&topic);
+        }
+        if self
+            .shell
+            .command_paths(command.as_bytes())
+            .next()
+            .is_none()
+        {
+            return Err(io::Error::other(format!("no documentation for {command}")));
+        }
+        let topic = std::path::Path::new(&command)
+            .file_name()
+            .filter(|name| !name.as_bytes().starts_with(b"-"))
+            .ok_or_else(|| io::Error::other("invalid manual page name"))?;
+        let man = self
+            .shell
+            .command_paths(b"man")
+            .next()
+            .ok_or_else(|| io::Error::other("man is unavailable"))?;
+        self.shell
+            .run_foreground_utility(&[man.into_os_string(), topic.to_owned()])
+            .map(|_| ())
+            .map_err(io::Error::other)
+    }
+
     fn prompt_viewport(&mut self, viewport: (usize, usize)) {
         self.viewport = viewport;
     }

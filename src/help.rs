@@ -18,6 +18,32 @@ pub(crate) fn builtin_names(shell: &Shell, interactive: bool) -> Vec<OsString> {
         .collect()
 }
 
+pub(crate) fn cursor_page(
+    shell: &Shell,
+    command: &str,
+    subcommand: Option<&str>,
+) -> Option<HelpTopic> {
+    let docs = catalog::commands(shell, true)
+        .map(|doc| (doc.name, doc))
+        .collect();
+    let topic = describe(shell, OsStr::new(command), &docs)?;
+    if topic.kind == "external" {
+        return None;
+    }
+    if let Some(subcommand) = subcommand
+        && let Some(subtopic) = topic.subtopics.iter().find(|entry| {
+            entry
+                .name
+                .strip_prefix(command)
+                .and_then(|rest| rest.strip_prefix(' '))
+                == Some(subcommand)
+        })
+    {
+        return Some(subtopic.page());
+    }
+    Some(topic.page())
+}
+
 pub(crate) fn command(shell: &mut Shell, arguments: &[OsString]) -> i32 {
     session_command(shell, arguments, false, |_, topics| {
         browse_help(topics, None)

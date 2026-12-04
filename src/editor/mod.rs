@@ -8,7 +8,7 @@ mod render;
 mod theme_browser;
 
 pub use bindings::{BindingMap, Bindings, DEFAULT_CHORD_TIMEOUT};
-pub use help_browser::{BrowserHooks, HelpTopic, browse_help};
+pub use help_browser::{BrowserHooks, HelpTopic, browse_help, show_help_topic};
 pub use picker::PickerKind;
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
@@ -117,6 +117,7 @@ editor_actions! {
     DirectoryBack, "directory-back", "Visit the previous directory on an empty draft or move back a word.";
     DirectoryForward, "directory-forward", "Visit the next directory on an empty draft or move forward a word.";
     EditBuffer, "edit-buffer", "Open the draft in an external editor and read it back.";
+    HelpAtCursor, "help-at-cursor", "Show documentation for the command at the cursor.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -226,6 +227,10 @@ pub trait Hooks {
 
     fn edit_buffer(&mut self, _source: &str, _cursor: usize) -> io::Result<Option<String>> {
         Ok(None)
+    }
+
+    fn help_at_cursor(&mut self, _source: &str, _cursor: usize) -> io::Result<()> {
+        Ok(())
     }
 
     /// Refresh the primary and right fallbacks while editing continuation lines.
@@ -1037,11 +1042,17 @@ impl Editor {
                                     }
                                     None
                                 }
-                                ActionEffect::EditBuffer => {
+                                ActionEffect::EditBuffer | ActionEffect::HelpAtCursor => {
                                     display.erase(&mut output)?;
                                     terminal.leave(&mut output)?;
                                     drop(output);
-                                    let result = hooks.edit_buffer(state.source(), state.cursor());
+                                    let result = if action == EditorAction::EditBuffer {
+                                        hooks.edit_buffer(state.source(), state.cursor())
+                                    } else {
+                                        hooks
+                                            .help_at_cursor(state.source(), state.cursor())
+                                            .map(|()| None)
+                                    };
                                     output = io::stderr().lock();
                                     terminal.resume(&mut output)?;
                                     match result {
@@ -1248,6 +1259,7 @@ enum ActionEffect {
     Submit,
     ReplayNext,
     EditBuffer,
+    HelpAtCursor,
     Interrupted,
     Eof,
     Stash,
@@ -1291,6 +1303,7 @@ fn apply_editor_action(
         DirectoryBack | DirectoryForward if state.mode == Mode::ViNormal => {}
         DirectoryBack => state.cursor = state.word_back(),
         EditBuffer => return ActionEffect::EditBuffer,
+        HelpAtCursor => return ActionEffect::HelpAtCursor,
         InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),

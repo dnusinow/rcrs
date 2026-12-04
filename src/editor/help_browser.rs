@@ -104,14 +104,24 @@ impl BrowserInput {
 }
 
 /// Browse command documentation without invoking the commands.
-pub fn browse_help(
+pub fn browse_help(topics: &[HelpTopic], hooks: Option<&mut dyn BrowserHooks>) -> io::Result<()> {
+    display_help(topics, hooks, false)
+}
+
+/// Open a single help page directly from the command-line editor.
+pub fn show_help_topic(topic: &HelpTopic) -> io::Result<()> {
+    display_help(std::slice::from_ref(topic), None, true)
+}
+
+fn display_help(
     topics: &[HelpTopic],
     mut hooks: Option<&mut dyn BrowserHooks>,
+    direct: bool,
 ) -> io::Result<()> {
     let names: Vec<_> = topics.iter().map(|topic| topic.name.clone()).collect();
     let terminal = Terminal::new(libc::STDIN_FILENO)?;
     let mut browser = ThemeBrowser::new(&names, 0);
-    let mut detail: Option<(usize, usize)> = None;
+    let mut detail = direct.then_some((0, 0));
     let mut keys = BrowserInput::default();
     let mut display = Display::default();
     let mut output = io::stderr().lock();
@@ -124,7 +134,11 @@ pub fn browse_help(
                 let page = viewport.1.saturating_sub(1);
                 detail_limit = lines.len().saturating_sub(page);
                 *offset = (*offset).min(detail_limit);
-                let mut rows = vec![format!("Help · {}   ↑/↓ Scroll   Esc Back", names[*index])];
+                let escape = if direct { "Close" } else { "Back" };
+                let mut rows = vec![format!(
+                    "Help · {}   ↑/↓ Scroll   Esc {escape}",
+                    names[*index]
+                )];
                 rows.extend(lines.into_iter().skip(*offset).take(page));
                 Frame::browser_rows(rows, (0, 0), viewport)
             } else {
@@ -197,6 +211,7 @@ pub fn browse_help(
             }
             if let Some((_, offset)) = &mut detail {
                 match event {
+                    Event::Escape | Event::Backspace if direct => return Ok(()),
                     Event::Escape | Event::Backspace => detail = None,
                     Event::Up | Event::Ctrl(b'p') => *offset = offset.saturating_sub(1),
                     Event::Down | Event::Ctrl(b'n') => *offset = (*offset + 1).min(detail_limit),

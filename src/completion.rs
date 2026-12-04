@@ -96,7 +96,7 @@ pub fn context(source: &str, cursor: usize, dialect: Dialect) -> Option<Context>
     context_with_mode(source, cursor, dialect, true)
 }
 
-fn context_with_mode(
+pub fn context_with_mode(
     source: &str,
     cursor: usize,
     dialect: Dialect,
