@@ -694,6 +694,7 @@ fn interactive_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsStr
         [Event::Alt(b'q')] => "push-line",
         [Event::AltLeft] => "directory-back",
         [Event::AltRight] => "directory-forward",
+        [Event::Alt(b'e')] => "edit-buffer",
         _ => return None,
     };
     Some(editor_command(action))
@@ -712,6 +713,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("alt-q", "push-line"),
         ("alt-left", "directory-back"),
         ("alt-right", "directory-forward"),
+        ("alt-e", "edit-buffer"),
         ("left", "backward-char"),
         ("ctrl-b", "backward-char"),
         ("home", "beginning-of-line"),

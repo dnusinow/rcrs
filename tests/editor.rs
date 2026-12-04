@@ -1407,3 +1407,33 @@ fn replay_submits_an_edited_recall_and_loads_the_next_entry_without_running_it()
         "first\nsecond\nthird\nfirst-edited\nsecond-also-edited\nthird-and-final\n",
     );
 }
+
+#[test]
+fn external_editor_loads_a_multiline_draft_and_keeps_a_failed_edit_out() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(
+                concat!(
+                    "VISUAL=(/bin/sh -c 'test \"$(cat \"$1\")\" = \"echo draft\" ",
+                    "&& printf \"echo SAVED\\necho SECOND\\n\" > \"$1\"' sh '{file}')\r",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo draft\x1be").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"\x7f-EDITED\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"VISUAL=(/bin/sh -c 'printf \"echo FAILED\\n\" > \"$1\"; exit 3' sh)\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo preft\x1b[D\x1b[D\x1be").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"\x7f\x7fa\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "SAVED\nSECOND-EDITED\npaft\n",
+    );
+}

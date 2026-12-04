@@ -1,3 +1,4 @@
+mod buffer_editor;
 mod capture;
 mod completion_worker;
 mod keymap;
@@ -688,6 +689,10 @@ impl Hooks for EditSession<'_> {
             refresh: true,
             reset_overlays,
         })
+    }
+
+    fn edit_buffer(&mut self, source: &str, cursor: usize) -> io::Result<Option<String>> {
+        buffer_editor::edit(self.shell, source, cursor).map(Some)
     }
 
     fn prompt_viewport(&mut self, viewport: (usize, usize)) {

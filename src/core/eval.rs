@@ -460,6 +460,17 @@ impl Shell {
         })
     }
 
+    /// Run an editor utility with foreground job control and preserve the shell status.
+    pub fn run_foreground_utility(&mut self, args: &[OsString]) -> Result<i32, Error> {
+        let status = self.status;
+        let words = self.variable(b"status").unwrap_or_default();
+        self.test_depth += 1;
+        let result = self.run_words(args);
+        self.test_depth -= 1;
+        self.restore_status(status, words);
+        result
+    }
+
     fn run_input(
         &mut self,
         operation: impl FnOnce(&mut Self) -> Result<(), Error>,

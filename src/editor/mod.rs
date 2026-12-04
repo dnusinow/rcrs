@@ -116,6 +116,7 @@ editor_actions! {
     PickProvider, "pick-provider", "Open a picker backed by an rcrs function.";
     DirectoryBack, "directory-back", "Visit the previous directory on an empty draft or move back a word.";
     DirectoryForward, "directory-forward", "Visit the next directory on an empty draft or move forward a word.";
+    EditBuffer, "edit-buffer", "Open the draft in an external editor and read it back.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -221,6 +222,10 @@ pub trait Hooks {
 
     fn run_binding(&mut self, _words: &[OsString], _map: BindingMap) -> io::Result<BindingRun> {
         Ok(BindingRun::default())
+    }
+
+    fn edit_buffer(&mut self, _source: &str, _cursor: usize) -> io::Result<Option<String>> {
+        Ok(None)
     }
 
     /// Refresh the primary and right fallbacks while editing continuation lines.
@@ -1032,6 +1037,28 @@ impl Editor {
                                     }
                                     None
                                 }
+                                ActionEffect::EditBuffer => {
+                                    display.erase(&mut output)?;
+                                    terminal.leave(&mut output)?;
+                                    drop(output);
+                                    let result = hooks.edit_buffer(state.source(), state.cursor());
+                                    output = io::stderr().lock();
+                                    terminal.resume(&mut output)?;
+                                    match result {
+                                        Ok(Some(revised)) if revised != state.text => {
+                                            state.replace(0..state.text.len(), &revised);
+                                            search = None;
+                                            menu = None;
+                                        }
+                                        Ok(_) => {}
+                                        Err(error) => writeln!(
+                                            output,
+                                            "editor: {}\r",
+                                            render::visible(&error.to_string())
+                                        )?,
+                                    }
+                                    None
+                                }
                                 ActionEffect::Stash => {
                                     if !state.text.is_empty() {
                                         let kill = std::mem::take(&mut state.kill);
@@ -1220,6 +1247,7 @@ enum ActionEffect {
     None,
     Submit,
     ReplayNext,
+    EditBuffer,
     Interrupted,
     Eof,
     Stash,
@@ -1262,6 +1290,7 @@ fn apply_editor_action(
         }
         DirectoryBack | DirectoryForward if state.mode == Mode::ViNormal => {}
         DirectoryBack => state.cursor = state.word_back(),
+        EditBuffer => return ActionEffect::EditBuffer,
         InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),
