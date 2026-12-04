@@ -112,6 +112,7 @@ editor_actions! {
     PushLine, "push-line", "Stash the current draft and restore it after the next prompt turn.";
     PickFile, "pick-file", "Search for files or directories to insert as arguments.";
     PickDirectory, "pick-directory", "Search for a directory and change to it.";
+    PickProvider, "pick-provider", "Open a picker backed by an rcrs function.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -234,8 +235,18 @@ pub trait Hooks {
     }
 
     /// Start a picker request. Its result arrives through `poll_completion`.
-    fn start_picker(&mut self, _kind: PickerKind, _source: &str, _cursor: usize) -> bool {
+    fn start_picker(
+        &mut self,
+        _kind: &PickerKind,
+        _source: &str,
+        _cursor: usize,
+        _query: &str,
+    ) -> bool {
         false
+    }
+
+    fn picker_binding(&self, _words: &[OsString]) -> Option<OsString> {
+        None
     }
 
     /// A completed request may have no candidates. An outer `None` means no reply is ready.
@@ -807,6 +818,19 @@ impl Editor {
                         {
                             let change = match active.picker_event(event, &mut state) {
                                 picker::Effect::Stay => continue 'editing,
+                                picker::Effect::QueryChanged => {
+                                    hooks.cancel_completion();
+                                    let query = active.query.as_deref().unwrap_or_default();
+                                    let selection = active.picker.as_ref().unwrap();
+                                    let started = hooks.start_picker(
+                                        &selection.kind,
+                                        state.source(),
+                                        state.cursor(),
+                                        query,
+                                    );
+                                    active.reset_choices(started);
+                                    continue 'editing;
+                                }
                                 picker::Effect::Close => None,
                                 picker::Effect::ChangeDirectory(path) => Some(path),
                             };
@@ -858,6 +882,15 @@ impl Editor {
                     Dispatch::Key(event) => break event,
                     Dispatch::Command(words) => {
                         delete_pending = false;
+                        if let Some(name) = hooks.picker_binding(&words) {
+                            let kind = PickerKind::Provider(Some(name));
+                            if hooks.start_picker(&kind, state.source(), state.cursor(), "") {
+                                search = None;
+                                menu = Some(CompletionMenu::picker(kind));
+                            }
+                            history.last_word = None;
+                            continue 'editing;
+                        }
                         let run = if let Some(action) = hooks.binding_action(&words) {
                             BindingRun {
                                 actions: vec![action],
@@ -1127,13 +1160,13 @@ fn apply_editor_action(
     match action {
         Submit => return ActionEffect::Submit,
         PushLine => return ActionEffect::Stash,
-        PickFile | PickDirectory => {
-            let kind = if action == PickFile {
-                PickerKind::File
-            } else {
-                PickerKind::Directory
+        PickFile | PickDirectory | PickProvider => {
+            let kind = match action {
+                PickFile => PickerKind::File,
+                PickDirectory => PickerKind::Directory,
+                _ => PickerKind::Provider(None),
             };
-            if hooks.start_picker(kind, state.source(), state.cursor()) {
+            if hooks.start_picker(&kind, state.source(), state.cursor(), "") {
                 *search = None;
                 *menu = Some(CompletionMenu::picker(kind));
             }

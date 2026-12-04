@@ -1,21 +1,24 @@
 use super::{Completion, CompletionMenu, State, input::Event};
 use crate::completion::quote;
+use std::ffi::OsString;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PickerKind {
     File,
     Directory,
+    Provider(Option<OsString>),
 }
 
 pub(super) enum Effect {
     Stay,
     Close,
     ChangeDirectory(String),
+    QueryChanged,
 }
 
 pub(super) struct Selection {
-    kind: PickerKind,
+    pub(super) kind: PickerKind,
     pub(super) loading: bool,
     pub(super) marked: Vec<usize>,
 }
@@ -44,13 +47,21 @@ impl CompletionMenu {
         }
     }
 
+    pub(super) fn reset_choices(&mut self, loading: bool) {
+        let selection = self.picker.as_mut().unwrap();
+        selection.loading = loading;
+        selection.marked.clear();
+        self.completion.choices.clear();
+        self.update_matches();
+    }
+
     pub(super) fn picker_event(&mut self, event: Event, state: &mut State) -> Effect {
-        let kind = self.picker.as_ref().unwrap().kind;
+        let kind = &self.picker.as_ref().unwrap().kind;
         match event {
             Event::Escape | Event::Ctrl(b'g') | Event::Interrupt => return Effect::Close,
             Event::Up | Event::Ctrl(b'p') => self.navigate(false),
             Event::Down | Event::Ctrl(b'n') => self.navigate(true),
-            Event::Tab | Event::BackTab if kind == PickerKind::Directory => {
+            Event::Tab | Event::BackTab if *kind == PickerKind::Directory => {
                 self.navigate(event == Event::Tab);
             }
             Event::Tab | Event::BackTab => {
@@ -74,7 +85,7 @@ impl CompletionMenu {
                 } else {
                     marked
                 };
-                if kind == PickerKind::Directory {
+                if *kind == PickerKind::Directory {
                     return Effect::ChangeDirectory(
                         self.completion.choices[choices[0]].value.clone(),
                     );
@@ -88,13 +99,20 @@ impl CompletionMenu {
                 return Effect::Close;
             }
             Event::Text(text) | Event::Paste(text) => {
+                let dynamic = matches!(kind, PickerKind::Provider(_));
                 self.query.as_mut().unwrap().push_str(&text);
+                if dynamic {
+                    return Effect::QueryChanged;
+                }
                 self.update_matches();
             }
             Event::Backspace => {
                 let query = self.query.as_mut().unwrap();
                 if let Some((index, _)) = query.grapheme_indices(true).next_back() {
                     query.truncate(index);
+                    if matches!(kind, PickerKind::Provider(_)) {
+                        return Effect::QueryChanged;
+                    }
                     self.update_matches();
                 }
             }

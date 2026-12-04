@@ -76,6 +76,21 @@ shell arguments. Escape closes the picker and restores your draft.
 Bind `editor pick-directory` to change directories while preserving the
 draft, for example `bind emacs alt-c editor pick-directory`.
 
+Bind `editor pick-provider FUNCTION` to supply your own results. The
+function receives a dictionary `$1` with `buffer`, `cursor` (a byte offset),
+`cwd`, and `query`. It runs again as the search changes and yields a list
+of dictionaries with `label`, `value`, and an optional `description`.
+
+```rc
+fn pick-environment {
+    yield ({{label Development value dev}} {{label Production value prod}})
+}
+bind emacs alt-g editor pick-provider pick-environment
+```
+
+For a default provider, set `rcrs_picker_provider=pick-environment` and bind
+`editor pick-provider` without a function name.
+
 To import Zsh history once, run `rcrs --import-zsh-history "$HOME/.zsh_history"`
 from Zsh. The import preserves commands as written, including multiline
 entries. Edit Zsh-specific syntax before running a recalled command in rcrs.

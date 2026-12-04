@@ -29,6 +29,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -501,6 +502,7 @@ struct EditSession<'a> {
     generation: u64,
     status_words: Vec<OsString>,
     captures: HashMap<FunctionRequest, Capture>,
+    picker_capture: Option<(Capture, Range<usize>)>,
     results: HashMap<FunctionRequest, Vec<u8>>,
     program: Evaluation,
     appearance: Appearance,
@@ -540,6 +542,7 @@ impl<'a> EditSession<'a> {
             generation,
             status_words,
             captures: HashMap::new(),
+            picker_capture: None,
             results: HashMap::new(),
             program: Evaluation::default(),
             appearance,
@@ -753,11 +756,41 @@ impl Hooks for EditSession<'_> {
     }
 
     fn poll_completion(&mut self) -> Option<Option<Completion>> {
+        if let Some((capture, _)) = &mut self.picker_capture {
+            let result = capture.poll_prompt()?;
+            let (_, replace) = self.picker_capture.take().unwrap();
+            return Some(
+                result
+                    .ok()
+                    .and_then(|value| picker::provider_choices(value, replace)),
+            );
+        }
         self.session.completion_worker.borrow_mut().poll()
     }
 
-    fn start_picker(&mut self, kind: PickerKind, source: &str, cursor: usize) -> bool {
-        let replace = if kind == PickerKind::Directory {
+    fn picker_binding(&self, words: &[OsString]) -> Option<OsString> {
+        let (shadow, provider) = match words {
+            [head, action, provider] if head == "editor" && action == "pick-provider" => {
+                (head, provider)
+            }
+            [head, name, action, provider]
+                if head == "builtin" && name == "editor" && action == "pick-provider" =>
+            {
+                (head, provider)
+            }
+            _ => return None,
+        };
+        (!self.shell.functions().any(|name| name == shadow.as_bytes())).then(|| provider.clone())
+    }
+
+    fn start_picker(
+        &mut self,
+        kind: &PickerKind,
+        source: &str,
+        cursor: usize,
+        query: &str,
+    ) -> bool {
+        let replace = if *kind == PickerKind::Directory {
             Some(cursor..cursor)
         } else {
             rcrs::completion::picker_replacement(
@@ -770,6 +803,41 @@ impl Hooks for EditSession<'_> {
         let Some(replace) = replace else {
             return false;
         };
+        if let PickerKind::Provider(provider) = kind {
+            let configured = self.shell.variable(b"rcrs_picker_provider");
+            let name = provider.as_ref().or_else(|| {
+                let [name] = configured.as_deref()? else {
+                    return None;
+                };
+                Some(name)
+            });
+            let Some(name) = name else {
+                return false;
+            };
+            if !self.shell.structured_data()
+                || !self
+                    .shell
+                    .functions()
+                    .any(|function| function == name.as_bytes())
+            {
+                return false;
+            }
+            let request = FunctionRequest {
+                name: name.clone(),
+                args: Vec::new(),
+            };
+            let context = picker::provider_context(source, cursor, &self.context.cwd, query);
+            self.picker_capture = Capture::start_prompt(
+                self.shell,
+                &request,
+                self.shell.status(),
+                &self.status_words,
+                context,
+            )
+            .ok()
+            .map(|capture| (capture, replace));
+            return self.picker_capture.is_some();
+        }
         self.session
             .completion_worker
             .borrow_mut()
@@ -778,6 +846,7 @@ impl Hooks for EditSession<'_> {
     }
 
     fn cancel_completion(&mut self) {
+        self.picker_capture = None;
         self.session.completion_worker.borrow_mut().cancel();
     }
 

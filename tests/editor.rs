@@ -1194,3 +1194,47 @@ fn directory_picker_changes_directory_without_replacing_the_draft() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn picker_function_gets_the_query_and_inserts_data_without_running_it() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' ''); fn suggest-args { if (~ words{get query $1} x) { /bin/sleep 1; yield ({{label 'x stale' value stale}}) }; if (~ words{get query $1} xy) { yield ({{label 'xy result' value 'a; echo INJECTED' description 'description'}}) }; yield ({{label 'initial result' value initial}}) }; bind emacs ctrl-o editor pick-provider suggest-args\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"/usr/bin/printf '%s\\n' \x0f").unwrap();
+        read_until(&mut tty, &mut received, "initial result");
+        tty.write_all(b"x").unwrap();
+        read_until(&mut tty, &mut received, "Searching: x");
+        tty.write_all(b"y").unwrap();
+        read_until(&mut tty, &mut received, "xy result");
+        tty.write_all(b"\r\r").unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut output = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert_eq!(output, "a; echo INJECTED\n");
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}

@@ -1,14 +1,16 @@
 use rcrs::completion::check_cancellation;
+use rcrs::data::Value;
 use rcrs::editor::{Choice, Completion, PickerKind};
 use std::collections::VecDeque;
 use std::fs;
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 const LIMIT: usize = 1000;
 const SCAN_LIMIT: usize = 4000;
 
-pub(super) fn scan(cwd: &Path, kind: PickerKind, replace: Range<usize>) -> Completion {
+pub(super) fn scan(cwd: &Path, kind: &PickerKind, replace: Range<usize>) -> Completion {
     let mut pending = VecDeque::from([PathBuf::new()]);
     let mut choices = Vec::new();
     let mut visited = 0;
@@ -36,16 +38,16 @@ pub(super) fn scan(cwd: &Path, kind: PickerKind, replace: Range<usize>) -> Compl
             if is_directory {
                 pending.push_back(path.clone());
             }
-            if kind == PickerKind::Directory && !is_directory && !entry.path().is_dir() {
+            if *kind == PickerKind::Directory && !is_directory && !entry.path().is_dir() {
                 continue;
             }
             choices.push(Choice {
-                value: if kind == PickerKind::Directory {
+                value: if *kind == PickerKind::Directory {
                     format!("./{value}")
                 } else {
                     value.to_owned()
                 },
-                display: if is_directory || kind == PickerKind::Directory {
+                display: if is_directory || *kind == PickerKind::Directory {
                     format!("{value}/")
                 } else {
                     value.to_owned()
@@ -61,4 +63,65 @@ pub(super) fn scan(cwd: &Path, kind: PickerKind, replace: Range<usize>) -> Compl
         choices,
         common: None,
     }
+}
+
+pub(super) fn provider_context(source: &str, cursor: usize, cwd: &Path, query: &str) -> Value {
+    Value::Dict(vec![
+        ("buffer".into(), Value::String(source.into())),
+        ("cursor".into(), Value::Number(cursor.to_string())),
+        (
+            "cwd".into(),
+            cwd.to_str().map_or_else(
+                || Value::Bytes(cwd.as_os_str().as_bytes().to_vec()),
+                |cwd| Value::String(cwd.into()),
+            ),
+        ),
+        ("query".into(), Value::String(query.into())),
+    ])
+}
+
+pub(super) fn provider_choices(value: Value, replace: Range<usize>) -> Option<Completion> {
+    let Value::Vector(records) = value else {
+        return None;
+    };
+    let choices = records
+        .into_iter()
+        .take(LIMIT)
+        .map(|record| {
+            let Value::Dict(fields) = record else {
+                return None;
+            };
+            let field = |name| {
+                fields
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value)
+            };
+            let Some(Value::String(display)) = field("label") else {
+                return None;
+            };
+            let Some(Value::String(value)) = field("value") else {
+                return None;
+            };
+            let description = match field("description") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(description)) => Some(description.clone()),
+                _ => return None,
+            };
+            if value.contains('\0') {
+                return None;
+            }
+            Some(Choice {
+                value: value.clone(),
+                display: display.clone(),
+                description,
+                group: None,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Completion {
+        replace,
+        choices,
+        common: None,
+    })
 }
