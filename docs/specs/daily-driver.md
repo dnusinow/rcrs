@@ -57,10 +57,9 @@ environment forwarding and terminfo setup.
   the buffer. Reuse the filtering and navigation interaction from history.
 - Add directory-change hooks for directory jumping and project environment
   tools, including zoxide and direnv.
-- Expose editor actions to rc functions. Start with a structured request
-  containing the buffer, cursor, and working directory, and return a
-  replacement edit or cancellation. Include opening the current command
-  in the user's editor as a reference action.
+- Add [command bindings and searchable help](keymaps.md). Let rc functions
+  invoke named editor actions and let bound commands use ordinary shell
+  job control. Follow with editing the current draft in an external editor.
 
 ## Trial criteria
 

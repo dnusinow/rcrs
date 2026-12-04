@@ -5,8 +5,9 @@ mod structured;
 use super::{environment, format};
 use crate::data::Value;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
@@ -14,6 +15,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub use structured::Argument;
 use structured::Structured;
@@ -22,7 +24,7 @@ use crate::jobs::{Jobs, Started, WaitOutcome};
 
 type Bytes = Vec<u8>;
 type Values = Vec<Bytes>;
-type BuiltinHandler = Box<dyn FnMut(&mut Shell, &[OsString]) -> Option<i32>>;
+type BuiltinHandler = Rc<dyn Fn(&mut Shell, &[OsString]) -> Option<i32>>;
 type Redirections = Vec<(Redirect, Option<Word>)>;
 
 #[derive(Clone)]
@@ -87,6 +89,7 @@ pub struct Shell {
     status: i32,
     flow: Flow,
     hook: Option<BuiltinHandler>,
+    handler_names: HashSet<Bytes>,
     children: Vec<(i32, Option<Outcome>)>,
     substitutions: Vec<(i32, OwnedFd)>,
     test_depth: usize,
@@ -181,6 +184,7 @@ impl Shell {
             status: 0,
             flow: Flow::Normal,
             hook: None,
+            handler_names: HashSet::new(),
             children: Vec::new(),
             substitutions: Vec::new(),
             test_depth: 0,
@@ -282,6 +286,31 @@ impl Shell {
         legacy.chain(typed).map(Vec::as_slice)
     }
 
+    /// Describe a function using the same source representation as `whatis`.
+    pub fn function_definition(&self, name: &[u8]) -> Option<OsString> {
+        let body = self.active_function_body(name)?;
+        let mut source = Vec::new();
+        write_function(&mut source, name, body, self.dialect).expect("writing to Vec");
+        source.pop();
+        Some(OsString::from_vec(source))
+    }
+
+    /// Enumerate executable files in command search order without starting them.
+    pub fn command_paths(&self, name: &[u8]) -> impl Iterator<Item = PathBuf> {
+        self.paths(name).into_iter().filter(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+                return false;
+            };
+            // `path` is NUL terminated and lives through the access check.
+            unsafe {
+                libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0
+            }
+        })
+    }
+
     pub fn variables(&self) -> impl Iterator<Item = &[u8]> {
         let typed = self
             .structured
@@ -297,7 +326,24 @@ impl Shell {
         &mut self,
         handler: impl FnMut(&mut Shell, &[OsString]) -> Option<i32> + 'static,
     ) {
-        self.hook = Some(Box::new(handler));
+        let handler = RefCell::new(handler);
+        self.set_reentrant_builtin_handler(move |shell, words| {
+            let mut handler = handler.try_borrow_mut().ok()?;
+            handler(shell, words)
+        });
+    }
+
+    /// Register a handler that may call back into the shell while it runs.
+    pub fn set_reentrant_builtin_handler(
+        &mut self,
+        handler: impl Fn(&mut Shell, &[OsString]) -> Option<i32> + 'static,
+    ) {
+        self.hook = Some(Rc::new(handler));
+    }
+
+    /// Describe host-provided builtins to `whatis` using the host's inventory.
+    pub fn set_builtin_handler_names(&mut self, names: Vec<OsString>) {
+        self.handler_names = names.into_iter().map(OsStringExt::into_vec).collect();
     }
 
     pub fn set_flag(&mut self, flag: u8, enabled: bool) {
@@ -341,12 +387,43 @@ impl Shell {
     }
 
     pub fn run(&mut self, source: &[u8]) -> Result<i32, Error> {
+        self.run_input(|shell| shell.run_source(source))
+    }
+
+    /// Run an already expanded command, preserving its original argument boundaries.
+    pub fn run_words(&mut self, args: &[OsString]) -> Result<i32, Error> {
+        let words = args
+            .iter()
+            .map(|arg| Word {
+                span: 0..0,
+                kind: WordKind::Literal(arg.as_bytes().to_vec(), true),
+            })
+            .collect();
+        let label = args
+            .iter()
+            .map(|arg| format::quote_word(arg.as_bytes()))
+            .collect::<Vec<_>>()
+            .join(&b' ');
+        self.run_input(|shell| {
+            shell.reap();
+            shell.conditional = None;
+            let previous = std::mem::replace(
+                &mut shell.current_source,
+                String::from_utf8_lossy(&label).into_owned(),
+            );
+            let result = shell.eval_list(&[Command::Simple(words, Vec::new())], &mut None);
+            shell.current_source = previous;
+            result
+        })
+    }
+
+    fn run_input(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<i32, Error> {
         self.run_entry(|shell| {
             shell.take_data_result();
-            if let Err(error) = shell
-                .run_source(source)
-                .and_then(|()| shell.retain_top_level_value())
-            {
+            if let Err(error) = operation(shell).and_then(|()| shell.retain_top_level_value()) {
                 shell.take_data_result();
                 if shell.structured_data() {
                     shell.set_status(1);
@@ -1500,17 +1577,8 @@ impl Shell {
         if self.invalid_functions.contains(command) {
             return Err(Error::eval("line 1: syntax error near eof"));
         }
-        if let Some(mut hook) = self.hook.take() {
-            let words: Vec<_> = std::iter::once(command)
-                .chain(args)
-                .map(|bytes| OsString::from_vec(bytes.clone()))
-                .collect();
-            let result = hook(self, &words);
-            self.hook = Some(hook);
-            if let Some(status) = result {
-                self.set_status(status);
-                return Ok(());
-            }
+        if self.invoke_builtin_handler(command, args) {
+            return Ok(());
         }
         match self.builtin(command, args) {
             Ok(true) => return Ok(()),
@@ -1713,9 +1781,10 @@ impl Shell {
                 found = true;
             } else if show(b'b')
                 && (name != b"echo" || self.dialect == Dialect::Rakitzis)
-                && (self.structured_data()
-                    && (matches!(name.as_slice(), b"data" | b"emit" | b"yield")
-                        || crate::data::operations::is_operation(name))
+                && (self.hook.is_some() && self.handler_names.contains(name)
+                    || self.structured_data()
+                        && (matches!(name.as_slice(), b"data" | b"emit" | b"yield")
+                            || crate::data::operations::is_operation(name))
                     || matches!(
                         name.as_slice(),
                         b"cd"
@@ -1796,6 +1865,21 @@ impl Shell {
             self.run_function(b"prompt", &[])?;
         }
         Ok(())
+    }
+
+    fn invoke_builtin_handler(&mut self, name: &[u8], args: &[Bytes]) -> bool {
+        let Some(hook) = self.hook.clone() else {
+            return false;
+        };
+        let words: Vec<_> = std::iter::once(name)
+            .chain(args.iter().map(Vec::as_slice))
+            .map(|bytes| OsStr::from_bytes(bytes).to_owned())
+            .collect();
+        let result = hook(self, &words);
+        if let Some(status) = result {
+            self.set_status(status);
+        }
+        result.is_some()
     }
 
     fn builtin(&mut self, name: &[u8], args: &[Bytes]) -> Result<bool, Error> {
@@ -2003,7 +2087,7 @@ impl Shell {
                 let Some((name, args)) = args.split_first() else {
                     return Err(Error::eval("missing builtin name"));
                 };
-                if !self.builtin(name, args)? {
+                if !self.invoke_builtin_handler(name, args) && !self.builtin(name, args)? {
                     self.external(name, args, false)?;
                 }
             }

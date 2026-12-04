@@ -371,6 +371,7 @@ pub enum ThemeAction {
     Licenses(&'static str),
 }
 
+#[derive(Clone)]
 pub struct ThemeManager {
     active: String,
     generation: u64,

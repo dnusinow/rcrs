@@ -48,8 +48,11 @@ function.
 with examples and preserves an existing config. The file lives at
 `$XDG_CONFIG_HOME/rcrs/rc`, or at `~/.config/rcrs/rc` when
 `XDG_CONFIG_HOME` is unset or empty. Set `rcrs_keymap=vi` to select vi editing.
-To override bindings, supply mode, key, and action triples, for example
-`rcrs_bindings=(emacs ctrl-o submit vi-normal H beginning-of-line)`.
+Use `bind emacs ctrl-o editor submit` to rebind one key or
+`bind chord vi-insert 'k j' editor vi-normal` to leave insert mode with a
+quick `k` then `j`. Put bindings in your rc file to keep them across sessions.
+Run `bind list` for the current map, `bind list all |> emit json` for every
+map, and `help browse` to explore commands and editor actions.
 History uses the rcrs state directory. `RCRS_HISTORY_PERSIST=0` in the launch
 environment keeps history in memory, and `rcrs_history_private=1` suppresses
 recording for subsequent commands.

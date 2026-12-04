@@ -1,8 +1,10 @@
+use super::keymap::{BrowserAdapter, KeymapConfig};
 use super::prompt_program::{Appearance, Evaluation, Input};
 use super::{Capture, configured_editor_mode, prompt_context};
 use rcrs::core::Shell;
-use rcrs::editor::{ThemePreview, browse_themes};
+use rcrs::editor::{ThemePreview, browse_themes_with_bindings};
 use rcrs::themes::{ColorCapability, GitPoll, GitRequest, GitWorker, Slot, ThemeManager, ansi};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Duration;
@@ -14,6 +16,7 @@ pub(super) fn choose(
     duration: Option<Duration>,
     color: ColorCapability,
     no_color: bool,
+    keys: &KeymapConfig,
 ) -> io::Result<Option<usize>> {
     let active = names
         .iter()
@@ -30,7 +33,13 @@ pub(super) fn choose(
     let mut previous = None;
     let mut program = Evaluation::default();
 
-    browse_themes(names, active, |index, viewport| {
+    let shared_shell = RefCell::new(shell);
+    let mut hooks = BrowserAdapter {
+        keys,
+        shell: &shared_shell,
+    };
+    browse_themes_with_bindings(names, active, Some(&mut hooks), |index, viewport| {
+        let mut shell = shared_shell.borrow_mut();
         let git_ready = match git.poll() {
             GitPoll::Ready(_, data) => {
                 context.git = data;
@@ -49,7 +58,7 @@ pub(super) fn choose(
             program = Evaluation::default();
         }
         program.refresh(
-            shell,
+            &mut shell,
             theme,
             Input {
                 context: &context,
@@ -78,7 +87,7 @@ pub(super) fn choose(
                 if results.contains_key(&request) || captures.contains_key(&request) {
                     continue;
                 }
-                match Capture::start(shell, &request, context.status, &status_words) {
+                match Capture::start(&mut shell, &request, context.status, &status_words) {
                     Ok(capture) => {
                         captures.insert(request, capture);
                     }

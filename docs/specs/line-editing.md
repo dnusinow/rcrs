@@ -2,6 +2,9 @@
 
 Depends on the [incremental parser](core.md). The editor owns the editable buffer, cursor, keymap and rendering. It returns a submitted command, interrupt, or EOF to the session. The session owns evaluation and decides which prompts, [history](history.md), and [completion](completion.md) providers to use.
 
+The [keymap and help spec](keymaps.md) covers command bindings, inspecting
+effective maps, and suspending a draft while a bound command runs.
+
 ## Behavior
 
 - Use UTF-8 byte indices for edit spans and grapheme boundaries for cursor motion and deletion. Measure terminal-cell width independently. Preserve original input across wrapping, terminal resize, wide characters, combining marks, and multiline edits. Define and test a fallback display for non-UTF-8 completion candidates.

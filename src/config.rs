@@ -13,6 +13,7 @@ const STARTER: &str =
 
 # Vi editing (the default keymap is emacs).
 # rcrs_keymap=vi
+# bind chord vi-insert 'k j' editor vi-normal
 
 # Define shortcuts as rc functions. $* passes along the arguments.
 # fn ll { ls -lah $* }

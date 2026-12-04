@@ -1,18 +1,24 @@
 //! Stateful line editing and terminal rendering for an interactive session.
 mod bindings;
+mod help_browser;
 mod input;
 mod prompt;
 mod render;
 mod theme_browser;
 
+pub use bindings::{BindingMap, Bindings, DEFAULT_CHORD_TIMEOUT};
+pub use help_browser::{BrowserHooks, HelpTopic, browse_help};
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
-pub use theme_browser::{ThemePreview, browse_themes};
+pub use theme_browser::{ThemePreview, browse_themes, browse_themes_with_bindings};
 
-use std::collections::HashSet;
-use std::ffi::OsString;
+use bindings::{ChordState, Dispatch};
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +60,108 @@ pub enum Outcome {
     Eof,
 }
 
+#[derive(Default)]
+pub struct BindingRun {
+    pub actions: Vec<EditorAction>,
+    pub exited: bool,
+    pub refresh: bool,
+    pub reset_overlays: bool,
+}
+
+macro_rules! editor_actions {
+    ($( $action:ident, $name:literal, $description:literal; )+) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum EditorAction { $( $action, )+ }
+
+        pub const ACTIONS: &[(&str, &str)] = &[ $( ($name, $description), )+ ];
+
+        impl EditorAction {
+            pub fn parse(name: &OsStr) -> Option<Self> {
+                match name.to_str()? {
+                    $( $name => Some(Self::$action), )+
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+editor_actions! {
+    Submit, "submit", "Submit the current command or continue incomplete input.";
+    BackwardChar, "backward-char", "Move back one character.";
+    ForwardChar, "forward-char", "Move forward one character.";
+    BackwardWord, "backward-word", "Move back one word.";
+    ForwardWord, "forward-word", "Move forward one word.";
+    BeginningOfLine, "beginning-of-line", "Move to the beginning of the line.";
+    EndOfLine, "end-of-line", "Move to the end of the line.";
+    BackwardDelete, "backward-delete", "Delete the previous character.";
+    ForwardDelete, "forward-delete", "Delete the next character.";
+    KillLine, "kill-line", "Save and delete the rest of the line.";
+    BackwardKillLine, "backward-kill-line", "Save and delete to the beginning of the line.";
+    KillWord, "kill-word", "Save and delete the following word.";
+    BackwardKillWord, "backward-kill-word", "Save and delete the previous word.";
+    Yank, "yank", "Insert the last killed text.";
+    Undo, "undo", "Undo the last buffer edit.";
+    HistoryPrevious, "history-previous", "Move to an older command.";
+    HistoryNext, "history-next", "Move to a newer command.";
+    HistorySearch, "history-search", "Open incremental history search.";
+    HistoryAccept, "history-accept", "Insert the selected command from history.";
+    Complete, "complete", "Complete the word at the cursor.";
+    CompletionNext, "completion-next", "Select the next completion.";
+    CompletionPrevious, "completion-previous", "Select the previous completion.";
+    CompletionAccept, "completion-accept", "Apply the selected completion.";
+    CompletionFilter, "completion-filter", "Filter the completion menu.";
+    SearchBackwardDelete, "search-backward-delete", "Delete the last character of the current search.";
+    AcceptSuggestion, "accept-suggestion", "Accept the full history suggestion.";
+    AcceptSuggestionWord, "accept-suggestion-word", "Accept the next word of the history suggestion.";
+    ForwardCharOrSuggestion, "forward-char-or-suggestion", "Accept the current suggestion or move forward one character.";
+    ForwardWordOrSuggestion, "forward-word-or-suggestion", "Accept the next word of a suggestion or move forward one word.";
+    ViNormal, "vi-normal", "Switch to vi normal mode.";
+    ViInsert, "vi-insert", "Switch to vi insert mode.";
+    ViAppend, "vi-append", "Insert after the current character.";
+    ViInsertAtBeginning, "vi-insert-at-beginning", "Insert at the beginning of the line.";
+    ViAppendAtEnd, "vi-append-at-end", "Insert at the end of the line.";
+    ViNextWord, "vi-next-word", "Move to the beginning of the next word.";
+    ViDeletePrefix, "vi-delete-prefix", "Wait for a vi deletion motion.";
+    ViCancelMotion, "vi-cancel-motion", "Clear a pending vi deletion motion.";
+    ViDeleteLine, "vi-delete-line", "Save and delete to the end of the current line.";
+    ViDeleteEntireLine, "vi-delete-entire-line", "Save and delete the current line.";
+    ViKillWord, "vi-kill-word", "Save and delete to the beginning of the next word.";
+    ViYankAfter, "vi-yank-after", "Insert the last killed text after the cursor.";
+    Cancel, "cancel", "Cancel the current overlay or clear the draft.";
+    EofOrDelete, "eof-or-delete", "Exit on an empty buffer or delete the next character.";
+    BrowserNext, "browser-next", "Select the next item in a browser.";
+    BrowserPrevious, "browser-previous", "Select the previous item in a browser.";
+    BrowserFirst, "browser-first", "Select the first item in a browser.";
+    BrowserLast, "browser-last", "Select the last item in a browser.";
+    BrowserAccept, "browser-accept", "Open or apply the selected item.";
+    BrowserSearch, "browser-search", "Search or filter the browser.";
+    Ignore, "ignore", "Consume the key without changing the editor.";
+}
+
+impl EditorAction {
+    pub fn maps(self) -> &'static [BindingMap] {
+        use BindingMap::*;
+        const EDITOR: &[BindingMap] = &[Emacs, ViInsert, ViNormal, Completion, HistorySearch];
+        match self {
+            Self::BrowserNext
+            | Self::BrowserPrevious
+            | Self::BrowserFirst
+            | Self::BrowserLast
+            | Self::BrowserAccept
+            | Self::BrowserSearch => &[ThemeBrowser, HelpBrowser],
+            Self::CompletionNext
+            | Self::CompletionPrevious
+            | Self::CompletionAccept
+            | Self::CompletionFilter => &[Completion],
+            Self::HistoryAccept => &[HistorySearch],
+            Self::SearchBackwardDelete => &[Completion, HistorySearch, ThemeBrowser, HelpBrowser],
+            Self::Cancel | Self::Ignore => &BindingMap::ALL,
+            _ => EDITOR,
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     pub value: String,
@@ -83,6 +191,27 @@ pub trait Hooks {
     fn prompt_open(&mut self, _continuation: bool) {}
 
     fn prompt_viewport(&mut self, _viewport: (usize, usize)) {}
+
+    fn bindings(&self) -> Option<&RefCell<Bindings>> {
+        None
+    }
+
+    fn editing_map(&mut self, _map: BindingMap) {}
+
+    fn chord_timeout(&self) -> Duration {
+        DEFAULT_CHORD_TIMEOUT
+    }
+
+    fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
+        match words {
+            [editor, action] if editor == "editor" => EditorAction::parse(action),
+            _ => None,
+        }
+    }
+
+    fn run_binding(&mut self, _words: &[OsString], _map: BindingMap) -> io::Result<BindingRun> {
+        Ok(BindingRun::default())
+    }
 
     /// Refresh the primary and right fallbacks while editing continuation lines.
     fn redraw_primary(&mut self) -> Option<(String, String)> {
@@ -521,7 +650,9 @@ impl Editor {
         let mut right = String::new();
         let mut display = render::Display::default();
         let mut output = io::stderr().lock();
-        loop {
+        let mut chord = ChordState::default();
+        let mut dispatches = VecDeque::new();
+        'editing: loop {
             let notifications = hooks.notifications();
             if !notifications.is_empty() {
                 display.erase(&mut output)?;
@@ -595,16 +726,123 @@ impl Editor {
                 viewport,
             );
             display.draw(&mut output, frame)?;
-            let event = terminal.read_event();
             use input::Event;
-            if matches!(event, Ok(Event::Tick)) {
-                if let Some(Some(completion)) = hooks.poll_completion() {
-                    menu = offer_completion(&mut state, completion);
+            let map = if search.is_some() {
+                BindingMap::HistorySearch
+            } else if menu.is_some() {
+                BindingMap::Completion
+            } else {
+                BindingMap::from(state.mode())
+            };
+            hooks.editing_map(map);
+            let event = loop {
+                if dispatches.is_empty() {
+                    let expired = {
+                        let configured = hooks.bindings().map(RefCell::borrow);
+                        let bindings = configured.as_deref().unwrap_or(&self.bindings);
+                        chord.expire(bindings, Instant::now())
+                    };
+                    if let Some(expired) = expired {
+                        dispatches.push_back(expired);
+                    } else {
+                        let event = terminal.read_event_until(chord.deadline())?;
+                        if event == Event::Tick {
+                            if chord.deadline().is_none()
+                                && let Some(Some(completion)) = hooks.poll_completion()
+                            {
+                                menu = offer_completion(&mut state, completion);
+                            }
+                            continue 'editing;
+                        }
+                        hooks.cancel_completion();
+                        dispatches.push_back(Dispatch::Retry(event));
+                    }
                 }
-                continue;
-            }
-            hooks.cancel_completion();
-            let event = event?;
+
+                match dispatches.pop_front().expect("editor dispatch queued") {
+                    Dispatch::Retry(Event::Interrupt) => {
+                        chord.discard();
+                        break Event::Interrupt;
+                    }
+                    Dispatch::Retry(event) => {
+                        let configured = hooks.bindings().map(RefCell::borrow);
+                        let bindings = configured.as_deref().unwrap_or(&self.bindings);
+                        dispatches.extend(chord.feed(
+                            bindings,
+                            map,
+                            event,
+                            Instant::now(),
+                            hooks.chord_timeout(),
+                        ));
+                        continue;
+                    }
+                    Dispatch::Key(event) => break event,
+                    Dispatch::Command(words) => {
+                        delete_pending = false;
+                        let run = if let Some(action) = hooks.binding_action(&words) {
+                            BindingRun {
+                                actions: vec![action],
+                                ..BindingRun::default()
+                            }
+                        } else {
+                            display.erase(&mut output)?;
+                            terminal.leave(&mut output)?;
+                            drop(output);
+                            let result = hooks.run_binding(&words, map);
+                            output = io::stderr().lock();
+                            if !result.as_ref().is_ok_and(|run| run.exited) {
+                                terminal.resume(&mut output)?;
+                            }
+                            result?
+                        };
+                        if run.exited {
+                            self.kill = state.kill;
+                            return Ok(Outcome::Eof);
+                        }
+                        if run.refresh {
+                            hooks.cancel_completion();
+                            if run.reset_overlays {
+                                menu = None;
+                                search = None;
+                            }
+                            let prompt = hooks.prompt(false, state.mode());
+                            prompts[0] = prompt.left;
+                            right = prompt.right;
+                        }
+                        for action in run.actions {
+                            let outcome = match apply_editor_action(
+                                action,
+                                &mut state,
+                                &mut history,
+                                &mut search,
+                                &mut menu,
+                                &mut delete_pending,
+                                hooks,
+                            ) {
+                                ActionEffect::None => None,
+                                ActionEffect::Submit => {
+                                    submit(&mut state, &mut display, &mut output, hooks)?
+                                }
+                                ActionEffect::Interrupted => {
+                                    display.erase(&mut output)?;
+                                    write!(output, "^C\r\n")?;
+                                    output.flush()?;
+                                    Some(Outcome::Interrupted)
+                                }
+                                ActionEffect::Eof => {
+                                    display.erase(&mut output)?;
+                                    Some(Outcome::Eof)
+                                }
+                            };
+                            if let Some(outcome) = outcome {
+                                self.kill = state.kill;
+                                return Ok(outcome);
+                            }
+                        }
+                        continue 'editing;
+                    }
+                }
+            };
             match event {
                 Event::Ctrl(b'z') => {
                     display.erase(&mut output)?;
@@ -692,39 +930,26 @@ impl Editor {
                         }
                         continue;
                     }
-                    _ => menu = None,
+                    other => {
+                        menu = None;
+                        dispatches.push_front(Dispatch::Retry(other));
+                        continue;
+                    }
                 }
             }
-            let (event, rebound) = self.bindings.apply(state.mode, event);
-            if rebound {
-                delete_pending = false;
-            }
             match event {
-                Event::Enter => match hooks.check(state.source()) {
-                    Validation::Incomplete => {
-                        state.cursor = state.text.len();
-                        state.insert("\n");
-                    }
-                    Validation::Complete => {
-                        display.finish(&mut output)?;
+                Event::Enter => {
+                    if let Some(outcome) = submit(&mut state, &mut display, &mut output, hooks)? {
                         self.kill = state.kill;
-                        return Ok(Outcome::Submitted(state.text));
+                        return Ok(outcome);
                     }
-                    Validation::Error(message) => {
-                        display.finish(&mut output)?;
-                        let style = hooks.style("diagnostic").unwrap_or_default();
-                        writeln!(output, "{style}{}\x1b[0m\r", render::visible(&message))?;
-                        output.flush()?;
-                        self.kill = state.kill;
-                        return Ok(Outcome::Rejected);
-                    }
-                },
+                }
                 Event::Ctrl(b'd') if state.text.is_empty() => {
                     display.erase(&mut output)?;
                     self.kill = state.kill;
                     return Ok(Outcome::Eof);
                 }
-                Event::Tab if state.mode != Mode::ViNormal || rebound => {
+                Event::Tab if state.mode != Mode::ViNormal => {
                     if let Some(completion) = hooks.complete(&state.text, state.cursor) {
                         menu = offer_completion(&mut state, completion);
                     }
@@ -752,6 +977,212 @@ impl Editor {
             }
         }
     }
+}
+
+fn submit(
+    state: &mut State,
+    display: &mut render::Display,
+    output: &mut impl Write,
+    hooks: &mut impl Hooks,
+) -> io::Result<Option<Outcome>> {
+    Ok(match hooks.check(state.source()) {
+        Validation::Incomplete => {
+            state.cursor = state.text.len();
+            state.insert("\n");
+            None
+        }
+        Validation::Complete => {
+            display.finish(output)?;
+            Some(Outcome::Submitted(std::mem::take(&mut state.text)))
+        }
+        Validation::Error(message) => {
+            display.finish(output)?;
+            let style = hooks.style("diagnostic").unwrap_or_default();
+            writeln!(output, "{style}{}\x1b[0m\r", render::visible(&message))?;
+            Some(Outcome::Rejected)
+        }
+    })
+}
+
+enum ActionEffect {
+    None,
+    Submit,
+    Interrupted,
+    Eof,
+}
+
+fn apply_editor_action(
+    action: EditorAction,
+    state: &mut State,
+    history: &mut History,
+    search: &mut Option<Search>,
+    menu: &mut Option<CompletionMenu>,
+    delete_pending: &mut bool,
+    hooks: &mut impl Hooks,
+) -> ActionEffect {
+    use EditorAction::*;
+    let completion_input = (menu.is_some() && action != Complete)
+        .then(|| (state.text.clone(), state.cursor, state.mode));
+    match action {
+        Submit => return ActionEffect::Submit,
+        BackwardChar => state.left(),
+        ForwardChar => state.right(),
+        BackwardWord => state.cursor = state.word_back(),
+        ForwardWord => state.cursor = state.word_forward(),
+        BeginningOfLine => state.cursor = state.line_start(),
+        EndOfLine => state.cursor = state.line_end(),
+        BackwardDelete => {
+            state.backspace();
+        }
+        ForwardDelete => state.delete(),
+        KillLine => {
+            let end = state.line_end();
+            state.kill(
+                state.cursor..if end == state.cursor {
+                    state.next()
+                } else {
+                    end
+                },
+            );
+        }
+        BackwardKillLine => state.kill(state.line_start()..state.cursor),
+        KillWord => state.kill(state.cursor..state.word_forward()),
+        BackwardKillWord => state.kill(state.word_back()..state.cursor),
+        Yank => state.yank(),
+        Undo => state.undo(),
+        HistoryPrevious | HistoryNext => {
+            if let Some(search) = search {
+                search.navigate(action == HistoryNext);
+            } else {
+                history.move_to(state, action == HistoryPrevious, hooks);
+            }
+        }
+        HistorySearch => {
+            *menu = None;
+            *search = Some(Search::new(hooks.history()));
+        }
+        HistoryAccept => {
+            if let Some(selected) = search.as_ref().and_then(Search::selected) {
+                state.record();
+                state.load(selected.to_owned());
+                *search = None;
+            }
+        }
+        Complete => {
+            *search = None;
+            *menu = None;
+            if let Some(completion) = hooks.complete(state.source(), state.cursor()) {
+                *menu = offer_completion(state, completion);
+            }
+        }
+        CompletionNext | CompletionPrevious => {
+            if let Some(menu) = menu {
+                menu.navigate(action == CompletionNext);
+            }
+        }
+        CompletionAccept => {
+            if let Some(active) = menu
+                && let Some(&index) = active.matches.get(active.selected)
+            {
+                state.apply_completion(&active.completion, index);
+                *menu = None;
+            }
+        }
+        CompletionFilter => {
+            if let Some(menu) = menu {
+                menu.query.get_or_insert_with(String::new);
+            }
+        }
+        SearchBackwardDelete => {
+            if let Some(search) = search
+                && let Some((last, _)) = search.query.grapheme_indices(true).next_back()
+            {
+                search.query.truncate(last);
+                search.update_matches();
+            }
+            if let Some(menu) = menu
+                && let Some(query) = &mut menu.query
+                && let Some((last, _)) = query.grapheme_indices(true).next_back()
+            {
+                query.truncate(last);
+                menu.update_matches();
+            }
+        }
+        AcceptSuggestion | AcceptSuggestionWord => {
+            if state.cursor() == state.source().len()
+                && let Some(suffix) = hooks.suggestion(state.source())
+            {
+                let text = if action == AcceptSuggestionWord {
+                    suggestion_word(state.source(), suffix)
+                } else {
+                    suffix
+                };
+                state.insert(text);
+            }
+        }
+        ForwardCharOrSuggestion | ForwardWordOrSuggestion => {
+            let suffix = (state.mode != Mode::ViNormal
+                && state.cursor() == state.source().len()
+                && !state.source().trim().is_empty()
+                && search.is_none()
+                && menu.is_none())
+            .then(|| hooks.suggestion(state.source()))
+            .flatten();
+            if action == ForwardCharOrSuggestion {
+                if !accept_suggestion(state, &input::Event::Right, suffix) {
+                    state.right();
+                }
+            } else if !accept_suggestion(state, &input::Event::Alt(b'f'), suffix) {
+                state.cursor = state.word_forward();
+            }
+        }
+        ViNormal => enter_vi_normal(state),
+        ViInsert => state.mode = Mode::ViInsert,
+        ViAppend => {
+            state.right();
+            state.mode = Mode::ViInsert;
+        }
+        ViInsertAtBeginning => {
+            state.cursor = state.line_start();
+            state.mode = Mode::ViInsert;
+        }
+        ViAppendAtEnd => {
+            state.cursor = state.line_end();
+            state.mode = Mode::ViInsert;
+        }
+        ViNextWord => state.cursor = state.vi_next_word(),
+        ViDeletePrefix => *delete_pending = true,
+        ViCancelMotion => *delete_pending = false,
+        ViDeleteLine => state.kill(state.cursor..state.line_end()),
+        ViDeleteEntireLine => state.kill(state.line_start()..state.line_end()),
+        ViKillWord => state.kill(state.cursor..state.vi_next_word()),
+        ViYankAfter => {
+            state.right();
+            state.yank();
+        }
+        Cancel => {
+            if search.take().is_none() && menu.take().is_none() {
+                return ActionEffect::Interrupted;
+            }
+        }
+        EofOrDelete if state.text.is_empty() => return ActionEffect::Eof,
+        EofOrDelete => state.delete(),
+        BrowserNext | BrowserPrevious | BrowserFirst | BrowserLast | BrowserAccept
+        | BrowserSearch | Ignore => {}
+    }
+    if let Some((text, cursor, mode)) = completion_input
+        && (state.text != text || state.cursor != cursor || state.mode != mode)
+    {
+        *menu = None;
+    }
+    ActionEffect::None
+}
+
+fn enter_vi_normal(state: &mut State) {
+    if state.mode != Mode::ViNormal && state.cursor > state.line_start() {
+        state.left();
+    }
+    state.mode = Mode::ViNormal;
 }
 
 fn offer_completion(state: &mut State, completion: Completion) -> Option<CompletionMenu> {
@@ -836,12 +1267,7 @@ fn insert_mode(state: &mut State, event: input::Event) {
     use input::Event;
     match event {
         Event::Text(text) => state.insert(&text),
-        Event::Escape if state.mode == Mode::ViInsert => {
-            if state.cursor > state.line_start() {
-                state.left();
-            }
-            state.mode = Mode::ViNormal;
-        }
+        Event::Escape if state.mode == Mode::ViInsert => enter_vi_normal(state),
         Event::Left | Event::Ctrl(b'b') => state.left(),
         Event::Right | Event::Ctrl(b'f') => state.right(),
         Event::Home | Event::Ctrl(b'a') => state.cursor = state.line_start(),

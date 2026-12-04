@@ -228,6 +228,159 @@ fn editor_pty() -> (File, File) {
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
 
+fn wait_for_keys_prompt(tty: &mut File, received: &mut Vec<u8>) {
+    read_until(tty, received, "\x1b[?2004l");
+    read_until(tty, received, "\x1b[?2004h");
+    read_until(tty, received, "keys> ");
+}
+
+fn wait_for_pty_child(
+    child: &mut std::process::Child,
+    tty: &mut File,
+    received: &mut Vec<u8>,
+) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "shell did not exit: {:?}",
+            String::from_utf8_lossy(received)
+        );
+        let mut poll = libc::pollfd {
+            fd: tty.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, 10) } > 0 && poll.revents & libc::POLLIN != 0 {
+            let mut chunk = [0; 4096];
+            if let Ok(count) = tty.read(&mut chunk) {
+                received.extend_from_slice(&chunk[..count]);
+            }
+        }
+    }
+}
+
+#[test]
+fn timed_chords_and_bound_shell_commands_preserve_the_draft() {
+    let (mut master, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut master, &mut received, "% ");
+        master
+            .write_all(
+                b"rcrs_keymap=vi; rcrs_chord_timeout_ms=400; bind chord vi-insert 'k j' editor vi-normal; fn bound { echo old-binding }; bind vi-insert ctrl-o bound; fn bound { echo key-command }; theme use rc; prompt=(keys^'> ' '')\r",
+            )
+            .unwrap();
+        wait_for_keys_prompt(&mut master, &mut received);
+
+        // After a quick k j, i is a normal-mode command and contributes no text.
+        master.write_all(b"echo fastkji\r").unwrap();
+        wait_for_keys_prompt(&mut master, &mut received);
+
+        master.write_all(b"echo slowk").unwrap();
+        read_until(&mut master, &mut received, "slowk");
+        master.write_all(b"j\r").unwrap();
+        wait_for_keys_prompt(&mut master, &mut received);
+
+        master
+            .write_all(b"\x1b[200~echo pastedkj\x1b[201~\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut master, &mut received);
+
+        master.write_all(b"echo drft\x1b[D\x1b[D\x0f").unwrap();
+        read_until(&mut master, &mut received, "echo drft");
+        wait_for_keys_prompt(&mut master, &mut received);
+        master.write_all(b"a\r").unwrap();
+        wait_for_keys_prompt(&mut master, &mut received);
+        master.write_all(b"\x04").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut master, &mut received);
+        let mut stdout = String::new();
+        output.read_to_string(&mut stdout).unwrap();
+        assert!(status.success());
+        assert_eq!(stdout, "fast\nslowkj\npastedkj\nkey-command\ndraft\n");
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn bound_foreground_command_receives_ctrl_c_and_restores_the_edit() {
+    use std::os::unix::process::CommandExt;
+
+    let (mut master, slave) = editor_pty();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+    command
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped());
+    // The PTY is the child's controlling terminal, so its line discipline can
+    // deliver Ctrl-C directly to the foreground process group.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1
+                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut master, &mut received, "% ");
+        let child_command = "stty -a | grep -Eq '(^|[[:space:]])icanon([[:space:];]|$)' && echo bound-foreground-ready >&2; exec /bin/sleep 20";
+        write!(
+            master,
+            "bind emacs ctrl-o /bin/sh -c '{}'; theme use rc; prompt=(keys^'> ' '')\r",
+            child_command.replace('\'', "''")
+        )
+        .unwrap();
+        read_until(&mut master, &mut received, "keys> ");
+        master.write_all(b"echo drft\x1b[D\x1b[D\x0f").unwrap();
+        read_until(&mut master, &mut received, "bound-foreground-ready");
+        master.write_all(b"\x03").unwrap();
+        read_until(&mut master, &mut received, "\x1b[?2004h");
+        read_until(&mut master, &mut received, "keys> ");
+        read_until(&mut master, &mut received, "echo drft");
+        master.write_all(b"a\r").unwrap();
+        wait_for_keys_prompt(&mut master, &mut received);
+        master.write_all(b"exit 0\r").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut master, &mut received);
+        let mut output = [0; 6];
+        stdout.read_exact(&mut output).unwrap();
+        assert!(status.success());
+        assert_eq!(&output, b"draft\n");
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
 #[test]
 fn pty_preserves_paste_and_restores_terminal_modes() {
     let (mut tty, slave) = editor_pty();
@@ -442,6 +595,8 @@ fn theme_browser_previews_cancels_and_applies() {
         tty.write_all(
             concat!(
                 "fn browser_continuation { echo 'SECOND-CONTINUATION' }; ",
+                "fn browser_move { builtin editor browser-next }; ",
+                "bind theme-browser ctrl-o browser_move; ",
                 "theme define browserzzz-first (-- segment primary text value 'FIRST-THEME> '); ",
                 "theme define browserzzz-second (-- segment primary text value 'SECOND-THEME> ' ",
                 "-- segment continuation function name browser_continuation); ",
@@ -462,7 +617,7 @@ fn theme_browser_previews_cancels_and_applies() {
                 "> browserzzz-first",
                 "FIRST-THEME> ",
             );
-            tty.write_all(b"\x1b[B").unwrap();
+            tty.write_all(b"\x0f").unwrap();
             expect_preview(
                 &mut tty,
                 &mut received,
@@ -812,6 +967,62 @@ fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
         read_until(&mut tty, &mut received, "READY> ");
         tty.write_all(b"\x04").unwrap();
         assert!(child.wait().unwrap().success());
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn help_browser_searches_and_runs_only_explicitly_bound_commands() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-p", "-i"])
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(
+            concat!(
+                "bind help-browser ctrl-s editor browser-search; ",
+                "bind help-browser ctrl-o editor browser-accept; ",
+                "fn help-marker { echo MARKER-AS-BOUND >[1=2] }; ",
+                "bind help-browser ctrl-a help-marker; ",
+                "help browse\r",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "Help   / Search");
+        tty.write_all(b"\x13theme context").unwrap();
+        read_until(&mut tty, &mut received, "> theme context");
+        tty.write_all(b"\x0f").unwrap();
+        let opened = read_until(&mut tty, &mut received, "Usage  theme context");
+        assert!(!String::from_utf8_lossy(&opened).contains("MARKER-AS-BOUND"));
+        tty.write_all(b"\x01").unwrap();
+        read_until(&mut tty, &mut received, "MARKER-AS-BOUND");
+        read_until(&mut tty, &mut received, "Usage  theme context");
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"\x04").unwrap();
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(stdout, "");
     }));
     if let Err(error) = result {
         let _ = child.kill();

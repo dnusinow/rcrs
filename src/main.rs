@@ -1,4 +1,5 @@
 mod config;
+mod help;
 mod session;
 
 use rcrs::core::{self, Dialect, Shell};
@@ -295,6 +296,15 @@ fn new_shell(
 ) -> Shell {
     let mut shell = Shell::new(dialect, argv0, positional);
     shell.set_structured_data(structured_data);
+    if structured_data {
+        shell.set_builtin_handler_names(vec!["help".into()]);
+        shell.set_builtin_handler(|shell, words| {
+            let [command, args @ ..] = words else {
+                return None;
+            };
+            (command == "help").then(|| help::command(shell, args))
+        });
+    }
     for flag in flags {
         shell.set_flag(*flag, true);
     }

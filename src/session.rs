@@ -1,19 +1,21 @@
 mod capture;
 mod completion_worker;
+mod keymap;
 mod prompt_program;
 mod terminal_integration;
 mod theme_browser;
 
 use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
+use self::keymap::{BrowserAdapter, KeymapConfig, binding_action, chord_timeout};
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
 use rcrs::completion::{Environment, Registry};
 use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
-    Completion, Editor, Highlight, Hooks, Keymap, Mode, Outcome, Prompt, Validation, render_prompt,
-    terminal_viewport,
+    BindingMap, BindingRun, Bindings, Completion, Editor, EditorAction, Highlight, Hooks, Keymap,
+    Mode, Outcome, Prompt, Validation, render_prompt, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{
@@ -36,6 +38,7 @@ pub struct Session {
     completions: Rc<RefCell<Registry>>,
     completion_worker: RefCell<CompletionWorker>,
     previous_duration: Rc<Cell<Option<Duration>>>,
+    keys: Rc<KeymapConfig>,
     color: ColorCapability,
     no_color: bool,
 }
@@ -94,7 +97,10 @@ impl Session {
         });
         let completions = Rc::new(RefCell::new(Registry::default()));
         let completion_commands = Rc::clone(&completions);
-        shell.set_builtin_handler(move |shell, args| {
+        let keys = Rc::new(KeymapConfig::default());
+        let key_commands = Rc::clone(&keys);
+        shell.set_builtin_handler_names(crate::help::builtin_names(shell, true));
+        shell.set_reentrant_builtin_handler(move |shell, args| {
             let [name, arguments @ ..] = args else {
                 return None;
             };
@@ -106,6 +112,35 @@ impl Session {
                         1
                     }
                 });
+            }
+            if name == "bind" || name == "editor" {
+                let result = if name == "bind" {
+                    key_commands.command(shell, arguments)
+                } else {
+                    key_commands.editor(shell, arguments)
+                };
+                return Some(match result {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        eprintln!("{}: {error}", name.to_string_lossy());
+                        1
+                    }
+                });
+            }
+            if name == "help" {
+                return Some(crate::help::session_command(
+                    shell,
+                    arguments,
+                    true,
+                    |shell, topics| {
+                        let shared = RefCell::new(shell);
+                        let mut hooks = BrowserAdapter {
+                            keys: &key_commands,
+                            shell: &shared,
+                        };
+                        rcrs::editor::browse_help(topics, Some(&mut hooks))
+                    },
+                ));
             }
             if name != "theme" {
                 return None;
@@ -147,14 +182,19 @@ impl Session {
                         eprintln!("theme: browse requires an interactive terminal");
                         return Some(1);
                     }
+                    let themes = registry.borrow().clone();
                     let choice = theme_browser::choose(
                         shell,
-                        &registry.borrow(),
+                        &themes,
                         &names,
                         last_duration.get(),
                         color,
                         no_color,
+                        &key_commands,
                     );
+                    if shell.exited() {
+                        return Some(shell.status());
+                    }
                     match choice {
                         Ok(Some(index)) => match registry
                             .borrow_mut()
@@ -203,6 +243,7 @@ impl Session {
             completions,
             completion_worker: RefCell::new(CompletionWorker::default()),
             previous_duration,
+            keys,
             color,
             no_color,
         }
@@ -228,7 +269,6 @@ impl Session {
         let mut editor = Editor::new(Keymap::Emacs);
         let mut history = History::new(HistoryConfig::from_env());
         let mut status = shell.status();
-        let mut bindings = Vec::new();
         let terminal = TerminalIntegration::detect(io::stderr().is_terminal());
         loop {
             let keymap = if shell.variable(b"rcrs_keymap").is_some_and(|v| v == ["vi"]) {
@@ -237,12 +277,8 @@ impl Session {
                 Keymap::Emacs
             };
             editor.set_keymap(keymap);
-            let configured = shell.variable(b"rcrs_bindings").unwrap_or_default();
-            if configured != bindings {
-                if let Err(error) = editor.set_bindings(&configured) {
-                    eprintln!("rcrs: bindings: {error}");
-                }
-                bindings = configured;
+            if let Err(error) = self.keys.sync_legacy(shell) {
+                eprintln!("rcrs: bindings: {error}");
             }
             let status_words = shell.variable(b"status").unwrap_or_default();
             if let Err(error) = shell.run_prompt_hook() {
@@ -258,12 +294,15 @@ impl Session {
             );
             let semantic_prompt = terminal.enabled() && io::stderr().is_terminal();
             let outcome = {
-                let mut hooks = EditSession::new(self, shell, &mut history, status, status_words);
+                let mut hooks =
+                    EditSession::new(self, shell, &mut history, &terminal, status, status_words);
                 if semantic_prompt {
                     terminal.prompt(&mut io::stderr().lock(), &hooks.context.cwd)?;
                     hooks.semantic_prompt = true;
                 }
-                editor.read(&mut hooks)?
+                let outcome = editor.read(&mut hooks)?;
+                status = hooks.context.status;
+                outcome
             };
             match outcome {
                 Outcome::Submitted(source) => {
@@ -450,6 +489,7 @@ struct EditSession<'a> {
     session: &'a Session,
     shell: &'a mut Shell,
     history: &'a mut History,
+    terminal: &'a TerminalIntegration,
     context: PromptContext,
     semantic_prompt: bool,
     git: GitWorker,
@@ -467,6 +507,7 @@ impl<'a> EditSession<'a> {
         session: &'a Session,
         shell: &'a mut Shell,
         history: &'a mut History,
+        terminal: &'a TerminalIntegration,
         status: i32,
         status_words: Vec<OsString>,
     ) -> Self {
@@ -487,6 +528,7 @@ impl<'a> EditSession<'a> {
             session,
             shell,
             history,
+            terminal,
             context,
             semantic_prompt: false,
             git,
@@ -534,6 +576,85 @@ impl<'a> EditSession<'a> {
 }
 
 impl Hooks for EditSession<'_> {
+    fn bindings(&self) -> Option<&RefCell<Bindings>> {
+        Some(&self.session.keys.bindings)
+    }
+
+    fn editing_map(&mut self, map: BindingMap) {
+        self.session.keys.active.set(Some(map));
+        if map.is_base() {
+            self.session.keys.base.set(Some(map));
+        }
+    }
+
+    fn chord_timeout(&self) -> Duration {
+        chord_timeout(self.shell)
+    }
+
+    fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
+        binding_action(self.shell, words)
+    }
+
+    fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {
+        self.editing_map(map);
+        self.cancel_completion();
+        self.captures.clear();
+        self.results.clear();
+        self.program = Evaluation::default();
+        self.git = GitWorker::new();
+        if self.semantic_prompt {
+            self.terminal.command_start(&mut io::stderr().lock())?;
+        }
+        let previous_path = self.shell.variable(b"path");
+        let start = Instant::now();
+        let (result, actions) = self.session.keys.run(self.shell, words, map);
+        self.session.previous_duration.set(Some(start.elapsed()));
+        let status = match result {
+            Ok(status) => {
+                display_data_result(self.shell);
+                status
+            }
+            Err(error) => {
+                eprintln!("rcrs: {error}");
+                self.shell.set_status(1);
+                1
+            }
+        };
+        if let Err(error) = self.session.keys.sync_legacy(self.shell) {
+            eprintln!("rcrs: bindings: {error}");
+        }
+        let context = prompt_context(self.shell, status, self.session.previous_duration.get());
+        let reset_overlays = actions.is_empty()
+            || context.cwd != self.context.cwd
+            || previous_path != self.shell.variable(b"path");
+        self.context = context;
+        self.status_words = self.shell.variable(b"status").unwrap_or_default();
+        self.appearance = Appearance::new(self.shell, self.session.color, self.session.no_color);
+        let themes = self.session.themes.borrow();
+        self.generation = themes.generation();
+        if themes.active().needs_git() && !self.shell.exited() {
+            self.git.start(GitRequest {
+                cwd: self.context.cwd.clone(),
+                theme_generation: self.generation,
+                prompt_generation: 0,
+            });
+        }
+        drop(themes);
+        if self.semantic_prompt {
+            let mut output = io::stderr().lock();
+            self.terminal.command_end(&mut output, status)?;
+            if !self.shell.exited() {
+                self.terminal.prompt(&mut output, &self.context.cwd)?;
+            }
+        }
+        Ok(BindingRun {
+            actions,
+            exited: self.shell.exited(),
+            refresh: true,
+            reset_overlays,
+        })
+    }
+
     fn prompt_viewport(&mut self, viewport: (usize, usize)) {
         self.viewport = viewport;
     }
@@ -589,24 +710,7 @@ impl Hooks for EditSession<'_> {
     }
 
     fn complete(&mut self, source: &str, cursor: usize) -> Option<Completion> {
-        let mut builtins: Vec<_> = [
-            "bg", "builtin", "cd", "echo", "eval", "exec", "exit", "fg", "flag", "jobs", "shift",
-            "theme", "wait", "whatis",
-        ]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-        if self.shell.structured_data() {
-            builtins.extend(
-                rcrs::data::operations::OPERATIONS
-                    .iter()
-                    .chain([&b"data"[..], &b"emit"[..], &b"yield"[..]].iter())
-                    .map(|name| OsStr::from_bytes(name).to_owned()),
-            );
-        }
-        if self.shell.structured_data() || self.shell.dialect() == Dialect::Rakitzis {
-            builtins.extend(["break", "continue", "return"].map(OsString::from));
-        }
+        let builtins = crate::help::builtin_names(self.shell, true);
         let environment = Environment {
             cwd: self.context.cwd.clone(),
             home: self.context.home.clone(),

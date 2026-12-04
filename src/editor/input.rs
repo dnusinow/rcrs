@@ -93,13 +93,23 @@ impl Terminal {
     }
 
     pub(super) fn suspend(&self, output: &mut impl Write) -> io::Result<()> {
-        write!(output, "\x1b[?2004l\r\n")?;
+        self.leave(output)?;
+        write!(output, "\r\n")?;
         output.flush()?;
-        self.set_raw(false)?;
         // Stop only the shell. Its parent restores foreground ownership before resuming.
         if unsafe { libc::raise(libc::SIGSTOP) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        self.resume(output)
+    }
+
+    pub(super) fn leave(&self, output: &mut impl Write) -> io::Result<()> {
+        write!(output, "\x1b[?2004l")?;
+        output.flush()?;
+        self.set_raw(false)
+    }
+
+    pub(super) fn resume(&self, output: &mut impl Write) -> io::Result<()> {
         self.set_raw(true)?;
         write!(output, "\x1b[?2004h")?;
         output.flush()
@@ -141,7 +151,20 @@ impl Terminal {
     }
 
     pub(super) fn read_event(&self) -> io::Result<Event> {
-        Ok(match self.byte(50)? {
+        self.read_event_until(None)
+    }
+
+    pub(super) fn read_event_until(
+        &self,
+        deadline: Option<std::time::Instant>,
+    ) -> io::Result<Event> {
+        let timeout = deadline.map_or(50, |deadline| {
+            let nanos = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_nanos();
+            nanos.div_ceil(1_000_000).min(50) as i32
+        });
+        Ok(match self.byte(timeout)? {
             Byte::Tick => Event::Tick,
             Byte::End => Event::End,
             Byte::Value(b'\r' | b'\n') => Event::Enter,

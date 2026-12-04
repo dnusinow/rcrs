@@ -178,6 +178,27 @@ pub fn render_prompt(prompt: &Prompt, columns: usize) -> Vec<String> {
 }
 
 impl Frame {
+    pub(super) fn browser_rows(
+        rows: Vec<String>,
+        cursor: (usize, usize),
+        viewport: (usize, usize),
+    ) -> Self {
+        let rows: Vec<_> = rows
+            .into_iter()
+            .take(viewport.1.max(1))
+            .map(|row| single_line(&visible(&row), viewport.0))
+            .collect();
+        Self {
+            cursor: (
+                cursor.0.min(rows.len().saturating_sub(1)),
+                cursor.1.min(viewport.0.saturating_sub(1)),
+            ),
+            rows,
+            suggestion: false,
+            redraw_viewport: Some(viewport),
+        }
+    }
+
     pub(super) fn build(
         state: &State,
         Prompts {
@@ -719,7 +740,7 @@ impl Display {
     }
 }
 
-fn theme_search_heading(query: &str, count: usize, columns: usize) -> (String, usize) {
+pub(super) fn theme_search_heading(query: &str, count: usize, columns: usize) -> (String, usize) {
     let prefix = single_line("/ ", columns);
     let count = if count == 1 {
         "  [1 match]".to_owned()
