@@ -483,6 +483,28 @@ pub fn check_with_data(
     parse_with_data(source, dialect, structured_data).map(|_| ())
 }
 
+/// Find the last argument's original spelling without evaluating a history entry.
+pub fn last_argument(source: &str, dialect: Dialect, structured_data: bool) -> Option<&str> {
+    fn argument(command: &Command) -> Option<&Word> {
+        match command {
+            Command::Simple(words, _) if words.len() > 1 => words.last(),
+            Command::List(commands) => commands.iter().rev().find_map(argument),
+            Command::And(left, right)
+            | Command::Or(left, right)
+            | Command::Pipe(left, _, _, right)
+            | Command::DataPipe(left, right) => argument(right).or_else(|| argument(left)),
+            Command::Assign(_, _, Some(body))
+            | Command::Redirect(body, _)
+            | Command::Not(body)
+            | Command::Subshell(body)
+            | Command::Background(body) => argument(body),
+            _ => None,
+        }
+    }
+    let command = parse_with_data(source.as_bytes(), dialect, structured_data).ok()?;
+    source.get(argument(&command)?.span.clone())
+}
+
 pub(super) fn parse(source: &[u8], dialect: Dialect) -> Result<Command, Error> {
     parse_with_data(source, dialect, false)
 }

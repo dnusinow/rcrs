@@ -62,6 +62,11 @@ or Ctrl-F accepts it, and Alt-Right or Alt-F accepts the next word. Ctrl-R
 opens searchable history. Type fragments to filter, use the arrows or Ctrl-R
 to browse, and press Enter to load the command for editing.
 
+- Press Alt-. (or Esc then `.`) to insert the last argument from history,
+  preserving its quoting. Repeat to replace it with an older argument.
+
+The bindable editor action is `insert-last-word`.
+
 To import Zsh history once, run `rcrs --import-zsh-history "$HOME/.zsh_history"`
 from Zsh. The import preserves commands as written, including multiline
 entries. Edit Zsh-specific syntax before running a recalled command in rcrs.

@@ -709,6 +709,10 @@ impl Hooks for EditSession<'_> {
             .collect()
     }
 
+    fn history_argument<'a>(&self, source: &'a str) -> Option<&'a str> {
+        core::syntax::last_argument(source, self.shell.dialect(), self.shell.structured_data())
+    }
+
     fn suggestion(&self, prefix: &str) -> Option<&str> {
         self.history.suggestion(prefix, Some(&self.context.cwd))
     }

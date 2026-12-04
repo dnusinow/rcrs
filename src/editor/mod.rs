@@ -106,6 +106,7 @@ editor_actions! {
     HistoryNext, "history-next", "Move to a newer command.";
     HistorySearch, "history-search", "Open incremental history search.";
     HistoryAccept, "history-accept", "Insert the selected command from history.";
+    InsertLastWord, "insert-last-word", "Insert the last history argument. Repeat to use an older entry.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -237,6 +238,10 @@ pub trait Hooks {
 
     fn history(&mut self) -> Vec<String> {
         Vec::new()
+    }
+
+    fn history_argument<'a>(&self, source: &'a str) -> Option<&'a str> {
+        crate::core::syntax::last_argument(source, crate::core::Dialect::Plan9Port, true)
     }
 
     fn suggestion(&self, _prefix: &str) -> Option<&str> {
@@ -476,9 +481,29 @@ struct History {
     entries: Vec<String>,
     position: Option<usize>,
     draft: Option<Snapshot>,
+    last_word: Option<HistoryWord>,
+}
+
+struct HistoryWord {
+    remaining: std::vec::IntoIter<String>,
+    range: Range<usize>,
 }
 
 impl History {
+    fn insert_last_word(&mut self, state: &mut State, hooks: &mut impl Hooks) {
+        let cycle = self.last_word.get_or_insert_with(|| HistoryWord {
+            remaining: hooks.history().into_iter(),
+            range: state.cursor..state.cursor,
+        });
+        while let Some(entry) = cycle.remaining.next_back() {
+            if let Some(word) = hooks.history_argument(&entry) {
+                state.replace(cycle.range.clone(), word);
+                cycle.range.end = cycle.range.start + word.len();
+                break;
+            }
+        }
+    }
+
     fn move_to(&mut self, state: &mut State, older: bool, hooks: &mut impl Hooks) {
         if self.position.is_none() && older {
             self.entries = hooks.history();
@@ -843,6 +868,7 @@ impl Editor {
                     }
                 }
             };
+            history.last_word = None;
             match event {
                 Event::Ctrl(b'z') => {
                     display.erase(&mut output)?;
@@ -1021,10 +1047,14 @@ fn apply_editor_action(
     hooks: &mut impl Hooks,
 ) -> ActionEffect {
     use EditorAction::*;
+    if action != InsertLastWord {
+        history.last_word = None;
+    }
     let completion_input = (menu.is_some() && action != Complete)
         .then(|| (state.text.clone(), state.cursor, state.mode));
     match action {
         Submit => return ActionEffect::Submit,
+        InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),
         BackwardWord => state.cursor = state.word_back(),

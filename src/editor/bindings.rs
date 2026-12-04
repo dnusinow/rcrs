@@ -325,6 +325,7 @@ impl Bindings {
             BindingMatch::Unbound => exact
                 .cloned()
                 .or_else(|| self.legacy_command(map, sequence))
+                .or_else(|| history_shortcut(map, sequence))
                 .map_or(BindingMatch::Unbound, BindingMatch::Command),
             prefix => prefix,
         }
@@ -346,6 +347,7 @@ impl Bindings {
             .get(&(map, sequence.to_vec()))
             .map(|entry| entry.command.clone())
             .or_else(|| self.legacy_command(map, &sequence))
+            .or_else(|| history_shortcut(map, &sequence))
         {
             Some(command) => Dispatch::Command(command),
             None => Dispatch::Key(sequence.into_iter().next().unwrap()),
@@ -681,6 +683,17 @@ fn binding_value(
     ])
 }
 
+fn history_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>> {
+    if !map.is_base() {
+        return None;
+    }
+    let action = match sequence {
+        [Event::Alt(b'.')] => "insert-last-word",
+        _ => return None,
+    };
+    Some(editor_command(action))
+}
+
 fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
     let common: &[(&str, &str)] = &[
         ("enter", "submit"),
@@ -690,6 +703,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("down", "history-next"),
         ("ctrl-n", "history-next"),
         ("ctrl-r", "history-search"),
+        ("alt-.", "insert-last-word"),
         ("left", "backward-char"),
         ("ctrl-b", "backward-char"),
         ("home", "beginning-of-line"),
