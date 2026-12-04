@@ -107,6 +107,7 @@ editor_actions! {
     DeletePathComponent, "delete-path-component", "Cut the previous path component.";
     Yank, "yank", "Insert the last killed text.";
     YankPop, "yank-pop", "Replace the last yank with an older cut.";
+    InsertLiteralSpace, "insert-literal-space", "Insert a space without expanding an abbreviation.";
     TransposeChars, "transpose-chars", "Swap neighboring characters.";
     TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
     Undo, "undo", "Undo the last buffer edit.";
@@ -299,6 +300,10 @@ pub trait Hooks {
 
     fn word_context(&self, source: &str, cursor: usize) -> Option<crate::completion::Context> {
         crate::completion::context(source, cursor, crate::core::Dialect::Plan9Port)
+    }
+
+    fn abbreviation(&self, _source: &str, _cursor: usize) -> Option<(Range<usize>, String)> {
+        None
     }
 
     fn suggestion(&self, _prefix: &str) -> Option<&str> {
@@ -1337,6 +1342,16 @@ impl Editor {
                 Event::Ctrl(b'r') => {
                     search = Some(Search::new(hooks.history()));
                 }
+                Event::Text(text) if text == " " && state.mode != Mode::ViNormal => {
+                    if let Some((range, mut expansion)) =
+                        hooks.abbreviation(state.source(), state.cursor())
+                    {
+                        expansion.push(' ');
+                        state.replace(range, &expansion);
+                    } else {
+                        state.insert(" ");
+                    }
+                }
                 Event::Paste(text) => state.insert(&text),
                 Event::Ctrl(b'g') if state.mark.is_some() => state.mark = None,
                 other if state.mode == Mode::ViNormal => {
@@ -1468,6 +1483,7 @@ fn apply_editor_action(
             let context = hooks.word_context(state.source(), state.cursor());
             state.delete_path_component(context);
         }
+        InsertLiteralSpace => state.insert(" "),
         Undo => state.undo(),
         TransposeChars => state.transpose_chars(),
         TransposeArguments => {

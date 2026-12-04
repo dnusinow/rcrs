@@ -20,6 +20,14 @@ effective maps, and suspending a draft while a bound command runs.
 - Alt-M sets a mark. Move the cursor to select text, then press Alt-Double Quote to quote the selection as one rc word.
 - Acquire raw input mode only while editing, restore terminal settings on suspension, exit and foreground handoff, and redraw when [job notifications](job-control.md) arrive. Nonterminal invocation uses the script entry point. Consume styled [prompt segments](themes.md) and parser spans for syntax highlighting.
 
+### Command abbreviations
+
+Add trigger and expansion pairs to the interactive config. For example,
+`rcrs_abbreviations=(gco 'git checkout' gst 'git status')` expands
+`gco` to `git checkout` when you type Space after the command word.
+The result remains editable. Undo restores the trigger, and Alt-Space
+inserts a space without expanding it. Later pairs take precedence.
+
 ## Implementation and acceptance
 
 1. Prototype a Rust editor library against multiline continuation, custom actions, async redraw, and terminal handoff. Adopt the library if it can meet those contracts, otherwise implement the missing interaction behind the editor interface.

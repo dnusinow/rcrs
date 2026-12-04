@@ -1486,3 +1486,54 @@ fn cursor_help_passes_external_command_names_to_man() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn typed_command_abbreviation_expands_visibly_and_can_be_bypassed() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' '')\r")
+            .unwrap();
+        wait_for_keys_prompt(&mut tty, &mut received);
+        for command in [
+            b"rcrs_abbreviations=(say 'echo expanded'); fn say { echo literal }\r".as_slice(),
+            b"say test\r",
+            b"say\x1b \r",
+            b"say \x1f\r",
+            b"echo say test\r",
+            b"'say' test\r",
+        ] {
+            tty.write_all(command).unwrap();
+            wait_for_keys_prompt(&mut tty, &mut received);
+        }
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut output = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut output)
+            .unwrap();
+        assert_eq!(
+            output,
+            "expanded test\nliteral\nliteral\nsay test\nliteral\n"
+        );
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}

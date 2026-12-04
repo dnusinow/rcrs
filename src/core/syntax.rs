@@ -542,6 +542,41 @@ pub fn adjacent_arguments(
     })
 }
 
+/// Locate a complete, bare command word at the cursor.
+pub fn command_literal_at_end(
+    source: &str,
+    cursor: usize,
+    dialect: Dialect,
+    structured_data: bool,
+) -> Option<Range<usize>> {
+    let command = match parse_with_data(source.as_bytes(), dialect, structured_data) {
+        Ok(command) => command,
+        Err(error) if error.is_incomplete() => {
+            // A command in a block on the continuation prompt is often valid
+            // long before the user types the closing brace.
+            let tokens = lex_with_data(source.as_bytes(), dialect, structured_data).ok()?;
+            let open = tokens
+                .into_iter()
+                .fold(0usize, |open, token| match token.kind {
+                    TokenKind::Op(Op::LeftBrace) => open + 1,
+                    TokenKind::Op(Op::RightBrace) => open.saturating_sub(1),
+                    _ => open,
+                });
+            if open == 0 {
+                return None;
+            }
+            let closed = format!("{source}\n{}", "}".repeat(open));
+            parse_with_data(closed.as_bytes(), dialect, structured_data).ok()?
+        }
+        Err(_) => return None,
+    };
+    in_simple_command(&command, &|words| {
+        let word = words.first()?;
+        (word.span.end == cursor && matches!(word.kind, WordKind::Literal(_, false)))
+            .then(|| word.span.clone())
+    })
+}
+
 fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>) -> Option<T> {
     let visit = |command| in_simple_command(command, find);
     match command {

@@ -823,6 +823,28 @@ impl Hooks for EditSession<'_> {
         )
     }
 
+    fn abbreviation(
+        &self,
+        source: &str,
+        cursor: usize,
+    ) -> Option<(std::ops::Range<usize>, String)> {
+        let abbreviations = self.shell.variable(b"rcrs_abbreviations")?;
+        let range = core::syntax::command_literal_at_end(
+            source,
+            cursor,
+            self.shell.dialect(),
+            self.shell.structured_data(),
+        )?;
+        let trigger = source.get(range.clone())?;
+        let expansion = abbreviations
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .rev()
+            .find_map(|pair| (pair[0] == trigger).then(|| pair[1].to_str()).flatten())?;
+        Some((range, expansion.to_owned()))
+    }
+
     fn suggestion(&self, prefix: &str) -> Option<&str> {
         self.history.suggestion(prefix, Some(&self.context.cwd))
     }

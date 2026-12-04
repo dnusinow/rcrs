@@ -699,6 +699,7 @@ fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<Vec<OsString>
         [Event::Alt(b'/')] => "delete-path-component",
         [Event::Alt(b'y')] => "yank-pop",
         [Event::Alt(b'm')] => "set-mark",
+        [Event::Alt(b' ')] if map.inserts_unbound_text() => "insert-literal-space",
         [Event::Alt(b'"')] => "quote-region",
         [Event::Ctrl(b't')] if map == BindingMap::Emacs => "transpose-chars",
         [Event::Alt(b't')] if map == BindingMap::Emacs => "transpose-arguments",
@@ -744,6 +745,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("ctrl-_", "undo"),
     ];
     let inserts: &[(&str, &str)] = &[
+        ("alt-space", "insert-literal-space"),
         ("tab", "complete"),
         ("right", "forward-char-or-suggestion"),
         ("ctrl-f", "forward-char-or-suggestion"),
