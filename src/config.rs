@@ -4,20 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-const STARTER: &str =
-    "+# rcrs reads this file as rc code when an interactive terminal session starts.
-# Uncomment a line to enable it.
-
-# Classic prompt (the default prompt is workbench).
-# theme use rc
-
-# Vi editing (the default keymap is emacs).
-# rcrs_keymap=vi
-# bind chord vi-insert 'k j' editor vi-normal
-
-# Define shortcuts as rc functions. $* passes along the arguments.
-# fn ll { ls -lah $* }
-";
+const STARTER: &str = include_str!("../examples/rcrc");
 
 pub(crate) fn path() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")

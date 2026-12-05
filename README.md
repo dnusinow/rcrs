@@ -51,8 +51,9 @@ to build a prompt from an rcrs function that returns a layout.
 Run `theme context |> emit json` to inspect the values available to a prompt
 function.
 
-`rcrs --init` prints the path to your config. It creates a starter rc file
-with examples and preserves an existing config. The file lives at
+`rcrs --init` prints the path to your config and installs the
+[sample rcrc](examples/rcrc) when the file is missing. The sample documents
+each setting with its default commented out. The file lives at
 `$XDG_CONFIG_HOME/rcrs/rc`, or at `~/.config/rcrs/rc` when
 `XDG_CONFIG_HOME` is unset or empty. Set `rcrs_keymap=vi` to select vi editing.
 Use `bind emacs ctrl-o editor submit` to rebind one key or

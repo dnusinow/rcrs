@@ -1,0 +1,130 @@
+# rcrs configuration
+#
+# rcrs reads ~/.config/rcrs/rc on interactive terminal startup, or
+# $XDG_CONFIG_HOME/rcrs/rc when XDG_CONFIG_HOME is set. Use rcrs -p to skip it.
+# Every setting below is commented out. Values show the effective defaults
+# or the fallback when there is no inherited setting. Uncomment what you
+# want to change. See the last section for environment settings read at launch.
+
+# Prompt and appearance
+
+# Workbench is the default prompt in rcrs mode. Classic --rc-compat uses rc.
+# Run theme list or theme browse to find another theme.
+# theme use workbench
+
+# The primary and continuation prompt strings used by the rc theme and
+# rc_prompt segments. Plan9Port defaults to the following values.
+# prompt=('% ' ' ')
+
+# Rakitzis has its own default prompt strings.
+# prompt=('; ' '')
+
+# Plain prompts use standard glyphs. Use powerline with a compatible font.
+# rcrs_prompt_glyphs=plain
+
+# Custom themes are optional. Use theme define NAME with layout records, or
+# theme style, theme segment, theme role, theme prompt, and theme clear to
+# edit your own theme. The built-in themes provide their own layouts and styles.
+# See docs/specs/themes.md and docs/specs/programmable-themes.md in the source.
+
+# Line editing and shortcuts
+
+# Choose emacs or vi editing. Vi starts each fresh input buffer in insert mode.
+# rcrs_keymap=emacs
+
+# Maximum time in milliseconds between keys in a timed chord.
+# rcrs_chord_timeout_ms=120
+
+# Extra bindings in legacy MAP KEY ACTION triples. The default list is empty.
+# Use bind MAP KEY COMMAND or bind chord MAP KEYS COMMAND to add a shortcut.
+# Use bind reset MAP KEYS to restore a preset and bind list all to see the maps.
+# rcrs_bindings=()
+
+# Interactive command abbreviations in TRIGGER EXPANSION pairs. The default
+# list is empty. For example, a pair of gco and 'git checkout' expands on Space.
+# rcrs_abbreviations=()
+
+# Default function for editor pick-provider when no function is named in
+# the binding. The empty list leaves provider selection to each binding.
+# rcrs_picker_provider=()
+
+# Preferred external editor for editing the draft. Inherited when set.
+# Supply a program or an rc list with arguments. Optional placeholders are
+# {file}, {line}, and {column}. An empty value falls back to EDITOR.
+# VISUAL=()
+
+# External editor used when VISUAL is empty or unset. Inherited when set.
+# If both values are empty or unset, the editor command is vi.
+# EDITOR=()
+
+# History and completion
+
+# Set to 1 to stop recording new commands. Existing history stays available.
+# rcrs_history_private=0
+
+# Bundled completions are available without configuration. Additional
+# registrations are empty by default. Use complete static for word lists,
+# complete external for an executable, or complete bash and complete zsh
+# for trusted providers from those shells. Run help complete for usage.
+
+# Shell variables and execution
+
+# Command search list. Inherits PATH when path is unset. This fallback is
+# used when neither is supplied. Assign path to update child processes' PATH.
+# path=(/bin /usr/bin)
+
+# Additional directories to search for relative cd and pushd targets. An
+# empty string represents the current directory, which is the default search.
+# cdpath=('')
+
+# Home directory for bare cd and fallback for ~ when HOME is unavailable.
+# Inherits HOME when no separate home value was supplied.
+# home=$HOME
+
+# Command substitution splits on spaces, tabs, and newlines by default.
+# Clear ifs first so the command substitution captures these bytes as one word.
+# ifs=(); ifs=`{printf ' \t\n'}
+
+# Exit on an unhandled command failure in execution contexts that honor -e.
+# The flag is off by default. Use + in place of - to enable it.
+# flag e -
+
+# Trace commands as they execute. Off by default. Use + to enable it.
+# flag x -
+
+# Launch environment
+#
+# These values are read from the process environment. Set them in the parent
+# shell or terminal configuration before starting rcrs. Assignments in this
+# file do not change the current session's launch settings.
+# HOME is inherited and supplies the fallback configuration and state paths.
+# TERM_PROGRAM, TERM, and COLORTERM are inherited from the terminal.
+
+# Dialect for this invocation. The --dialect option takes precedence.
+# RCRS_DIALECT=plan9port
+
+# Use 1 for classic rc mode. Native rcrs language extensions are the default.
+# The --rc-compat and --structured-data options take precedence.
+# RCRS_COMPAT=0
+
+# Configuration root. When unset or empty it falls back to $HOME/.config.
+# XDG_CONFIG_HOME=$HOME/.config
+
+# History state root. An unset, empty, or relative value falls back to
+# $HOME/.local/state. The journal lives under rcrs/history inside the root.
+# XDG_STATE_HOME=$HOME/.local/state
+
+# Keep this many history entries. Zero disables retention.
+# RCRS_HISTORY_SIZE=1000
+
+# Persist history when a state directory is available. Use 0 for memory only.
+# RCRS_HISTORY_PERSIST=1
+
+# Report prompt boundaries and working directories in a detected Ghostty
+# terminal. The default is automatic detection. Set to 0 to disable it.
+# RCRS_TERMINAL_INTEGRATION=''
+
+# A nonempty value disables color. By default color support is detected
+# from the terminal. TERM=dumb disables color, a TERM ending in 256color
+# enables indexed color, and COLORTERM=truecolor or 24bit enables true color.
+# NO_COLOR=''

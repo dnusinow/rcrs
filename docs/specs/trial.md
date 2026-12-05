@@ -14,8 +14,8 @@ Cargo usually installs the binary at `$HOME/.cargo/bin/rcrs`. If that
 directory is missing from `PATH`, use the full path or add the directory
 to your Zsh environment. [Cargo installation paths](https://doc.rust-lang.org/cargo/commands/cargo-install.html#description)
 
-`rcrs --init` creates a starter file and prints its path. Open it in your
-editor and uncomment the examples you want. The Workbench prompt,
+`rcrs --init` installs the [sample rcrc](../../examples/rcrc) and prints its
+path. Open it in your editor to see the commented defaults. The Workbench prompt,
 bundled completions, and persistent history work with the starter as-is.
 Changes load the next time you start rcrs. Rerunning `rcrs --init` preserves
 your edits.

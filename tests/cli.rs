@@ -33,8 +33,12 @@ fn initializes_an_rc_file_and_preserves_user_edits() {
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains(rc.to_str().unwrap()));
         let starter = std::fs::read_to_string(&rc).unwrap();
-        assert!(starter.contains("theme use"));
-        assert!(starter.contains("rcrs_keymap=vi"));
+        assert_eq!(starter, include_str!("../examples/rcrc"));
+        assert!(
+            starter
+                .lines()
+                .all(|line| line.is_empty() || line.starts_with('#'))
+        );
         let check = Command::new(env!("CARGO_BIN_EXE_rcrs"))
             .arg("--check")
             .arg(&rc)
