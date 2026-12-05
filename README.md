@@ -60,9 +60,15 @@ Use `bind emacs ctrl-o editor submit` to rebind one key or
 `bind chord vi-insert 'k j' editor vi-normal` to leave insert mode with a
 quick `k` then `j`. Put bindings in your rc file to keep them across sessions.
 Run `bind list` for the current map, `bind list all |> emit json` for every
-map, and `help browse` to explore commands and editor actions.
-Use `help editor` for a readable topic at the prompt, or
-`help editor |> emit json` to write the topic record.
+map, or `bind where-is editor yank-pop` to find the keys for a specific action.
+Open `help` at the prompt, then type a task like `save draft` to search.
+Use `help browse save draft` to open the browser with that search, or
+`help search save draft` to list matches at the prompt. From the editor
+command picker, choose `browse-help` to open help without submitting your
+draft. Choose `describe-key` and press a key sequence to inspect its binding.
+Use `help key 'ctrl-x ctrl-e'`, `help syntax data-pipe`, or
+`help setting rcrs_keymap` for a specific topic. Pipe a query into
+`emit json` with `|>` to get a structured result.
 History uses the rcrs state directory. `RCRS_HISTORY_PERSIST=0` in the launch
 environment keeps history in memory, and `rcrs_history_private=1` suppresses
 recording for subsequent commands.
@@ -169,3 +175,29 @@ work is ongoing.
 
 To run directly from the checkout, use `cargo run`. To check an rc script's
 syntax, use `cargo run -- --check FILE`.
+
+## Editor and agent integration
+
+Use `rcrs --analyze FILE` to get JSON diagnostics and symbols with byte
+ranges. Use `rcrs --analyze -` to read source from stdin. Both commands
+accept the same dialect and compatibility flags as `--check`.
+
+Configure your editor to start `rcrs --lsp` over stdio for the `rcrs`
+language. The server provides diagnostics, hover, completion, document
+symbols, and go-to-definition. Editors and agents can also query the help
+catalog with `rcrs/help` before opening a file.
+
+For Emacs with Eglot, add this to your Emacs configuration and run
+`M-x eglot` in an rcrs buffer. This assumes `rcrs` is on Emacs's
+executable search path.
+
+```elisp
+(define-derived-mode rcrs-mode prog-mode "rcrs")
+(add-to-list 'auto-mode-alist '("/rcrs/rc\\'" . rcrs-mode))
+(add-to-list 'auto-mode-alist '("/rcrc\\'" . rcrs-mode))
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(rcrs-mode . ("rcrs" "--lsp"))))
+```
+
+See the [language server spec](docs/specs/language-server.md) for client
+settings, workspace source lookup, and the help request format.

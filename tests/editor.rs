@@ -976,6 +976,59 @@ fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
 }
 
 #[test]
+fn bare_help_opens_home_only_as_an_unredirected_terminal_command() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave)
+        .spawn()
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"help\r").unwrap();
+        read_until(&mut tty, &mut received, "Help Home");
+        read_until(&mut tty, &mut received, "Language syntax");
+
+        tty.write_all(b"ifs").unwrap();
+        read_until(&mut tty, &mut received, "> ifs [setting]");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "Help · ifs");
+        read_until(&mut tty, &mut received, "> quoting");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "Help · quoting");
+        tty.write_all(b"\x7f").unwrap();
+        read_until(&mut tty, &mut received, "Help · ifs");
+        tty.write_all(b"\x7f").unwrap();
+        read_until(&mut tty, &mut received, "/ ifs  [");
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "% ");
+
+        for command in [b"help >[1=2]\r".as_slice(), b"help | cat\r"] {
+            tty.write_all(command).unwrap();
+            let output = read_until(&mut tty, &mut received, "rcrs help");
+            assert!(!String::from_utf8_lossy(&output).contains("Help Home"));
+            read_until(&mut tty, &mut received, "Use help search WORD");
+            read_until(&mut tty, &mut received, "% ");
+        }
+
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
 fn help_browser_searches_and_runs_only_explicitly_bound_commands() {
     let (mut tty, slave) = editor_pty();
     let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -1628,5 +1681,137 @@ fn command_picker_shows_current_bindings_and_hides_replaced_shortcuts() {
             wait_for_keys_prompt(tty, received);
         },
         "still-editing\n",
+    );
+}
+
+#[test]
+fn describe_key_inspects_a_chord_and_completion_fallback_without_running_commands() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"touched=no; fn observed { touched=yes; echo unexpected }; bind emacs ctrl-v observed; bind emacs ctrl-o editor describe-key; bind completion ctrl-o editor describe-key; bind chord emacs 'k j' observed; complete static echo -- alpha omega\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo draft\x0f").unwrap();
+            read_until(tty, received, "Describe key (emacs)");
+            tty.write_all(b"\x16").unwrap();
+            read_until(tty, received, "ctrl-v: observed (emacs, user)");
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Describe key (emacs)");
+            tty.write_all(b"kj").unwrap();
+            read_until(tty, received, "k j: observed (emacs, user)");
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Describe key (emacs)");
+            tty.write_all(b"k").unwrap();
+            read_until(tty, received, "k: self-insert (emacs, preset)");
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Describe key (emacs)");
+            tty.write_all(b"\x15").unwrap();
+            read_until(tty, received, "ctrl-u: editor backward-kill-line");
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Describe key (emacs)");
+            tty.write_all(b"\x1c").unwrap();
+            read_until(tty, received, "ctrl-\\: unbound in emacs");
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Describe key (emacs)");
+            tty.write_all(b"\x07-ok\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo \t").unwrap();
+            read_until(tty, received, "omega");
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Describe key (completion)");
+            tty.write_all(b"\x16").unwrap();
+            read_until(
+                tty,
+                received,
+                "ctrl-v: observed (completion fallback to emacs, user)",
+            );
+            read_until(tty, received, "omega");
+            tty.write_all(b"\x07$touched\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "draft-ok\nno\n",
+    );
+}
+
+#[test]
+fn prefix_hints_follow_resize_and_disappear_without_changing_dispatch() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"bind emacs 'ctrl-x ctrl-e' editor backward-char; bind emacs 'ctrl-x ctrl-r' editor forward-char; bind chord emacs 'k j' editor backward-char\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo abc\x18").unwrap();
+            read_until(tty, received, "ctrl-x  ctrl-e → editor backward-char");
+            read_until(tty, received, "ctrl-x  ctrl-r → editor forward-char");
+
+            let size = libc::winsize {
+                ws_row: 20,
+                ws_col: 28,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // TIOCSWINSZ copies this live size to the PTY.
+            assert_eq!(
+                unsafe { libc::ioctl(tty.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+                0
+            );
+            let resized = read_until(tty, received, "ctrl-x  ctrl-r → editor for");
+            let resized = String::from_utf8_lossy(&resized);
+            assert!(!resized.contains("backward-char"));
+
+            tty.write_all(b"\x1b").unwrap();
+            read_until(tty, received, "keys> ");
+            tty.write_all(b"\x18zkjX\x18\x05Y\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "abcYXz\n",
+    );
+}
+
+#[test]
+fn browse_help_from_editor_preserves_the_draft_cursor() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"bind emacs ctrl-o editor browse-help\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo daft\x1b[D\x1b[D\x1b[D\x0f").unwrap();
+            read_until(tty, received, "Help Home");
+            tty.write_all(b"save draft").unwrap();
+            read_until(tty, received, "editor push-line");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"r\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "draft\n",
+    );
+}
+
+#[test]
+fn draft_analysis_recovers_help_and_explains_a_pending_heredoc() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"\x1b[200~fn cd { builtin cd $* }\necho )\ncd /tmp\x1b[201~\x1bh")
+                .unwrap();
+            read_until(tty, received, "Function defined in draft on line 1.");
+            read_until(tty, received, "Usage  cd [DIRECTORY]");
+            tty.write_all(b"q").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"cat <<END\r").unwrap();
+            read_until(tty, received, "expected heredoc delimiter END");
+            tty.write_all(b"pending text\rEND\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "pending text\n",
     );
 }

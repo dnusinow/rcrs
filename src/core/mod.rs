@@ -74,3 +74,28 @@ impl From<std::io::Error> for Error {
         Self::eval(error.to_string())
     }
 }
+
+pub fn display_text(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '\n' => text.push_str("\\n"),
+                '\r' => text.push_str("\\r"),
+                '\t' => text.push_str("\\t"),
+                ch if ch.is_control() && ch.is_ascii() => {
+                    write!(text, "\\x{:02x}", u32::from(ch)).expect("writing to String");
+                }
+                ch if ch.is_control() => {
+                    write!(text, "\\u{{{:x}}}", u32::from(ch)).expect("writing to String");
+                }
+                ch => text.push(ch),
+            }
+        }
+        for byte in chunk.invalid() {
+            write!(text, "\\x{byte:02x}").expect("writing to String");
+        }
+    }
+    text
+}

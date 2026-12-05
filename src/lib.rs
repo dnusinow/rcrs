@@ -1,7 +1,9 @@
+pub mod analysis;
 pub mod completion;
 pub mod core;
 pub mod data;
 pub mod editor;
+pub mod help_catalog;
 pub mod history;
 pub mod jobs;
 pub mod themes;

@@ -178,6 +178,15 @@ pub fn render_prompt(prompt: &Prompt, columns: usize) -> Vec<String> {
 }
 
 impl Frame {
+    pub(super) fn add_hints(&mut self, hints: Vec<String>, (columns, height): (usize, usize)) {
+        self.rows.extend(
+            hints
+                .into_iter()
+                .take(height.saturating_sub(self.rows.len()))
+                .map(|hint| single_line(&visible(&hint), columns)),
+        );
+    }
+
     pub(super) fn browser_rows(
         rows: Vec<String>,
         cursor: (usize, usize),

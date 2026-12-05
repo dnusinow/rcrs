@@ -863,7 +863,10 @@ impl Shell {
                 arguments.push(value_argument(value));
             }
             let saved = self.redirect(redirections)?;
-            self.execute_data(&arguments, false)?;
+            let previous = std::mem::replace(&mut self.data_pipe_stage, true);
+            let result = self.execute_data(&arguments, false);
+            self.data_pipe_stage = previous;
+            result?;
             self.mark_data_result(words);
             drop(saved);
             self.errexit();
@@ -1052,7 +1055,7 @@ fn uses_structured(command: &Command) -> bool {
         Command::Switch(subject, cases) => {
             word_depends_on_data(subject) || cases.iter().any(uses_structured)
         }
-        Command::Function(names, body) => words(names) || optional_command(body),
+        Command::Function(names, body, _) => words(names) || optional_command(body),
         Command::Match(subject, patterns) => word_depends_on_data(subject) || words(patterns),
         Command::And(left, right)
         | Command::Or(left, right)

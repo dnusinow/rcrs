@@ -9,9 +9,10 @@ mod theme_browser;
 
 use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
-use self::keymap::{BrowserAdapter, KeymapConfig, binding_action, chord_timeout};
+use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
+pub(crate) use keymap::{KeymapConfig, chord_timeout as editor_chord_timeout};
 use rcrs::completion::{Environment, Registry};
 use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
@@ -135,13 +136,14 @@ impl Session {
                     shell,
                     arguments,
                     true,
-                    |shell, topics| {
+                    Some(&key_commands),
+                    |shell, topics, start| {
                         let shared = RefCell::new(shell);
                         let mut hooks = BrowserAdapter {
                             keys: &key_commands,
                             shell: &shared,
                         };
-                        rcrs::editor::browse_help(topics, Some(&mut hooks))
+                        rcrs::editor::browse_help_from(topics, start, Some(&mut hooks))
                     },
                 ));
             }
@@ -609,6 +611,34 @@ impl<'a> EditSession<'a> {
     }
 }
 
+pub(crate) fn prefix_hints_enabled(shell: &Shell) -> bool {
+    shell
+        .variable(b"rcrs_prefix_hints")
+        .is_none_or(|value| value != ["0"])
+}
+
+impl EditSession<'_> {
+    fn analysis_options(&self) -> rcrs::analysis::Options {
+        rcrs::analysis::Options {
+            dialect: self.shell.dialect(),
+            rc_compat: !self.shell.structured_data(),
+        }
+    }
+
+    fn open_help(
+        &mut self,
+        pages: &[rcrs::editor::HelpTopic],
+        start: rcrs::editor::HelpStart<'_>,
+    ) -> io::Result<()> {
+        let shared = RefCell::new(&mut *self.shell);
+        let mut hooks = BrowserAdapter {
+            keys: &self.session.keys,
+            shell: &shared,
+        };
+        rcrs::editor::browse_help_from(pages, start, Some(&mut hooks))
+    }
+}
+
 impl Hooks for EditSession<'_> {
     fn bindings(&self) -> Option<&RefCell<Bindings>> {
         Some(&self.session.keys.bindings)
@@ -701,34 +731,82 @@ impl Hooks for EditSession<'_> {
         buffer_editor::edit(self.shell, source, cursor).map(Some)
     }
 
+    fn browse_help(&mut self) -> io::Result<()> {
+        let pages = crate::help::browser_pages(self.shell, Some(&self.session.keys))
+            .map_err(io::Error::other)?;
+        self.open_help(&pages, rcrs::editor::HelpStart::Home)
+    }
+
+    fn prefix_hints(&self) -> bool {
+        prefix_hints_enabled(self.shell)
+    }
+
     fn help_at_cursor(&mut self, source: &str, cursor: usize) -> io::Result<()> {
-        let context_at = |cursor| {
-            rcrs::completion::context_with_mode(
-                source,
-                cursor,
-                self.shell.dialect(),
-                self.shell.structured_data(),
-            )
-        };
-        let context =
-            context_at(cursor).ok_or_else(|| io::Error::other("no command under the cursor"))?;
-        let command = context
-            .command
-            .or_else(|| {
-                (context.position == rcrs::completion::Position::Command
-                    && !context.replace.is_empty())
-                .then(|| context_at(context.replace.end))
-                .flatten()
-                .map(|token| token.prefix)
-            })
-            .filter(|name| !name.is_empty())
+        let options = self.analysis_options();
+        let analysis =
+            rcrs::analysis::analyze(source.as_bytes(), options, rcrs::analysis::Input::Draft);
+        let result = analysis
+            .help_at(source, cursor, "", &mut |_, _| None)
             .ok_or_else(|| io::Error::other("no command under the cursor"))?;
-        if let Some(topic) = crate::help::cursor_page(
-            self.shell,
-            &command,
-            context.arguments.first().map(String::as_str),
-        ) {
-            return rcrs::editor::show_help_topic(&topic);
+        let command = result.command.as_deref().unwrap_or_default();
+        let subtopic = result
+            .topic
+            .as_ref()
+            .and_then(|entry| entry.name.strip_prefix(command))
+            .and_then(|tail| tail.strip_prefix(' '))
+            .map(str::to_owned);
+        let local = || {
+            crate::help::cursor_page(self.shell, command, subtopic.as_deref(), &self.session.keys)
+        };
+        let mut page = match result.topic {
+            Some(entry)
+                if matches!(
+                    entry.category,
+                    rcrs::help_catalog::Category::Setting | rcrs::help_catalog::Category::Syntax
+                ) || (entry.name != command && subtopic.is_none()) =>
+            {
+                Some(crate::help::catalog_page(
+                    self.shell,
+                    &self.session.keys,
+                    entry,
+                ))
+            }
+            Some(entry) => local().or_else(|| {
+                Some(crate::help::catalog_page(
+                    self.shell,
+                    &self.session.keys,
+                    entry,
+                ))
+            }),
+            None => local(),
+        };
+        if let Some(resolution) = result
+            .resolution
+            .filter(|value| !value.definitions.is_empty())
+        {
+            let page = page.get_or_insert_with(|| rcrs::editor::HelpTopic {
+                name: command.to_owned(),
+                ..Default::default()
+            });
+            for definition in resolution.definitions.iter().rev() {
+                let line = source[..definition.start]
+                    .bytes()
+                    .filter(|&byte| byte == b'\n')
+                    .count()
+                    + 1;
+                page.details
+                    .insert(0, format!("Function defined in draft on line {line}."));
+            }
+            if resolution.possibly_absent {
+                page.details
+                    .insert(0, "Function may be absent on some paths.".into());
+            }
+        }
+        if let Some(topic) = page {
+            let mut pages = crate::help::browser_pages(self.shell, Some(&self.session.keys))
+                .map_err(io::Error::other)?;
+            pages.insert(0, topic);
+            return self.open_help(&pages, rcrs::editor::HelpStart::Page(0));
         }
         if self
             .shell
@@ -776,14 +854,19 @@ impl Hooks for EditSession<'_> {
     }
 
     fn check(&mut self, source: &str) -> Validation {
-        match core::syntax::check_with_data(
-            source.as_bytes(),
-            self.shell.dialect(),
-            self.shell.structured_data(),
-        ) {
-            Ok(()) => Validation::Complete,
-            Err(error) if error.is_incomplete() => Validation::Incomplete,
-            Err(error) => Validation::Error(error.to_string()),
+        match rcrs::analysis::draft_diagnostic(source.as_bytes(), self.analysis_options()) {
+            None => Validation::Complete,
+            Some(diagnostic) if diagnostic.code == "incomplete-syntax" => {
+                Validation::Pending(diagnostic.message)
+            }
+            Some(diagnostic) if diagnostic.range.is_empty() => {
+                Validation::Error(diagnostic.message)
+            }
+            Some(diagnostic) => Validation::Error(format!(
+                "byte {}: {}",
+                diagnostic.range.start + 1,
+                diagnostic.message
+            )),
         }
     }
 
@@ -857,6 +940,25 @@ impl Hooks for EditSession<'_> {
 
     fn complete(&mut self, source: &str, cursor: usize) -> Option<Completion> {
         let builtins = crate::help::builtin_names(self.shell, true);
+        let options = self.analysis_options();
+        let mut functions: Vec<_> = self
+            .shell
+            .functions()
+            .map(|name| OsStr::from_bytes(name).to_owned())
+            .collect();
+        if rcrs::analysis::completion_context(source, cursor, options)
+            .is_some_and(|ctx| ctx.position == rcrs::completion::Position::Command)
+        {
+            let draft =
+                rcrs::analysis::analyze(source.as_bytes(), options, rcrs::analysis::Input::Draft);
+            functions.extend(
+                draft
+                    .symbols
+                    .into_iter()
+                    .filter(|symbol| symbol.kind == "function")
+                    .map(|symbol| symbol.name.into()),
+            );
+        }
         let environment = Environment {
             cwd: self.context.cwd.clone(),
             home: if self.shell.structured_data() {
@@ -865,11 +967,7 @@ impl Hooks for EditSession<'_> {
                 self.context.home.clone()
             },
             path: self.shell.variable(b"path").unwrap_or_default(),
-            functions: self
-                .shell
-                .functions()
-                .map(|name| OsStr::from_bytes(name).to_owned())
-                .collect(),
+            functions,
             variables: self
                 .shell
                 .variables()

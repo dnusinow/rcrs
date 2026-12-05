@@ -3,14 +3,15 @@ use rcrs::data::{self, Value};
 use rcrs::editor::{
     ACTIONS, BindingMap, BindingRun, Bindings, BrowserHooks, DEFAULT_CHORD_TIMEOUT, EditorAction,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::time::Duration;
 
 #[derive(Default)]
-pub(super) struct KeymapConfig {
+pub(crate) struct KeymapConfig {
     pub bindings: RefCell<Bindings>,
     pub active: Cell<Option<BindingMap>>,
     pub base: Cell<Option<BindingMap>>,
@@ -43,7 +44,10 @@ impl KeymapConfig {
         self.bindings.borrow_mut().set_legacy(&previous)
     }
 
-    pub fn command(&self, shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
+    fn configured_bindings(
+        &self,
+        shell: &Shell,
+    ) -> Result<(RefMut<'_, Bindings>, BindingMap), String> {
         self.sync_legacy(shell)?;
         let base = self.base.get().unwrap_or_else(|| {
             if shell
@@ -59,10 +63,31 @@ impl KeymapConfig {
         let mut bindings = self.bindings.borrow_mut();
         bindings.set_chord_timeout(chord_timeout(shell));
         bindings.set_base_map(base);
-        if let Some(value) = bindings.command(args, map)? {
+        Ok((bindings, map))
+    }
+
+    pub fn command(&self, shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
+        let value = {
+            let (mut bindings, map) = self.configured_bindings(shell)?;
+            bindings.command(args, map)?
+        };
+        if let Some(value) = value {
             publish(shell, value)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn describe(&self, shell: &Shell, keys: &OsStr) -> Result<Value, String> {
+        let (bindings, map) = self.configured_bindings(shell)?;
+        bindings.describe(map, keys)
+    }
+
+    pub(crate) fn shortcuts(
+        &self,
+        shell: &Shell,
+    ) -> Result<HashMap<EditorAction, Vec<String>>, String> {
+        let (bindings, map) = self.configured_bindings(shell)?;
+        Ok(bindings.action_keys(map, |words| binding_action(shell, words)))
     }
 
     pub fn editor(&self, shell: &mut Shell, args: &[OsString]) -> Result<(), String> {
@@ -158,7 +183,7 @@ pub(super) fn binding_action(shell: &Shell, words: &[OsString]) -> Option<Editor
     EditorAction::parse(action)
 }
 
-pub(super) fn chord_timeout(shell: &Shell) -> Duration {
+pub(crate) fn chord_timeout(shell: &Shell) -> Duration {
     shell
         .variable(b"rcrs_chord_timeout_ms")
         .and_then(|words| {

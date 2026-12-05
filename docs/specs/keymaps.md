@@ -174,6 +174,10 @@ the same registry.
 
 ## Command help
 
+The [self-documenting help spec](self-documenting-help.md) extends this
+interface with task search, key inspection, and documentation shared with
+the [language server](language-server.md).
+
 Use a common command inventory for completion, help, and name resolution
 metadata. Record the name, kind, summary, usage, and examples where they
 exist. Include editor actions and commands such as `theme context` as

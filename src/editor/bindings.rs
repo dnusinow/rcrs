@@ -211,10 +211,11 @@ impl Bindings {
             (Some("list"), []) => Ok(Some(self.list(&[current]))),
             (Some("list"), [all]) if all == "all" => Ok(Some(self.list(&BindingMap::ALL))),
             (Some("list"), [map]) => Ok(Some(self.list(&[BindingMap::parse(map)?]))),
-            (Some("show"), [keys]) => self.show(current, &parse_keys(keys)?).map(Some),
-            (Some("show"), [map, keys]) => self
-                .show(BindingMap::parse(map)?, &parse_keys(keys)?)
-                .map(Some),
+            (Some("show"), [keys]) => self.describe(current, keys).map(Some),
+            (Some("show"), [map, keys]) => self.describe(BindingMap::parse(map)?, keys).map(Some),
+            (Some("where-is"), command) if !command.is_empty() => {
+                Ok(Some(self.where_is(current, command)))
+            }
             (Some("reset"), [map, keys]) => {
                 self.user
                     .remove(&(BindingMap::parse(map)?, parse_keys(keys)?));
@@ -224,7 +225,7 @@ impl Bindings {
                 self.set(BindingMap::parse(map)?, parse_keys(keys)?, command, true)?;
                 Ok(None)
             }
-            (Some("maps" | "list" | "show" | "reset" | "chord"), _) => Err(format!(
+            (Some("maps" | "list" | "show" | "where-is" | "reset" | "chord"), _) => Err(format!(
                 "invalid arguments to bind {}",
                 first.to_string_lossy()
             )),
@@ -234,6 +235,42 @@ impl Bindings {
             }
             _ => Err("usage: bind MAP KEYS COMMAND [ARG ...]".into()),
         }
+    }
+
+    pub fn describe(&self, map: BindingMap, keys: &OsStr) -> Result<Value, String> {
+        let sequence = match keys.as_bytes() {
+            b"ctrl-c" => vec![Event::Interrupt],
+            b"ctrl-z" => vec![Event::Ctrl(b'z')],
+            _ => parse_keys(keys)?,
+        };
+        self.show(map, &sequence)
+    }
+
+    fn where_is(&self, map: BindingMap, command: &[OsString]) -> Value {
+        let matches = self
+            .bindings_with_fallback(map)
+            .into_values()
+            .filter(|entry| entry.command == command)
+            .filter_map(|entry| self.show(map, &entry.sequence).ok())
+            .collect();
+        Value::Vector(matches)
+    }
+
+    fn bindings_with_fallback(&self, map: BindingMap) -> BTreeMap<String, BindingEntry> {
+        let mut entries = self.effective_bindings(map);
+        if map == BindingMap::Completion {
+            let fallback = self
+                .effective_bindings(self.base_map)
+                .into_iter()
+                .filter(|(_, entry)| {
+                    !entries
+                        .values()
+                        .any(|local| local.sequence.starts_with(&entry.sequence[..1]))
+                })
+                .collect::<Vec<_>>();
+            entries.extend(fallback);
+        }
+        entries
     }
 
     fn set(
@@ -372,11 +409,42 @@ impl Bindings {
         )
     }
 
-    fn show(&self, map: BindingMap, sequence: &[Event]) -> Result<Value, String> {
+    pub(super) fn show(&self, map: BindingMap, sequence: &[Event]) -> Result<Value, String> {
+        self.show_sequence(map, sequence, true)
+    }
+
+    pub(super) fn show_ordinary(&self, map: BindingMap, key: &Event) -> Result<Value, String> {
+        self.show_sequence(map, std::slice::from_ref(key), false)
+    }
+
+    fn show_sequence(
+        &self,
+        map: BindingMap,
+        sequence: &[Event],
+        include_prefix: bool,
+    ) -> Result<Value, String> {
         let canonical = key_sequence(sequence);
-        let entries = self.entries(map);
-        if let Some(binding) = entries.get(&canonical) {
-            return Ok(binding.clone());
+        let entries = self.effective_bindings(map);
+        if let Some(entry) = entries.get(&canonical) {
+            return Ok(binding_value(
+                map,
+                sequence,
+                &entry.command,
+                entry.source,
+                entry.timeout,
+            ));
+        }
+        if include_prefix
+            && entries
+                .values()
+                .any(|entry| entry.sequence.starts_with(sequence))
+        {
+            return Ok(record([
+                ("map", string(map.name())),
+                ("keys", string(&canonical)),
+                ("kind", string("prefix")),
+                ("command", Value::Null),
+            ]));
         }
         let key_fallback = matches!(sequence, [Event::Text(_)]) && map.inserts_unbound_text();
         if key_fallback {
@@ -388,24 +456,76 @@ impl Bindings {
                 ("command", Value::Null),
             ]));
         }
-        if entries.keys().any(|keys| {
-            keys.strip_prefix(&canonical)
-                .is_some_and(|suffix| suffix.starts_with(' '))
-        }) {
+        if let Some(action) = match sequence {
+            [Event::Interrupt] => Some("interrupt"),
+            [Event::Ctrl(b'z')] => Some("suspend"),
+            [Event::Ctrl(b'g')] if map.is_base() => Some("clear-selection"),
+            _ => None,
+        } {
             return Ok(record([
                 ("map", string(map.name())),
                 ("keys", string(&canonical)),
-                ("kind", string("prefix")),
+                ("kind", string(action)),
+                ("source", string("preset")),
                 ("command", Value::Null),
             ]));
         }
         if map == BindingMap::Completion
-            && let Ok(Value::Dict(mut binding)) = self.show(self.base_map, sequence)
+            && !entries
+                .values()
+                .any(|entry| entry.sequence.starts_with(&sequence[..1]))
+            && let Ok(binding) = self.show_fallback(sequence, include_prefix)
         {
-            binding.push(("fallback_for".into(), string(map.name())));
-            return Ok(Value::Dict(binding));
+            return Ok(binding);
         }
         Err(format!("no binding for {canonical:?} in {}", map.name()))
+    }
+
+    pub(super) fn show_fallback(
+        &self,
+        sequence: &[Event],
+        include_prefix: bool,
+    ) -> Result<Value, String> {
+        let mut result = self.show_sequence(self.base_map, sequence, include_prefix)?;
+        if let Value::Dict(binding) = &mut result {
+            binding.push(("fallback_for".into(), string(BindingMap::Completion.name())));
+        }
+        Ok(result)
+    }
+
+    pub(super) fn base_map(&self) -> BindingMap {
+        self.base_map
+    }
+
+    pub(super) fn continuations(&self, map: BindingMap, prefix: &[Event]) -> Vec<String> {
+        self.effective_bindings(map)
+            .into_values()
+            .filter(|entry| {
+                entry.timeout.is_none()
+                    && entry.sequence.len() > prefix.len().max(1)
+                    && entry.sequence.starts_with(prefix)
+            })
+            .map(|entry| {
+                let command = entry
+                    .command
+                    .iter()
+                    .map(|word| word.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!(
+                    "{} → {command}",
+                    key_sequence(&entry.sequence[prefix.len()..])
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn prefix_hint(&self, map: BindingMap, prefix: &[Event]) -> Vec<String> {
+        let keys = key_sequence(prefix);
+        self.continuations(map, prefix)
+            .into_iter()
+            .map(|continuation| format!("{keys}  {continuation}"))
+            .collect()
     }
 
     fn entries(&self, map: BindingMap) -> BTreeMap<String, Value> {
@@ -424,13 +544,13 @@ impl Bindings {
             .collect()
     }
 
-    pub(super) fn action_keys(
+    pub fn action_keys(
         &self,
         map: BindingMap,
         resolve: impl Fn(&[OsString]) -> Option<EditorAction>,
     ) -> HashMap<EditorAction, Vec<String>> {
         let mut result: HashMap<_, Vec<_>> = HashMap::new();
-        for (keys, entry) in self.effective_bindings(map) {
+        for (keys, entry) in self.bindings_with_fallback(map) {
             let action = if entry.source == "preset" {
                 EditorAction::parse(&entry.command[1])
             } else {
@@ -506,11 +626,25 @@ struct Pending {
     map: BindingMap,
     keys: Vec<Event>,
     deadline: Option<Instant>,
+    started: Instant,
 }
 
 impl ChordState {
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.0.as_ref()?.deadline
+    }
+
+    pub(super) fn prefix_hint(
+        &self,
+        bindings: &Bindings,
+        map: BindingMap,
+        now: Instant,
+    ) -> Option<Vec<String>> {
+        let pending = self.0.as_ref()?;
+        (pending.map == map
+            && pending.deadline.is_none()
+            && now.duration_since(pending.started) >= PREFIX_HINT_DELAY)
+            .then(|| bindings.prefix_hint(pending.map, &pending.keys))
     }
 
     pub(super) fn discard(&mut self) {
@@ -585,6 +719,7 @@ impl ChordState {
                     map,
                     keys,
                     deadline,
+                    started: now,
                 });
                 Vec::new()
             }
@@ -611,6 +746,8 @@ impl ChordState {
         }
     }
 }
+
+pub(super) const PREFIX_HINT_DELAY: Duration = Duration::from_millis(500);
 
 fn editor_command(action: &str) -> Vec<OsString> {
     vec!["editor".into(), action.into()]
@@ -667,7 +804,7 @@ fn key_name(key: &Event) -> String {
     .into()
 }
 
-fn key_sequence(sequence: &[Event]) -> String {
+pub(super) fn key_sequence(sequence: &[Event]) -> String {
     sequence.iter().map(key_name).collect::<Vec<_>>().join(" ")
 }
 
@@ -1184,4 +1321,82 @@ mod tests {
             [Dispatch::Command(editor_command("undo"))]
         );
     }
+}
+#[test]
+fn reverse_lookup_matches_command_words_and_effective_overlay_bindings() {
+    let mut bindings = Bindings::default();
+    let map = BindingMap::Completion;
+    for args in [
+        ["emacs", "ctrl-y", "demo", "one"],
+        ["emacs", "ctrl-o", "demo", "two"],
+        ["completion", "ctrl-o", "demo", "one"],
+    ] {
+        bindings.command(&args.map(OsString::from), map).unwrap();
+    }
+
+    let query = ["where-is", "demo", "one"].map(OsString::from);
+    let expected = Value::Vector(vec![
+        bindings.describe(map, OsStr::new("ctrl-o")).unwrap(),
+        bindings.describe(map, OsStr::new("ctrl-y")).unwrap(),
+    ]);
+    assert_eq!(bindings.command(&query, map).unwrap(), Some(expected));
+
+    let query = ["where-is", "demo", "two"].map(OsString::from);
+    assert_eq!(
+        bindings.command(&query, map).unwrap(),
+        Some(Value::Vector(vec![]))
+    );
+}
+
+#[test]
+fn prefix_hint_suggests_live_continuations_without_waiting_on_chords() {
+    let mut bindings = Bindings::default();
+    let map = BindingMap::Emacs;
+    for args in [
+        &["emacs", "ctrl-x ctrl-g", "editor", "cancel"][..],
+        &["emacs", "ctrl-x ctrl-e", "editor", "edit-buffer"][..],
+        &["chord", "emacs", "k j", "editor", "cancel"][..],
+    ] {
+        let args: Vec<_> = args.iter().map(OsString::from).collect();
+        bindings.command(&args, map).unwrap();
+    }
+    let mut state = ChordState::default();
+    let start = Instant::now();
+    state.feed(
+        &bindings,
+        map,
+        Event::Ctrl(b'x'),
+        start,
+        DEFAULT_CHORD_TIMEOUT,
+    );
+    assert_eq!(state.prefix_hint(&bindings, map, start), None);
+    let later = start + PREFIX_HINT_DELAY;
+    let hint = state.prefix_hint(&bindings, map, later).unwrap();
+    assert_eq!(
+        hint,
+        [
+            "ctrl-x  ctrl-e → editor edit-buffer",
+            "ctrl-x  ctrl-g → editor cancel"
+        ]
+    );
+    state.feed(
+        &bindings,
+        map,
+        Event::Ctrl(b'e'),
+        later,
+        DEFAULT_CHORD_TIMEOUT,
+    );
+    assert_eq!(state.prefix_hint(&bindings, map, later), None);
+    state.feed(
+        &bindings,
+        map,
+        Event::Text("k".into()),
+        later,
+        DEFAULT_CHORD_TIMEOUT,
+    );
+    assert_eq!(state.deadline(), Some(later + DEFAULT_CHORD_TIMEOUT));
+    assert_eq!(
+        state.prefix_hint(&bindings, map, later + PREFIX_HINT_DELAY),
+        None
+    );
 }

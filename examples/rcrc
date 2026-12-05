@@ -35,6 +35,10 @@
 # Maximum time in milliseconds between keys in a timed chord.
 # rcrs_chord_timeout_ms=120
 
+# Show key continuations after pausing at a prefix. Set to 0 to turn off
+# automatic hints. The editor prefix-hints action is still available.
+# rcrs_prefix_hints=1
+
 # Extra bindings in legacy MAP KEY ACTION triples. The default list is empty.
 # Use bind MAP KEY COMMAND or bind chord MAP KEYS COMMAND to add a shortcut.
 # Use bind reset MAP KEYS to restore a preset and bind list all to see the maps.

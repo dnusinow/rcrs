@@ -235,30 +235,7 @@ fn cwd_display(cwd: &Path, home: Option<&Path>, limit: Option<usize>) -> Vec<u8>
     output
 }
 
-pub fn display_text(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::new();
-    for chunk in bytes.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            match ch {
-                '\n' => text.push_str("\\n"),
-                '\r' => text.push_str("\\r"),
-                '\t' => text.push_str("\\t"),
-                ch if ch.is_control() && ch.is_ascii() => {
-                    write!(text, "\\x{:02x}", u32::from(ch)).expect("writing to String");
-                }
-                ch if ch.is_control() => {
-                    write!(text, "\\u{{{:x}}}", u32::from(ch)).expect("writing to String");
-                }
-                ch => text.push(ch),
-            }
-        }
-        for byte in chunk.invalid() {
-            write!(text, "\\x{byte:02x}").expect("writing to String");
-        }
-    }
-    text
-}
+pub use crate::core::display_text;
 
 #[derive(Clone, Debug, Default)]
 pub struct Theme {

@@ -1,5 +1,6 @@
 mod config;
 mod help;
+mod lsp;
 mod session;
 
 use rcrs::core::{self, Dialect, Shell};
@@ -15,6 +16,8 @@ use std::process::ExitCode;
 const USAGE: &str =
     "Usage: rcrs [--dialect=plan9port|rakitzis] [--rc-compat] [-eIilnpsvx] [-c COMMAND | SCRIPT] [ARG ...]
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --check FILE
+       rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --analyze FILE
+       rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
        rcrs --init
        rcrs --import-zsh-history FILE
        rcrs --help | --version";
@@ -48,6 +51,8 @@ fn main() -> ExitCode {
 struct Options {
     dialect: Option<OsString>,
     check: bool,
+    analyze: bool,
+    lsp: bool,
     structured_data: Option<bool>,
     interactive: Option<bool>,
     command: Option<OsString>,
@@ -80,6 +85,14 @@ fn options<'a>(
             opts.structured_data = Some(true);
         } else if arg == "--rc-compat" {
             opts.structured_data = Some(false);
+        } else if arg == "--lsp" {
+            opts.lsp = true;
+        } else if arg == "--analyze" {
+            let [file] = rest else {
+                return Err("--analyze requires one file".into());
+            };
+            opts.analyze = true;
+            return Ok((opts, std::slice::from_ref(file)));
         } else if arg == "--check" {
             let [name] = rest else {
                 return Err("--check requires one file".into());
@@ -167,6 +180,39 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
     let structured_data = opts
         .structured_data
         .unwrap_or_else(|| env::var_os("RCRS_COMPAT").as_deref() != Some(OsStr::new("1")));
+    if opts.analyze || opts.lsp {
+        if opts.check
+            || opts.interactive.is_some()
+            || opts.command.is_some()
+            || !opts.flags.is_empty()
+            || (opts.lsp && (opts.analyze || !operands.is_empty()))
+        {
+            return Err((
+                2,
+                "analysis mode accepts only dialect and compatibility options".into(),
+            ));
+        }
+        let options = rcrs::analysis::Options {
+            dialect,
+            rc_compat: !structured_data,
+        };
+        if opts.lsp {
+            return lsp::serve(BufReader::new(io::stdin()), io::stdout().lock(), options)
+                .map_err(|error| (1, error.to_string()));
+        }
+        let file = &operands[0];
+        let source = if file == "-" {
+            stdin_source()
+        } else {
+            fs::read(file)
+        }
+        .map_err(|error| (2, format!("{}: {error}", file.to_string_lossy())))?;
+        let result = rcrs::analysis::analyze(&source, options, rcrs::analysis::Input::File);
+        let mut output = io::stdout().lock();
+        serde_json::to_writer(&mut output, &result).map_err(|error| (2, error.to_string()))?;
+        writeln!(&mut output).map_err(|error| (2, error.to_string()))?;
+        return Ok(i32::from(!result.diagnostics.is_empty()));
+    }
     let terminal = io::stdin().is_terminal();
     let stdin_flag = dialect == Dialect::Rakitzis && opts.flags.contains(&b's');
     let interactive = !opts.check

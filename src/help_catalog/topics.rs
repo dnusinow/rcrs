@@ -1,0 +1,460 @@
+use super::{CatalogContext, Category, Entry, Setting};
+
+type Links = &'static [(&'static str, &'static str)];
+
+pub(super) struct Topic {
+    name: &'static str,
+    category: Category,
+    summary: &'static str,
+    details: &'static str,
+    examples: &'static [&'static str],
+    keywords: &'static str,
+    related: Links,
+    setting: Option<Setting>,
+    native_only: bool,
+}
+
+impl Topic {
+    pub(super) fn entry(&self, context: CatalogContext) -> Entry {
+        Entry {
+            name: self.name.into(),
+            category: self.category,
+            summary: self.summary,
+            usage: Some(format!("help {} {}", self.category.as_str(), self.name)),
+            details: self.details,
+            examples: self.examples,
+            available: !self.native_only || context.native,
+            setting: self.setting,
+            related: self.related,
+            keywords: self.keywords,
+        }
+    }
+}
+
+const fn setting(
+    name: &'static str,
+    summary: &'static str,
+    default: &'static str,
+    accepted: &'static str,
+    timing: &'static str,
+) -> Topic {
+    Topic {
+        name,
+        category: Category::Setting,
+        summary,
+        details: "",
+        examples: &[],
+        keywords: "",
+        related: &[],
+        setting: Some(Setting {
+            default,
+            accepted,
+            timing,
+        }),
+        native_only: false,
+    }
+}
+
+pub(super) const SETTINGS: &[Topic] = &[
+    setting(
+        "prompt",
+        "Set the primary and continuation prompts used by the rc theme and rc_prompt segments.",
+        "('% ' ' ') in Plan9Port; ('; ' '') in Rakitzis",
+        "A list containing the primary and continuation prompt strings.",
+        "session",
+    ),
+    setting(
+        "rcrs_prompt_glyphs",
+        "Choose a glyph set for prompt themes.",
+        "plain",
+        "plain or powerline. Powerline glyphs need compatible terminal fonts.",
+        "session",
+    ),
+    setting(
+        "rcrs_keymap",
+        "Choose the editing style for new drafts.",
+        "emacs",
+        "emacs or vi. A fresh vi draft starts in insert mode.",
+        "session",
+    ),
+    Topic {
+        keywords: "quick double keystroke escape timeout",
+        related: &[("command", "bind chord"), ("action", "editor describe-key")],
+        ..setting(
+            "rcrs_chord_timeout_ms",
+            "Set how long the editor waits between keys in a timed chord.",
+            "120",
+            "A positive integer in milliseconds, up to 4294967295.",
+            "session",
+        )
+    },
+    Topic {
+        related: &[
+            ("action", "editor prefix-hints"),
+            ("action", "editor describe-key"),
+        ],
+        ..setting(
+            "rcrs_prefix_hints",
+            "Show available key sequences when you pause at a prefix.",
+            "1",
+            "0 disables automatic hints. The prefix-hints editor action remains available.",
+            "session",
+        )
+    },
+    setting(
+        "rcrs_bindings",
+        "Set extra key bindings using legacy keymap, key, and action triples.",
+        "()",
+        "A flat list of MAP KEY ACTION triples. Use bind for general command bindings.",
+        "session",
+    ),
+    setting(
+        "rcrs_abbreviations",
+        "Expand interactive command abbreviations when you press Space.",
+        "()",
+        "A flat list of TRIGGER EXPANSION pairs.",
+        "session",
+    ),
+    setting(
+        "rcrs_picker_provider",
+        "Choose the fallback provider function used by editor pick-provider.",
+        "()",
+        "One function name, or an empty list to require a provider in the binding.",
+        "session",
+    ),
+    setting(
+        "VISUAL",
+        "Choose the external editor for the in-progress command.",
+        "Inherited if set, otherwise EDITOR.",
+        "A command word or a list of command words. Supports {file}, {line}, and {column}.",
+        "session",
+    ),
+    setting(
+        "EDITOR",
+        "Choose the external editor when VISUAL is empty or missing.",
+        "Inherited if set, otherwise vi.",
+        "A command word or a list of command words. Supports {file}, {line}, and {column}.",
+        "session",
+    ),
+    setting(
+        "rcrs_history_private",
+        "Stop adding new commands to history while keeping older entries available.",
+        "0",
+        "1 to stop recording. 0 to resume recording.",
+        "session",
+    ),
+    setting(
+        "path",
+        "Set the search directories for external commands and update the child process PATH.",
+        "Inherits PATH, with (/bin /usr/bin) as a fallback.",
+        "An rc list of directory paths.",
+        "session",
+    ),
+    setting(
+        "cdpath",
+        "Choose where relative cd and pushd targets are searched.",
+        "('')",
+        "An rc list of directory paths. An empty string stands for the current directory.",
+        "session",
+    ),
+    setting(
+        "home",
+        "Set the directory for a bare cd and the fallback for ~.",
+        "Inherits HOME.",
+        "A directory path.",
+        "session",
+    ),
+    Topic {
+        related: &[("syntax", "quoting"), ("syntax", "command-substitution")],
+        ..setting(
+            "ifs",
+            "Set the characters that split command substitution output into words.",
+            "Space, tab, and newline.",
+            "A word containing delimiter characters, or () to avoid splitting.",
+            "session",
+        )
+    },
+    setting(
+        "RCRS_DIALECT",
+        "Choose the rc dialect for this shell invocation.",
+        "plan9port",
+        "plan9port or rakitzis. The --dialect option takes precedence.",
+        "launch",
+    ),
+    setting(
+        "RCRS_COMPAT",
+        "Choose classic rc compatibility for this shell invocation.",
+        "0",
+        "1 for classic rc syntax. Command-line language mode options take precedence.",
+        "launch",
+    ),
+    setting(
+        "XDG_CONFIG_HOME",
+        "Set the configuration root containing rcrs/rc.",
+        "$HOME/.config",
+        "A nonempty path. An empty or unset value uses the fallback.",
+        "launch",
+    ),
+    setting(
+        "XDG_STATE_HOME",
+        "Set the state root containing the rcrs/history journal.",
+        "$HOME/.local/state",
+        "An absolute path. A relative, empty, or unset value uses the fallback.",
+        "launch",
+    ),
+    setting(
+        "RCRS_HISTORY_SIZE",
+        "Set the maximum number of retained history entries.",
+        "1000",
+        "A nonnegative integer. Zero disables retention.",
+        "launch",
+    ),
+    setting(
+        "RCRS_HISTORY_PERSIST",
+        "Enable or disable the history journal.",
+        "1",
+        "0 for memory-only history. Persistence also needs a state directory.",
+        "launch",
+    ),
+    setting(
+        "RCRS_TERMINAL_INTEGRATION",
+        "Report prompt boundaries and working directories to Ghostty.",
+        "Automatic Ghostty detection.",
+        "0 to disable integration.",
+        "launch",
+    ),
+    setting(
+        "NO_COLOR",
+        "Disable terminal colors.",
+        "Unset or empty. Color support is detected from the terminal.",
+        "Any nonempty value disables color.",
+        "launch",
+    ),
+];
+
+const fn syntax(
+    name: &'static str,
+    summary: &'static str,
+    details: &'static str,
+    examples: &'static [&'static str],
+    keywords: &'static str,
+    related: Links,
+    native_only: bool,
+) -> Topic {
+    Topic {
+        name,
+        category: Category::Syntax,
+        summary,
+        details,
+        examples,
+        keywords,
+        related,
+        setting: None,
+        native_only,
+    }
+}
+
+pub(super) const SYNTAX: &[Topic] = &[
+    syntax(
+        "quoting",
+        "Use single quotes for text that should be taken literally.",
+        "Double an apostrophe inside a quoted word. A caret joins words and expansions. Quote wildcard characters to keep them literal.",
+        &[
+            "echo 'How''s your father?'",
+            "name=world; echo 'hello, '^$name",
+            "echo '*'",
+        ],
+        "apostrophe literal escape string concatenation wildcard glob",
+        &[
+            ("syntax", "command-substitution"),
+            ("syntax", "list-splicing"),
+        ],
+        false,
+    ),
+    syntax(
+        "command-substitution",
+        "Capture command output as rc words.",
+        "A backquote followed by a braced command captures stdout, splitting on $ifs. Use a temporary ifs assignment around a command group to select its delimiters, or set ifs=() to capture stdout without splitting. In rcrs, $bqstatus records the last substitution's status.",
+        &[
+            "files=`{find . -type f}",
+            "ifs=() {stamp=`{date +%F}; echo $stamp}",
+        ],
+        "stdout capture strings backtick backquote ifs separators",
+        &[("setting", "ifs"), ("syntax", "byte-pipe")],
+        false,
+    ),
+    syntax(
+        "byte-pipe",
+        "Send stdout from one command to the stdin of another with |.",
+        "A byte pipe carries text or binary data. Commands such as cat and sed read stdin. echo prints its arguments. In rcrs, use emit FORMAT to serialize a value for a byte pipe and read FORMAT - to parse stdin.",
+        &[
+            "printf 'one\\ntwo\\n' | wc -l",
+            "{read json settings.json |> emit json} | cat",
+            "cfg={{greeting hello}}; emit $cfg | {read rcrs - |> get greeting |> emit}",
+        ],
+        "stdin stdout unix posix text bytes pipelines",
+        &[
+            ("syntax", "data-pipe"),
+            ("syntax", "redirection"),
+            ("command", "emit"),
+            ("command", "read"),
+        ],
+        false,
+    ),
+    syntax(
+        "data-pipe",
+        "Pass a typed result to the next command with |>.",
+        "A data pipe appends the left command's result as the right command's last argument. It preserves lists, dictionaries, and scalars. Use emit FORMAT to write bytes and read FORMAT - to parse bytes from stdin. Use braces to group a data pipeline when connecting it to a byte pipe. This operator requires rcrs mode.",
+        &[
+            "read json settings.json |> get (server port) |> emit json",
+            "{read json settings.json |> emit} | cat",
+            "cat settings.json | {read json - |> get (server port) |> emit json}",
+        ],
+        "typed structured values pipe stdout stdin serialization conversion rcrs unix bytes",
+        &[
+            ("syntax", "byte-pipe"),
+            ("syntax", "list-splicing"),
+            ("command", "emit"),
+            ("command", "read"),
+        ],
+        true,
+    ),
+    syntax(
+        "list-splicing",
+        "Use a flattening expansion to splice nested lists into words.",
+        "In rcrs, parenthesized lists preserve nested values. Use $_name at a list element or command argument to splice the string leaves, and $\"name to join those leaves with spaces. A dictionary needs explicit projection or serialization. Classic rc lists use flat word-list semantics.",
+        &[
+            "files=(a (b c)); args=(-v $_files); echo $args",
+            "files=(a (b c)); echo $\"files",
+        ],
+        "flatten nested lists spread expand join command arguments underscore argv",
+        &[("syntax", "quoting"), ("syntax", "data-pipe")],
+        true,
+    ),
+    syntax(
+        "redirection",
+        "Redirect input or output to a file or another descriptor.",
+        "Use < for input, > to overwrite, and >> to append. Use a bracketed descriptor for a stream other than the default. A here document with << supplies input until its delimiter line.",
+        &[
+            "cat < input > copy",
+            "echo 'another line' >> log",
+            "command >[2] errors",
+            "cat <<END\nhello\nEND",
+        ],
+        "redirect stderr stdin stdout fd io heredoc descriptor append",
+        &[("syntax", "byte-pipe"), ("syntax", "quoting")],
+        false,
+    ),
+    syntax(
+        "functions",
+        "Define a shell function and call it by name.",
+        "fn binds a function under a command name. Inside the body, $1 and subsequent numbers read positional arguments and $* reads them all. In rcrs, lam{...} constructs an anonymous function value.",
+        &["fn greet {echo 'hello, '^$1}; greet world"],
+        "fn lambda lam user definition call positional arguments",
+        &[("syntax", "command-substitution"), ("command", "return")],
+        false,
+    ),
+];
+
+pub(super) fn annotations(name: &str) -> (&'static str, &'static str, Links) {
+    match name {
+        "editor push-line" => (
+            "The next prompt starts empty. The stashed draft returns after that prompt turn.",
+            "save draft stash temporarily",
+            &[
+                ("action", "editor edit-buffer"),
+                ("action", "editor browse-help"),
+            ],
+        ),
+        "editor insert-last-word" => (
+            "",
+            "reuse argument repeat history last word",
+            &[
+                ("action", "editor history-previous"),
+                ("action", "editor history-next"),
+            ],
+        ),
+        "editor yank-pop" => (
+            "",
+            "previous cut kill ring paste clipboard older",
+            &[
+                ("action", "editor yank"),
+                ("action", "editor browse-kill-ring"),
+            ],
+        ),
+        "editor browse-kill-ring" => (
+            "",
+            "previous cut kill ring paste clipboard search",
+            &[("action", "editor yank"), ("action", "editor yank-pop")],
+        ),
+        "editor edit-buffer" => (
+            "",
+            "edit draft external editor",
+            &[("setting", "VISUAL"), ("setting", "EDITOR")],
+        ),
+        "editor browse-help" => (
+            "",
+            "discover documentation editor commands",
+            &[
+                ("command", "help browse"),
+                ("action", "editor describe-key"),
+            ],
+        ),
+        "editor describe-key" => (
+            "The probe reads keys without running their binding. Press Ctrl-G to cancel.",
+            "shortcut inspect binding explain",
+            &[
+                ("command", "help key"),
+                ("command", "bind where-is"),
+                ("action", "editor prefix-hints"),
+            ],
+        ),
+        "editor prefix-hints" => (
+            "",
+            "continuations shortcuts which key prefix",
+            &[("action", "editor describe-key"), ("command", "bind list")],
+        ),
+        "help" | "help browse" => (
+            "",
+            "documentation discovery describe commands topics",
+            &[
+                ("command", "help search"),
+                ("action", "editor browse-help"),
+                ("command", "help key"),
+            ],
+        ),
+        "help search" => (
+            "Search matches every query word. Exact names precede prefixes and keyword matches.",
+            "lookup task phrases documentation discovery",
+            &[("command", "help browse"), ("command", "help command")],
+        ),
+        "help key" | "bind where-is" => (
+            "",
+            "shortcut keymap find binding",
+            &[("command", "bind show"), ("action", "editor describe-key")],
+        ),
+        "emit" | "read" => (
+            "",
+            "serialization convert stdin stdout json yaml toml",
+            &[("syntax", "data-pipe"), ("syntax", "byte-pipe")],
+        ),
+        "editor" => (
+            "",
+            "actions draft key bindings keyboard interactive line edit",
+            &[
+                ("action", "editor browse-help"),
+                ("action", "editor describe-key"),
+            ],
+        ),
+        "bind" => (
+            "",
+            "shortcuts key maps keys keymap chords keyboard",
+            &[
+                ("command", "bind where-is"),
+                ("command", "help key"),
+                ("setting", "rcrs_chord_timeout_ms"),
+            ],
+        ),
+        _ => ("", "", &[]),
+    }
+}

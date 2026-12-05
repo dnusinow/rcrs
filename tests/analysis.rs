@@ -1,0 +1,68 @@
+use serde_json::Value;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn analyze(args: &[&str], source: &[u8]) -> (i32, Value) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(args)
+        .args(["--analyze", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(source).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        !output.stdout.is_empty(),
+        "expected analysis JSON, got {}",
+        output.status
+    );
+    (
+        output.status.code().unwrap(),
+        serde_json::from_slice(&output.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn batch_analysis_recovers_after_invalid_command_and_indexes_partial_functions() {
+    let (status, result) = analyze(&[], b"fn first { echo ok }\n)\nfn next { echo ready\n");
+    assert_eq!(status, 1);
+    assert_eq!(
+        result["diagnostics"][0]["range"],
+        serde_json::json!({"start":21,"end":22})
+    );
+    assert_eq!(result["diagnostics"][1]["code"], "incomplete-syntax");
+    let names: Vec<_> = result["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["first", "next"]);
+}
+
+#[test]
+fn batch_analysis_uses_explicit_mode_and_preserves_raw_byte_spans() {
+    let (status, result) = analyze(
+        &["--dialect=rakitzis"],
+        b"fn \xff { echo ok }; emit json hi |> parse json\n",
+    );
+    assert_eq!(status, 0);
+    assert_eq!(result["dialect"], "rakitzis");
+    assert_eq!(result["rc_compat"], false);
+    assert_eq!(result["symbols"][0]["name"], "\\xff");
+    assert_eq!(result["symbols"][0]["definition"]["start"], 3);
+    let (_, classic) = analyze(&["--rc-compat"], b"echo data |> cat\n");
+    assert_eq!(classic["rc_compat"], true);
+}
+
+#[test]
+fn analyzing_source_never_executes_it() {
+    let marker = std::env::temp_dir().join(format!("rcrs-analyze-marker-{}", std::process::id()));
+    let source = format!(
+        "echo hi >'{0}'; touch '{0}'; echo `{{touch '{0}'}}\n",
+        marker.display()
+    );
+    assert_eq!(analyze(&[], source.as_bytes()).0, 0);
+    assert!(!marker.exists());
+}

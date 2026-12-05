@@ -297,7 +297,7 @@ impl Formatter {
                 self.commands(commands);
                 self.append(b"}");
             }
-            Command::Function(names, body) => {
+            Command::Function(names, body, _) => {
                 self.append(b"fn ");
                 self.words(names);
                 if let Some(body) = body {

@@ -1,11 +1,97 @@
-use rcrs::core::{Dialect, Shell};
+//! Text and availability for help topics shared by shell interfaces.
+
+use crate::core::{Dialect, Shell};
+
+#[cfg(test)]
+mod tests;
+mod topics;
+
+use topics::{SETTINGS, SYNTAX, annotations};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Category {
+    Command,
+    Action,
+    Setting,
+    Syntax,
+}
+
+impl Category {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Action => "action",
+            Self::Setting => "setting",
+            Self::Syntax => "syntax",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CatalogContext {
+    pub dialect: Dialect,
+    pub native: bool,
+    pub interactive: bool,
+}
+
+impl CatalogContext {
+    pub fn for_shell(shell: &Shell, interactive: bool) -> Self {
+        Self {
+            dialect: shell.dialect(),
+            native: shell.structured_data(),
+            interactive,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Setting {
+    pub default: &'static str,
+    pub accepted: &'static str,
+    pub timing: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub name: String,
+    pub category: Category,
+    pub summary: &'static str,
+    pub usage: Option<String>,
+    pub details: &'static str,
+    pub examples: &'static [&'static str],
+    pub available: bool,
+    pub setting: Option<Setting>,
+    pub related: &'static [(&'static str, &'static str)],
+    pub keywords: &'static str,
+}
+
+impl Entry {
+    fn from_doc(doc: Doc, category: Category, available: bool, prefix: Option<&str>) -> Self {
+        let qualify =
+            |text: &str| prefix.map_or_else(|| text.into(), |prefix| format!("{prefix} {text}"));
+        let name = qualify(doc.name);
+        let (details, keywords, related) = annotations(&name);
+        Self {
+            name,
+            category,
+            summary: doc.summary,
+            usage: Some(qualify(doc.usage)),
+            details,
+            examples: doc.examples,
+            available,
+            setting: None,
+            related,
+            keywords,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
-pub(super) struct Doc {
-    pub(super) name: &'static str,
-    pub(super) usage: &'static str,
-    pub(super) summary: &'static str,
-    pub(super) examples: &'static [&'static str],
+pub struct Doc {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub summary: &'static str,
+    pub examples: &'static [&'static str],
 }
 
 const fn doc(name: &'static str, usage: &'static str, summary: &'static str) -> Doc {
@@ -164,8 +250,8 @@ const NATIVE: &[Doc] = &[
     ),
     example(
         "help",
-        "help list | help browse | help NAME [SUBTOPIC ...]",
-        "Discover commands and editor actions.",
+        "help [list | browse [WORD ...] | search WORD ... | setting NAME | syntax TOPIC | key KEYS | [command] NAME [SUBTOPIC ...]]",
+        "Discover commands, editor actions, settings, and syntax.",
         &["help theme context |> emit json"],
     ),
     doc(
@@ -345,6 +431,11 @@ const SUBTOPICS: &[Doc] = &[
         "Describe a key sequence and its effective binding.",
     ),
     doc(
+        "bind where-is",
+        "bind where-is COMMAND [ARG ...]",
+        "Find the effective keys bound directly to a command.",
+    ),
+    doc(
         "data discard",
         "data discard COMMAND [ARG ...]",
         "Run a command and discard its structured result.",
@@ -361,13 +452,38 @@ const SUBTOPICS: &[Doc] = &[
     ),
     doc(
         "help browse",
-        "help browse",
+        "help browse [WORD ...]",
         "Open the searchable help browser.",
     ),
     doc(
         "help list",
         "help list",
         "Return the command inventory as structured data.",
+    ),
+    doc(
+        "help search",
+        "help search WORD ...",
+        "Find commands, settings, and syntax by name or task.",
+    ),
+    doc(
+        "help key",
+        "help key KEYS",
+        "Describe a key sequence in the active keymap.",
+    ),
+    doc(
+        "help setting",
+        "help setting NAME",
+        "Explain a setting, its default, and when it takes effect.",
+    ),
+    doc(
+        "help syntax",
+        "help syntax TOPIC",
+        "Explain a language feature with examples.",
+    ),
+    doc(
+        "help command",
+        "help command NAME [SUBTOPIC ...]",
+        "Request the documentation for a named command explicitly.",
     ),
     doc(
         "theme browse",
@@ -403,9 +519,17 @@ const SUBTOPICS: &[Doc] = &[
     doc("theme use", "theme use NAME", "Select a prompt theme."),
 ];
 
-pub(super) fn commands(shell: &Shell, interactive: bool) -> impl Iterator<Item = Doc> {
-    let native = shell.structured_data();
-    let rakitzis = shell.dialect() == Dialect::Rakitzis;
+pub fn commands(shell: &Shell, interactive: bool) -> impl Iterator<Item = Doc> + use<> {
+    commands_in(CatalogContext::for_shell(shell, interactive))
+}
+
+fn commands_in(context: CatalogContext) -> impl Iterator<Item = Doc> {
+    let CatalogContext {
+        dialect,
+        native,
+        interactive,
+    } = context;
+    let rakitzis = dialect == Dialect::Rakitzis;
     CORE.iter()
         .chain(CONTROL.iter().filter(move |_| native || rakitzis))
         .chain(RAKITZIS.iter().filter(move |_| rakitzis))
@@ -415,7 +539,7 @@ pub(super) fn commands(shell: &Shell, interactive: bool) -> impl Iterator<Item =
         .chain(NATIVE.iter().filter(move |_| native))
         .copied()
         .chain(
-            rcrs::data::operations::OPERATIONS
+            crate::data::operations::OPERATIONS
                 .iter()
                 .filter(move |_| native)
                 .map(|name| operation(std::str::from_utf8(name).expect("builtin name is UTF-8"))),
@@ -437,7 +561,7 @@ fn operation(name: &'static str) -> Doc {
         })
 }
 
-pub(super) fn session_doc(name: &str) -> Option<Doc> {
+pub fn session_doc(name: &str) -> Option<Doc> {
     SESSION
         .iter()
         .chain(JOBS)
@@ -445,9 +569,9 @@ pub(super) fn session_doc(name: &str) -> Option<Doc> {
         .find(|entry| entry.name == name)
 }
 
-pub(super) fn subtopics(root: &str) -> impl Iterator<Item = Doc> {
+pub fn subtopics(root: &str) -> impl Iterator<Item = Doc> {
     let editor = if root == "editor" {
-        rcrs::editor::ACTIONS
+        crate::editor::ACTIONS
     } else {
         &[]
     };
@@ -465,4 +589,133 @@ pub(super) fn subtopics(root: &str) -> impl Iterator<Item = Doc> {
                 .iter()
                 .map(|&(name, summary)| doc(name, name, summary)),
         )
+}
+
+pub fn entries(context: CatalogContext) -> Vec<Entry> {
+    use std::collections::BTreeMap;
+
+    let mut commands = BTreeMap::new();
+    for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+        for doc in commands_in(CatalogContext {
+            dialect,
+            native: true,
+            interactive: true,
+        }) {
+            commands.insert(doc.name, (doc, false));
+        }
+    }
+    for doc in commands_in(context) {
+        commands.insert(doc.name, (doc, true));
+    }
+    let mut entries: Vec<_> = commands
+        .values()
+        .map(|&(doc, available)| Entry::from_doc(doc, Category::Command, available, None))
+        .collect();
+    entries.extend(SUBTOPICS.iter().map(|&doc| {
+        let (parent, _) = doc.name.split_once(' ').expect("subtopic has a parent");
+        let available = commands
+            .get(parent)
+            .is_some_and(|&(_, available)| available);
+        Entry::from_doc(doc, Category::Command, available, None)
+    }));
+    entries.extend(crate::editor::ACTIONS.iter().map(|&(name, summary)| {
+        Entry::from_doc(
+            doc(name, name, summary),
+            Category::Action,
+            context.interactive,
+            Some("editor"),
+        )
+    }));
+    entries.extend(SETTINGS.iter().map(|topic| topic.entry(context)));
+    entries.extend(SYNTAX.iter().map(|topic| topic.entry(context)));
+    entries
+}
+
+pub fn lookup(context: CatalogContext, category: Category, name: &str) -> Option<Entry> {
+    entries(context)
+        .into_iter()
+        .find(|entry| entry.category == category && entry.name == name)
+}
+
+/// Rank an exact name, name prefix, or match across text fields, in that order.
+pub fn rank(query: &str, name: &str, summary: &str, keywords: &str) -> Option<u8> {
+    let query = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let name = name.to_lowercase();
+    if query.is_empty() {
+        return Some(2);
+    }
+    if query == name {
+        return Some(0);
+    }
+    if name.starts_with(&query) {
+        return Some(1);
+    }
+    let summary = summary.to_lowercase();
+    let keywords = keywords.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| name.contains(word) || summary.contains(word) || keywords.contains(word))
+        .then_some(2)
+}
+
+pub fn search(context: CatalogContext, query: &str) -> Vec<Entry> {
+    let mut matches: Vec<_> = entries(context)
+        .into_iter()
+        .filter_map(|entry| {
+            let score = rank(query, &entry.name, entry.summary, entry.keywords)?;
+            Some((score, entry))
+        })
+        .collect();
+    matches.sort_by(|(lrank, left), (rrank, right)| {
+        (lrank, &left.name, left.category.as_str()).cmp(&(
+            rrank,
+            &right.name,
+            right.category.as_str(),
+        ))
+    });
+    matches.into_iter().map(|(_, entry)| entry).collect()
+}
+
+pub fn home() -> Vec<Entry> {
+    [
+        (
+            Category::Command,
+            doc(
+                "editor",
+                "help search editor",
+                "Find editor actions and their keys.",
+            ),
+        ),
+        (
+            Category::Command,
+            doc(
+                "bind",
+                "help key KEYS",
+                "Inspect and configure key bindings.",
+            ),
+        ),
+        (
+            Category::Setting,
+            doc(
+                "settings",
+                "help setting NAME",
+                "Describe shell settings and defaults.",
+            ),
+        ),
+        (
+            Category::Syntax,
+            doc(
+                "syntax",
+                "help syntax TOPIC",
+                "Read about quoting, pipes and other language features.",
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(category, doc)| Entry::from_doc(doc, category, true, None))
+    .collect()
 }

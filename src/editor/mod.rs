@@ -8,13 +8,15 @@ mod render;
 mod theme_browser;
 
 pub use bindings::{BindingMap, Bindings, DEFAULT_CHORD_TIMEOUT};
-pub use help_browser::{BrowserHooks, HelpTopic, browse_help, show_help_topic};
+pub use help_browser::{
+    BrowserHooks, HelpLink, HelpStart, HelpTopic, browse_help, browse_help_from, show_help_topic,
+};
 pub use picker::PickerKind;
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
 pub use theme_browser::{ThemePreview, browse_themes, browse_themes_with_bindings};
 
-use bindings::{ChordState, Dispatch};
+use bindings::{ChordState, Dispatch, PREFIX_HINT_DELAY};
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -51,6 +53,7 @@ pub fn terminal_viewport() -> (usize, usize) {
 pub enum Validation {
     Complete,
     Incomplete,
+    Pending(String),
     Error(String),
 }
 
@@ -127,6 +130,9 @@ editor_actions! {
     DirectoryForward, "directory-forward", "Visit the next directory on an empty draft or move forward a word.";
     EditBuffer, "edit-buffer", "Open the draft in an external editor and read it back.";
     HelpAtCursor, "help-at-cursor", "Show documentation for the command at the cursor.";
+    BrowseHelp, "browse-help", "Open the help browser.";
+    DescribeKey, "describe-key", "Read a key sequence and explain what it does.";
+    PrefixHints, "prefix-hints", "List key sequences with ordinary prefixes in the current keymap.";
     Complete, "complete", "Complete the word at the cursor.";
     CompletionNext, "completion-next", "Select the next completion.";
     CompletionPrevious, "completion-previous", "Select the previous completion.";
@@ -223,6 +229,10 @@ pub trait Hooks {
         DEFAULT_CHORD_TIMEOUT
     }
 
+    fn prefix_hints(&self) -> bool {
+        true
+    }
+
     fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
         match words {
             [editor, action] if editor == "editor" => EditorAction::parse(action),
@@ -239,6 +249,10 @@ pub trait Hooks {
     }
 
     fn help_at_cursor(&mut self, _source: &str, _cursor: usize) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn browse_help(&mut self) -> io::Result<()> {
         Ok(())
     }
 
@@ -349,6 +363,7 @@ pub struct State {
     mark: Option<usize>,
     kill_ring: VecDeque<String>,
     yank_cycle: Option<YankCycle>,
+    pending_syntax: Option<String>,
 }
 
 impl State {
@@ -364,6 +379,7 @@ impl State {
             mark: None,
             kill_ring: VecDeque::new(),
             yank_cycle: None,
+            pending_syntax: None,
         }
     }
 
@@ -908,6 +924,7 @@ impl Editor {
         let mut search = None::<Search>;
         let mut menu = None::<CompletionMenu>;
         let mut delete_pending = false;
+        let mut delete_started = None;
         let mut prompt_count = 0;
         let mut prompts = Vec::new();
         let mut right = String::new();
@@ -974,7 +991,14 @@ impl Editor {
             let suggestion = can_suggest
                 .then(|| hooks.suggestion(state.source()))
                 .flatten();
-            let frame = render::Frame::build(
+            let map = if search.is_some() {
+                BindingMap::HistorySearch
+            } else if menu.is_some() {
+                BindingMap::Completion
+            } else {
+                BindingMap::from(state.mode())
+            };
+            let mut frame = render::Frame::build(
                 &state,
                 render::Prompts {
                     left: &prompts,
@@ -992,15 +1016,27 @@ impl Editor {
                 suggestion,
                 viewport,
             );
+            if let Some(message) = state.pending_syntax.take() {
+                frame.add_hints(vec![message], viewport);
+            }
+            if hooks.prefix_hints() {
+                let configured = hooks.bindings().map(RefCell::borrow);
+                let bindings = configured.as_deref().unwrap_or(&self.bindings);
+                if let Some(hint) = chord.prefix_hint(bindings, map, Instant::now()) {
+                    frame.add_hints(hint, viewport);
+                } else if map == BindingMap::ViNormal
+                    && delete_pending
+                    && delete_started
+                        .is_some_and(|time: Instant| time.elapsed() >= PREFIX_HINT_DELAY)
+                {
+                    frame.add_hints(
+                        bindings.prefix_hint(map, &[input::Event::Text("d".into())]),
+                        viewport,
+                    );
+                }
+            }
             display.draw(&mut output, frame)?;
             use input::Event;
-            let map = if search.is_some() {
-                BindingMap::HistorySearch
-            } else if menu.is_some() {
-                BindingMap::Completion
-            } else {
-                BindingMap::from(state.mode())
-            };
             hooks.editing_map(map);
             let event = 'dispatch: loop {
                 if dispatches.is_empty() {
@@ -1166,16 +1202,20 @@ impl Editor {
                                     }
                                     None
                                 }
-                                ActionEffect::EditBuffer | ActionEffect::HelpAtCursor => {
+                                ActionEffect::EditBuffer
+                                | ActionEffect::HelpAtCursor
+                                | ActionEffect::BrowseHelp => {
                                     display.erase(&mut output)?;
                                     terminal.leave(&mut output)?;
                                     drop(output);
-                                    let result = if action == EditorAction::EditBuffer {
-                                        hooks.edit_buffer(state.source(), state.cursor())
-                                    } else {
-                                        hooks
+                                    let result = match action {
+                                        EditorAction::EditBuffer => {
+                                            hooks.edit_buffer(state.source(), state.cursor())
+                                        }
+                                        EditorAction::HelpAtCursor => hooks
                                             .help_at_cursor(state.source(), state.cursor())
-                                            .map(|()| None)
+                                            .map(|()| None),
+                                        _ => hooks.browse_help().map(|()| None),
                                     };
                                     output = io::stderr().lock();
                                     terminal.resume(&mut output)?;
@@ -1192,6 +1232,44 @@ impl Editor {
                                             render::visible(&error.to_string())
                                         )?,
                                     }
+                                    None
+                                }
+                                ActionEffect::DescribeKey | ActionEffect::PrefixHints => {
+                                    let mut bindings = hooks.bindings().map_or_else(
+                                        || self.bindings.clone(),
+                                        |b| b.borrow().clone(),
+                                    );
+                                    bindings.set_base_map(state.mode().into());
+                                    display.erase(&mut output)?;
+                                    if action == EditorAction::DescribeKey {
+                                        if let Some(report) = probe_key(
+                                            &terminal,
+                                            &mut output,
+                                            &bindings,
+                                            map,
+                                            hooks.chord_timeout(),
+                                            menu.as_ref().is_some_and(|menu| menu.query.is_some()),
+                                        )? {
+                                            writeln!(output, "{}\r", render::visible(&report))?;
+                                        }
+                                    } else {
+                                        let continuations = bindings.continuations(map, &[]);
+                                        if continuations.is_empty() {
+                                            writeln!(
+                                                output,
+                                                "No ordinary prefixes in {}\r",
+                                                map.name()
+                                            )?;
+                                        }
+                                        for continuation in continuations {
+                                            writeln!(
+                                                output,
+                                                "{}\r",
+                                                render::visible(&continuation)
+                                            )?;
+                                        }
+                                    }
+                                    output.flush()?;
                                     None
                                 }
                                 ActionEffect::Stash => {
@@ -1211,6 +1289,7 @@ impl Editor {
                                     None
                                 }
                             };
+                            delete_started = delete_pending.then(Instant::now);
                             if let Some(outcome) = outcome {
                                 self.kill_ring = state.kill_ring;
                                 return Ok(outcome);
@@ -1390,6 +1469,7 @@ impl Editor {
                 Event::Ctrl(b'g') if state.mark.is_some() => state.mark = None,
                 other if state.mode == Mode::ViNormal => {
                     vi(&mut state, &mut delete_pending, other);
+                    delete_started = delete_pending.then(Instant::now);
                 }
                 other => {
                     let suffix = match other {
@@ -1414,7 +1494,10 @@ fn submit(
     hooks: &mut impl Hooks,
 ) -> io::Result<Option<Outcome>> {
     Ok(match hooks.check(state.source()) {
-        Validation::Incomplete => {
+        validation @ (Validation::Incomplete | Validation::Pending(_)) => {
+            if let Validation::Pending(reason) = validation {
+                state.pending_syntax = Some(reason);
+            }
             state.cursor = state.text.len();
             state.insert("\n");
             None
@@ -1432,6 +1515,129 @@ fn submit(
     })
 }
 
+fn probe_key(
+    terminal: &input::Terminal,
+    output: &mut impl Write,
+    bindings: &Bindings,
+    map: BindingMap,
+    timeout: Duration,
+    completion_filter: bool,
+) -> io::Result<Option<String>> {
+    use bindings::BindingMatch;
+    use input::Event;
+
+    writeln!(output, "Describe key ({})  Ctrl-G cancels\r", map.name())?;
+    output.flush()?;
+    let mut chord = ChordState::default();
+    let mut keys = Vec::new();
+    let mut dispatch_map = map;
+    loop {
+        let event = terminal.read_event_until(chord.deadline())?;
+        let now = Instant::now();
+        let ordinary = match event {
+            Event::Ctrl(b'g') | Event::End => return Ok(None),
+            Event::Paste(_) => return Ok(Some("paste: insert pasted text".into())),
+            Event::Tick if chord.expire(bindings, now).is_some() => true,
+            Event::Tick => continue,
+            Event::Escape if !keys.is_empty() && chord.deadline().is_none() => return Ok(None),
+            event => {
+                if map == BindingMap::Completion
+                    && keys.is_empty()
+                    && bindings.lookup(map, std::slice::from_ref(&event)) == BindingMatch::Unbound
+                {
+                    match event {
+                        Event::Text(_) if completion_filter => {
+                            let canonical = bindings::key_sequence(&[event]);
+                            return Ok(Some(format!(
+                                "{canonical}: filter completions (completion, preset)"
+                            )));
+                        }
+                        Event::Tab
+                        | Event::Down
+                        | Event::BackTab
+                        | Event::Up
+                        | Event::Enter
+                        | Event::Escape
+                        | Event::Ctrl(b'f' | b'z')
+                        | Event::Interrupt => {}
+                        Event::Backspace if completion_filter => {}
+                        _ => dispatch_map = bindings.base_map(),
+                    }
+                }
+                keys.push(event.clone());
+                let timed = chord.deadline().is_some();
+                let dispatches = chord.feed(bindings, dispatch_map, event, now, timeout);
+                if dispatches.is_empty() {
+                    continue;
+                }
+                if timed && matches!(dispatches.last(), Some(Dispatch::Retry(_))) {
+                    true
+                } else if keys.len() == 1
+                    && !bindings.continuations(dispatch_map, &keys).is_empty()
+                    && matches!(dispatches.as_slice(), [Dispatch::Key(_)])
+                {
+                    // Vi's preset motion prefix is handled by the editor's
+                    // fallback event path.
+                    continue;
+                } else {
+                    false
+                }
+            }
+        };
+        if ordinary {
+            keys.truncate(1);
+        }
+        let canonical = bindings::key_sequence(&keys);
+        let result = if map != dispatch_map {
+            bindings.show_fallback(&keys, !ordinary)
+        } else if ordinary {
+            bindings.show_ordinary(dispatch_map, &keys[0])
+        } else {
+            bindings.show(map, &keys)
+        };
+        let Ok(crate::data::Value::Dict(fields)) = result else {
+            return Ok(Some(format!("{canonical}: unbound in {}", map.name())));
+        };
+        let get = |field: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == field)
+                .map(|(_, value)| value)
+        };
+        let get_string = |field| match get(field) {
+            Some(crate::data::Value::String(value)) => value.as_str(),
+            _ => "",
+        };
+        let command = match get("command") {
+            Some(crate::data::Value::Vector(words)) => words
+                .iter()
+                .map(|word| match word {
+                    crate::data::Value::String(word)
+                        if !word.is_empty()
+                            && word.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || b"-_/.?".contains(&byte)
+                            }) =>
+                    {
+                        word.clone()
+                    }
+                    crate::data::Value::String(word) => format!("'{}'", word.replace('\'', "''")),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => get_string("kind").into(),
+        };
+        let from = get_string("map");
+        let source = get_string("source");
+        let fallback = get_string("fallback_for");
+        return Ok(Some(if fallback.is_empty() {
+            format!("{canonical}: {command} ({from}, {source})")
+        } else {
+            format!("{canonical}: {command} ({fallback} fallback to {from}, {source})")
+        }));
+    }
+}
+
 enum ActionEffect {
     None,
     BrowseEditorActions,
@@ -1439,6 +1645,9 @@ enum ActionEffect {
     ReplayNext,
     EditBuffer,
     HelpAtCursor,
+    BrowseHelp,
+    DescribeKey,
+    PrefixHints,
     Interrupted,
     Eof,
     Stash,
@@ -1455,10 +1664,16 @@ fn apply_editor_action(
     hooks: &mut impl Hooks,
 ) -> ActionEffect {
     use EditorAction::*;
-    if !matches!(action, YankPop | BrowseKillRing | BrowseEditorActions) {
+    if !matches!(
+        action,
+        YankPop | BrowseKillRing | BrowseEditorActions | DescribeKey | PrefixHints
+    ) {
         state.yank_cycle = None;
     }
-    if !matches!(action, InsertLastWord | BrowseEditorActions) {
+    if !matches!(
+        action,
+        InsertLastWord | BrowseEditorActions | DescribeKey | PrefixHints
+    ) {
         history.last_word = None;
     }
     let completion_input = (menu.is_some() && action != Complete)
@@ -1486,6 +1701,9 @@ fn apply_editor_action(
         DirectoryBack => state.cursor = state.word_back(),
         EditBuffer => return ActionEffect::EditBuffer,
         HelpAtCursor => return ActionEffect::HelpAtCursor,
+        BrowseHelp => return ActionEffect::BrowseHelp,
+        DescribeKey => return ActionEffect::DescribeKey,
+        PrefixHints => return ActionEffect::PrefixHints,
         InsertLastWord => history.insert_last_word(state, hooks),
         BackwardChar => state.left(),
         ForwardChar => state.right(),

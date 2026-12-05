@@ -560,6 +560,22 @@ impl Registry {
                 }
             }
         }
+        if matches.is_empty() && ctx.position == Position::Argument {
+            let options = crate::analysis::Options {
+                dialect: env.dialect,
+                rc_compat: env.rc_compat,
+            };
+            collect(
+                crate::analysis::static_completions(&ctx, options, &[])
+                    .into_iter()
+                    .map(|item| Candidate {
+                        description: Some(item.detail),
+                        ..Candidate::word(item.name)
+                    }),
+                &ctx,
+                &mut matches,
+            );
+        }
         if matches.is_empty()
             && ctx.position == Position::Argument
             && (allow_dynamic || !catalog::is_dynamic(&ctx))
@@ -592,6 +608,14 @@ impl Registry {
                 .collect(),
         })
     }
+}
+
+pub(crate) fn candidate_edit(value: &str, position: Position, trailing_space: bool) -> String {
+    let mut edit = quote_candidate(value, position, false);
+    if trailing_space {
+        edit.push(' ');
+    }
+    edit
 }
 
 fn quote_candidate(value: &str, position: Position, home_path: bool) -> String {

@@ -113,3 +113,111 @@ fn interactive_help_prints_a_page_and_keeps_data_pipe_results_structured() {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["name"], "editor yank-pop");
 }
+
+#[test]
+fn bare_help_handles_plain_and_piped_output() {
+    let output = rcrs()
+        .args(["-c", "help | cat; help |> emit json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("help search"), "{text}");
+    let home: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert!(
+        home.as_array()
+            .unwrap()
+            .iter()
+            .any(|topic| topic["name"] == "editor")
+    );
+}
+
+#[test]
+fn help_search_catalog_and_live_setting_queries_share_structured_topics() {
+    let output = rcrs().args(["-c",
+        "help search save draft |> emit json; rcrs_chord_timeout_ms=89; help setting rcrs_chord_timeout_ms |> emit json; help syntax data-pipe |> emit json",
+    ]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut docs = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let matches = docs.next().unwrap();
+    assert!(
+        matches
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|topic| topic["name"] == "editor push-line")
+    );
+    let setting = docs.next().unwrap();
+    assert_eq!(setting["default"], "120");
+    assert_eq!(setting["effective"], "89");
+    let syntax = docs.next().unwrap();
+    assert_eq!(syntax["name"], "data-pipe");
+    assert!(
+        syntax["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|example| example.as_str().unwrap().contains("|>"))
+    );
+}
+
+#[test]
+fn help_key_and_reverse_lookup_reflect_live_overrides() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = rcrs()
+        .args(["-p", "-i"])
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            concat!(
+                "bind emacs ctrl-o editor yank-pop\n",
+                "help key ctrl-o |> emit json\n",
+                "bind where-is editor yank-pop |> emit json\n",
+                "help editor yank-pop |> emit json\n",
+                "bind emacs ctrl-o editor yank\n",
+                "bind where-is editor yank-pop |> emit json\n",
+                "help setting RCRS_DIALECT |> emit json\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut docs = stdout
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let key = docs.next().unwrap();
+    assert_eq!(key["source"], "user");
+    assert_eq!(key["topic"], "editor yank-pop");
+    assert_eq!(key["documentation"]["category"], "action");
+    let has_ctrl_o = |entries: &Value| {
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["keys"] == "ctrl-o")
+    };
+    assert!(has_ctrl_o(&docs.next().unwrap()));
+    assert!(
+        docs.next().unwrap()["shortcuts"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from("ctrl-o"))
+    );
+    assert!(!has_ctrl_o(&docs.next().unwrap()));
+    assert_eq!(docs.next().unwrap()["timing"], "launch");
+}

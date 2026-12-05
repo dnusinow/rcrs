@@ -5,6 +5,8 @@
 - [Shell core](specs/core.md)
 - [Line editing](specs/line-editing.md)
 - [Keymaps and command help](specs/keymaps.md)
+- [Self-documenting help](specs/self-documenting-help.md)
+- [Language server and interactive analysis](specs/language-server.md)
 - [Job control](specs/job-control.md)
 - [History](specs/history.md)
 - [Themes](specs/themes.md)

@@ -80,7 +80,17 @@ pub fn lex_with_data(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Vec<Token>, Error> {
-    let mut tokens: Vec<Token> = Vec::new();
+    let mut tokens = Vec::new();
+    lex_into(source, dialect, structured_data, &mut tokens)?;
+    Ok(tokens)
+}
+
+fn lex_into(
+    source: &[u8],
+    dialect: Dialect,
+    structured_data: bool,
+    tokens: &mut Vec<Token>,
+) -> Result<(), Error> {
     let mut here: Vec<usize> = Vec::new();
     let mut i = 0;
     let mut var = false;
@@ -92,7 +102,7 @@ pub fn lex_with_data(
         let after_var = std::mem::take(&mut var);
         if structured_data
             && source[start..].starts_with(b"words{")
-            && starts_shell_word(&tokens, start)
+            && starts_shell_word(tokens, start)
         {
             i = start + b"words".len();
             tokens.push(Token {
@@ -120,7 +130,7 @@ pub fn lex_with_data(
             b'\n' => {
                 let newline = i;
                 for redirect in here.drain(..) {
-                    let marker = here_marker(&tokens, redirect)?;
+                    let marker = here_marker(tokens, redirect)?;
                     let body_start = i;
                     let body_end = loop {
                         if i >= source.len() {
@@ -173,7 +183,7 @@ pub fn lex_with_data(
             b'!' => Op::Not,
             b'@' => Op::Subshell,
             b'~' if !(structured_data
-                && starts_shell_word(&tokens, start)
+                && starts_shell_word(tokens, start)
                 && (next == Some(b'/')
                     || tokens.last().is_some_and(|token| {
                         matches!(
@@ -344,11 +354,11 @@ pub fn lex_with_data(
     }
     if let Some(redirect) = here.first().copied() {
         if tokens.get(redirect + 1).is_some() {
-            here_marker(&tokens, redirect)?;
+            here_marker(tokens, redirect)?;
         }
         return Err(Error::incomplete(source.len(), "heredoc incomplete"));
     }
-    Ok(tokens)
+    Ok(())
 }
 
 fn starts_shell_word(tokens: &[Token], start: usize) -> bool {
@@ -441,13 +451,13 @@ fn leading_underscores(word: &[u8]) -> usize {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Word {
+pub(crate) struct Word {
     pub span: Range<usize>,
     pub kind: WordKind,
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum WordKind {
+pub(crate) enum WordKind {
     Literal(Vec<u8>, bool),
     Home(Vec<u8>),
     Data(Value),
@@ -462,7 +472,7 @@ pub(super) enum WordKind {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Command {
+pub(crate) enum Command {
     Simple(Vec<Word>, Vec<(Redirect, Option<Word>)>),
     List(Vec<Command>),
     Assign(Word, Word, Option<Box<Command>>),
@@ -472,7 +482,7 @@ pub(super) enum Command {
     For(Word, Option<Vec<Word>>, Box<Command>),
     While(Box<Command>, Box<Command>),
     Switch(Word, Vec<Command>),
-    Function(Vec<Word>, Option<Box<Command>>),
+    Function(Vec<Word>, Option<Box<Command>>, Range<usize>),
     Match(Word, Vec<Word>),
     And(Box<Command>, Box<Command>),
     Or(Box<Command>, Box<Command>),
@@ -594,7 +604,7 @@ fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>)
         | Command::Redirect(body, _)
         | Command::IfNot(body)
         | Command::For(_, _, body)
-        | Command::Function(_, Some(body))
+        | Command::Function(_, Some(body), _)
         | Command::Not(body)
         | Command::Subshell(body)
         | Command::Background(body) => visit(body),
@@ -619,8 +629,99 @@ pub(super) fn parse_with_data(
         eof: source.len(),
         dialect,
         structured_data,
+        recovery: None,
+        depth: 0,
     }
     .list(None)
+}
+
+/// Parse for tooling, retaining the syntax tree around recoverable command errors.
+pub(crate) fn parse_for_analysis(
+    source: &[u8],
+    dialect: Dialect,
+    structured_data: bool,
+) -> (Command, Vec<Error>) {
+    let (tokens, mut errors) = analysis_lex(source, dialect, structured_data);
+    let mut parser_errors = Vec::new();
+    let tree = Parser {
+        source,
+        tokens,
+        index: 0,
+        eof: source.len(),
+        dialect,
+        structured_data,
+        recovery: Some(&mut parser_errors),
+        depth: 0,
+    }
+    .list(None)
+    .unwrap_or(Command::List(Vec::new()));
+    let lexer_incomplete = errors.iter().any(Error::is_incomplete);
+    errors.extend(
+        parser_errors
+            .into_iter()
+            .filter(|error| !lexer_incomplete || !error.is_incomplete()),
+    );
+    errors.sort_by_key(|error| error.span.start);
+    errors.dedup_by(|a, b| a.span == b.span && a.is_incomplete() == b.is_incomplete());
+    (tree, errors)
+}
+
+pub(crate) fn tokens_for_analysis(
+    source: &[u8],
+    dialect: Dialect,
+    structured_data: bool,
+) -> Vec<Token> {
+    analysis_lex(source, dialect, structured_data).0
+}
+
+fn analysis_lex(
+    source: &[u8],
+    dialect: Dialect,
+    structured_data: bool,
+) -> (Vec<Token>, Vec<Error>) {
+    let mut errors = Vec::new();
+    let mut tokens = Vec::new();
+    let mut offset = 0;
+    loop {
+        let mut segment = Vec::new();
+        let mut result = lex_into(&source[offset..], dialect, structured_data, &mut segment);
+        if let Err(error) = &mut result
+            && error.message == "heredoc incomplete"
+            && let Some(index) = segment.iter().position(|token| {
+                matches!(
+                    &token.kind, TokenKind::Redirect(redirect)
+                        if redirect.kind == RedirectKind::Here && redirect.here.is_none()
+                )
+            })
+            && let Ok((marker, _)) = here_marker(&segment, index)
+        {
+            error.message = format!(
+                "expected heredoc delimiter {}",
+                super::display_text(&marker)
+            );
+        }
+        tokens.extend(segment.into_iter().map(|mut token| {
+            token.span = token.span.start + offset..token.span.end + offset;
+            token
+        }));
+        let Err(mut error) = result else { break };
+        error.span = error.span.start + offset..error.span.end + offset;
+        let recover = !error.is_incomplete();
+        let end = error.span.end;
+        errors.push(error);
+        if !recover {
+            break;
+        }
+        let Some(newline) = source[end..].iter().position(|&byte| byte == b'\n') else {
+            break;
+        };
+        offset = end + newline + 1;
+        tokens.push(Token {
+            kind: TokenKind::Op(Op::Newline),
+            span: offset - 1..offset,
+        });
+    }
+    (tokens, errors)
 }
 
 struct Parser<'a> {
@@ -630,6 +731,8 @@ struct Parser<'a> {
     eof: usize,
     dialect: Dialect,
     structured_data: bool,
+    recovery: Option<&'a mut Vec<Error>>,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -649,7 +752,8 @@ impl Parser<'_> {
         } else {
             Error::incomplete(self.eof, message)
         };
-        if self.dialect == Dialect::Rakitzis
+        if self.recovery.is_none()
+            && self.dialect == Dialect::Rakitzis
             && let Some(token) = self
                 .tokens
                 .iter()
@@ -720,37 +824,112 @@ impl Parser<'_> {
         while self.take(Op::Newline) {}
     }
 
+    fn recover(&mut self, error: Error, start: usize, close: Option<Op>) -> Result<(), Error> {
+        let Some(errors) = &mut self.recovery else {
+            return Err(error);
+        };
+        if !error.is_incomplete() || !errors.iter().any(Error::is_incomplete) {
+            errors.push(error);
+        }
+        if self.index == start && self.peek().is_some() {
+            self.index += 1;
+        }
+        while let Some(token) = self.peek() {
+            if matches!(
+                token,
+                TokenKind::Op(Op::Newline | Op::Semi | Op::Background)
+            ) || close.is_some_and(|op| *token == TokenKind::Op(op))
+            {
+                break;
+            }
+            self.index += 1;
+        }
+        self.take(Op::Background);
+        Ok(())
+    }
+
     fn list(&mut self, close: Option<Op>) -> Result<Command, Error> {
         let mut commands = Vec::new();
         loop {
             if self.take(Op::Newline) || self.take(Op::Semi) {
                 continue;
             }
-            if let Some(close) = close {
-                if self.take(close) {
-                    return Ok(Command::List(commands));
-                }
-            } else if self.peek().is_none() {
+            if let Some(close) = close
+                && self.take(close)
+            {
                 return Ok(Command::List(commands));
             }
-            let mut command = self.command(0)?;
+            if self.peek().is_none() && (close.is_none() || self.recovery.is_some()) {
+                if let Some(close) = close {
+                    let expected = match close {
+                        Op::RightBrace => "expected }",
+                        Op::RightParen => "expected )",
+                        _ => "expected closing delimiter",
+                    };
+                    self.recover(self.error(expected), self.index, Some(close))?;
+                }
+                return Ok(Command::List(commands));
+            }
+            let start = self.index;
+            let mut command = match self.command(0) {
+                Ok(command) => command,
+                Err(error) => {
+                    self.recover(error, start, close)?;
+                    continue;
+                }
+            };
             if self.take(Op::Background) {
                 command = Command::Background(Box::new(command));
             } else if !self.take(Op::Semi) && !self.take(Op::Newline) {
-                if let Some(close) = close {
-                    self.expect(close, "expected command separator or closing delimiter")?;
-                } else if self.peek().is_some() {
-                    return Err(self.error("expected command separator"));
-                }
-                commands.push(command);
-                return Ok(Command::List(commands));
+                let message = if let Some(close) = close {
+                    if self.take(close) {
+                        commands.push(command);
+                        return Ok(Command::List(commands));
+                    }
+                    if self.recovery.is_some() && self.peek().is_none() {
+                        match close {
+                            Op::RightBrace => "expected }",
+                            Op::RightParen => "expected )",
+                            _ => "expected closing delimiter",
+                        }
+                    } else {
+                        "expected command separator or closing delimiter"
+                    }
+                } else if self.peek().is_none() {
+                    commands.push(command);
+                    return Ok(Command::List(commands));
+                } else {
+                    "expected command separator"
+                };
+                self.recover(self.error(message), start, close)?;
             }
             commands.push(command);
         }
     }
 
+    fn analyzed_depth<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.recovery.is_none() {
+            return parse(self);
+        }
+        if self.depth >= 128 {
+            return Err(self.error("analysis nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
     fn command(&mut self, min: u8) -> Result<Command, Error> {
+        self.analyzed_depth(|parser| parser.command_inner(min))
+    }
+
+    fn command_inner(&mut self, min: u8) -> Result<Command, Error> {
         let mut left = self.prefix()?;
+        let mut operators = 0;
         loop {
             let (priority, operator) = match self.peek() {
                 Some(TokenKind::Op(op @ (Op::And | Op::Or))) => (1, TokenKind::Op(*op)),
@@ -760,6 +939,12 @@ impl Parser<'_> {
             };
             if priority < min {
                 break;
+            }
+            if self.recovery.is_some() {
+                operators += 1;
+                if operators > 128 {
+                    return Err(self.error("analysis operator chain limit exceeded"));
+                }
             }
             let operator_span = self.span();
             self.index += 1;
@@ -883,6 +1068,7 @@ impl Parser<'_> {
             };
             return Ok(Command::Switch(word, commands));
         }
+        let start = self.span().start;
         if self.keyword(b"fn") {
             let mut names = Vec::new();
             while self.peek() != Some(&TokenKind::Op(Op::LeftBrace))
@@ -896,7 +1082,8 @@ impl Parser<'_> {
             } else {
                 None
             };
-            return Ok(Command::Function(names, body));
+            let end = self.tokens[self.index - 1].span.end;
+            return Ok(Command::Function(names, body, start..end));
         }
         let redirects = self.redirects()?;
         if !redirects.is_empty() {
@@ -1081,6 +1268,10 @@ impl Parser<'_> {
     }
 
     fn word(&mut self) -> Result<Word, Error> {
+        self.analyzed_depth(Self::word_inner)
+    }
+
+    fn word_inner(&mut self) -> Result<Word, Error> {
         let match_token = self.peek() == Some(&TokenKind::Op(Op::Match));
         let mut word = self.atom(true)?;
         if self.structured_data {
@@ -1097,6 +1288,7 @@ impl Parser<'_> {
                 word.kind = WordKind::Home(suffix.to_vec());
             }
         }
+        let mut parts = 0;
         loop {
             if !self.take(Op::Concat)
                 && !(self.can_word()
@@ -1111,12 +1303,22 @@ impl Parser<'_> {
             {
                 break;
             }
+            if self.recovery.is_some() {
+                parts += 1;
+                if parts > 128 {
+                    return Err(self.error("analysis concatenation limit exceeded"));
+                }
+            }
             word = concatenate(word, self.atom(true)?);
         }
         Ok(word)
     }
 
     fn atom(&mut self, value_position: bool) -> Result<Word, Error> {
+        self.analyzed_depth(|parser| parser.atom_inner(value_position))
+    }
+
+    fn atom_inner(&mut self, value_position: bool) -> Result<Word, Error> {
         let start = self.span().start;
         let Some(token) = self.tokens.get(self.index).cloned() else {
             return Err(self.error("expected word"));

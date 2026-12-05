@@ -104,6 +104,8 @@ pub struct Shell {
     signal_handlers: HashMap<i32, libc::sighandler_t>,
     structured: Option<Structured>,
     entry_depth: usize,
+    standalone_command: bool,
+    data_pipe_stage: bool,
     directory_stack: Vec<PathBuf>,
     directory_trail: Option<directories::DirectoryTrail>,
 }
@@ -119,9 +121,10 @@ impl Shell {
                 let raw = [b"fn _imported ".as_slice(), value.as_bytes()].concat();
                 match syntax::parse(&raw, dialect) {
                     Ok(Command::List(commands))
-                        if matches!(commands.as_slice(), [Command::Function(_, Some(_))]) =>
+                        if matches!(commands.as_slice(), [Command::Function(_, Some(_), _)]) =>
                     {
-                        let Command::Function(_, Some(body)) = commands.into_iter().next().unwrap()
+                        let Command::Function(_, Some(body), _) =
+                            commands.into_iter().next().unwrap()
                         else {
                             unreachable!()
                         };
@@ -202,6 +205,8 @@ impl Shell {
             signal_handlers: HashMap::new(),
             structured: None,
             entry_depth: 0,
+            standalone_command: false,
+            data_pipe_stage: false,
             directory_stack: Vec::new(),
             directory_trail: None,
         };
@@ -433,6 +438,18 @@ impl Shell {
         self.run_input(|shell| shell.run_source(source))
     }
 
+    /// True for an unredirected simple command entered by itself.
+    pub fn is_standalone_command(&self) -> bool {
+        self.standalone_command
+            && !self.in_child
+            && self.function_depth == 0
+            && self.entry_depth == 1
+    }
+
+    pub fn in_data_pipe(&self) -> bool {
+        self.data_pipe_stage
+    }
+
     /// Run an already expanded command, preserving its original argument boundaries.
     pub fn run_words(&mut self, args: &[OsString]) -> Result<i32, Error> {
         let words = args
@@ -520,6 +537,15 @@ impl Shell {
             &mut self.current_source,
             String::from_utf8_lossy(&source).trim().to_owned(),
         );
+        let standalone = previous_source.is_empty()
+            && match &command {
+                Command::List(commands) => {
+                    matches!(commands.as_slice(), [Command::Simple(_, redirects)] if redirects.is_empty())
+                }
+                Command::Simple(_, redirects) => redirects.is_empty(),
+                _ => false,
+            };
+        let previous_standalone = std::mem::replace(&mut self.standalone_command, standalone);
         let result = if let Command::List(commands) = &command {
             let mut conditional = self.conditional.take();
             let result = self.eval_list(commands, &mut conditional);
@@ -529,6 +555,7 @@ impl Shell {
             self.eval(&command)
         };
         self.current_source = previous_source;
+        self.standalone_command = previous_standalone;
         result
     }
 
@@ -828,7 +855,7 @@ impl Shell {
                     }
                 }
             }
-            Command::Function(names, body) => {
+            Command::Function(names, body, _) => {
                 let names = self.arguments(names)?;
                 if names.is_empty() || names.iter().any(Vec::is_empty) {
                     return Err(Error::eval("null function name"));
