@@ -1547,3 +1547,31 @@ fn typed_command_abbreviation_expands_visibly_and_can_be_bypassed() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn kill_ring_menu_selects_an_older_cut_and_cancels_without_changing_the_draft() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"bind emacs ctrl-o editor browse-kill-ring\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo alpha beta\x17\x17\x19\x0f").unwrap();
+            read_until(tty, received, "Kill ring (2)");
+            read_until(tty, received, "beta");
+            tty.write_all(b"beta\r-selected\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo untouched\x0f").unwrap();
+            read_until(tty, received, "Kill ring (2)");
+            tty.write_all(b"\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo \x0f").unwrap();
+            read_until(tty, received, "Kill ring (2)");
+            tty.write_all(b"\x1b[B\r\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "beta-selected\nuntouched\nbeta\n",
+    );
+}

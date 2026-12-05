@@ -76,6 +76,11 @@ to browse, and press Enter to load the command for editing.
 
 The bindable editor actions are `insert-last-word` and `push-line`.
 
+Use `bind emacs ctrl-o editor browse-kill-ring` for a searchable list of
+recent cuts. Type to filter, use the arrows to choose an entry, and press
+Enter to paste it. Open the menu immediately after Ctrl-Y to replace the
+text you just pasted. Escape or Ctrl-G returns to the draft.
+
 Bind `editor pick-file` to search for paths while editing, for example
 `bind emacs alt-i editor pick-file`. Type to filter, use the arrows to move,
 and press Tab to mark multiple paths. Enter inserts the selected paths as
