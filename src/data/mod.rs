@@ -113,6 +113,11 @@ pub fn encode(format: &str, value: &Value) -> Result<String, String> {
     adapters::encode(format, value)
 }
 
+/// Encode the native data document with indentation and one entry per line.
+pub fn encode_pretty(value: &Value) -> Result<String, String> {
+    adapters::encode_pretty(value)
+}
+
 fn is_number(token: &str) -> bool {
     // Whitespace belongs to the reader, not to a token.
     matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))

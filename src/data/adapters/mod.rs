@@ -13,9 +13,16 @@ pub(super) use yaml::read as yaml;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     Native,
+    NativePretty,
     Json,
     Yaml,
     Toml,
+}
+
+impl Format {
+    fn native(self) -> bool {
+        matches!(self, Self::Native | Self::NativePretty)
+    }
 }
 
 pub(super) fn encode(format: &str, value: &Value) -> Result<String, String> {
@@ -26,6 +33,14 @@ pub(super) fn encode(format: &str, value: &Value) -> Result<String, String> {
         "toml" => Format::Toml,
         _ => return Err(format!("unknown data format {format:?}")),
     };
+    encode_value(format, value)
+}
+
+pub(super) fn encode_pretty(value: &Value) -> Result<String, String> {
+    encode_value(Format::NativePretty, value)
+}
+
+fn encode_value(format: Format, value: &Value) -> Result<String, String> {
     let mut output = String::new();
     if format == Format::Toml {
         let Value::Dict(entries) = value else {
@@ -90,30 +105,37 @@ fn write_value(
             _ => return Err(invalid("non-finite number")),
         }),
         Value::Vector(values) => {
-            let (open, close, separator) = if format == Format::Native {
+            let (open, close, separator) = if format.native() {
                 ('(', ')', ' ')
             } else {
                 ('[', ']', ',')
             };
             output.push(open);
             for (index, value) in values.iter().enumerate() {
-                if index != 0 {
+                if format == Format::NativePretty {
+                    indent(output, depth + 1);
+                } else if index != 0 {
                     output.push(separator);
                 }
                 let path = format!("{path}[{}]", index + 1);
                 write_value(output, value, format, &path, depth + 1)?;
             }
+            if format == Format::NativePretty && !values.is_empty() {
+                indent(output, depth);
+            }
             output.push(close);
         }
         Value::Dict(entries) => {
-            let (open, close, separator) = if format == Format::Native {
+            let (open, close, separator) = if format.native() {
                 ("{{", "}}", ' ')
             } else {
                 ("{", "}", ',')
             };
             output.push_str(open);
             for (index, (key, value)) in entries.iter().enumerate() {
-                if index != 0 {
+                if format == Format::NativePretty {
+                    indent(output, depth + 1);
+                } else if index != 0 {
                     output.push(separator);
                 }
                 match format {
@@ -121,7 +143,7 @@ fn write_value(
                     _ => write_string(output, key, format)?,
                 }
                 output.push_str(match format {
-                    Format::Native => " ",
+                    Format::Native | Format::NativePretty => " ",
                     Format::Toml => " = ",
                     Format::Json => ":",
                     Format::Yaml => ": ",
@@ -129,10 +151,18 @@ fn write_value(
                 let path = format!("{path}.{key}");
                 write_value(output, value, format, &path, depth + 1)?;
             }
+            if format == Format::NativePretty && !entries.is_empty() {
+                indent(output, depth);
+            }
             output.push_str(close);
         }
     }
     Ok(())
+}
+
+fn indent(output: &mut String, depth: usize) {
+    output.push('\n');
+    output.extend(std::iter::repeat_n(' ', depth * 2));
 }
 
 fn write_string(output: &mut String, value: &str, format: Format) -> Result<(), String> {
@@ -154,7 +184,7 @@ fn write_string(output: &mut String, value: &str, format: Format) -> Result<(), 
             }
         }
         Format::Toml => output.push_str(&toml_edit::Value::from(value).to_string()),
-        Format::Native => {
+        Format::Native | Format::NativePretty => {
             output.push('\'');
             output.push_str(&value.replace('\'', "''"));
             output.push('\'');

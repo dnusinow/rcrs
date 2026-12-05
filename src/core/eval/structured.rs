@@ -887,9 +887,18 @@ impl Shell {
             }
             b"data" => self.data_command(args)?,
             b"emit" => match args {
-                [value] => self.emit_document("rcrs", value)?,
-                [Argument::Word(format), value] => self.emit_document(utf8(format)?, value)?,
-                _ => return Err(Error::eval("usage: emit [FORMAT] VALUE")),
+                [value] => self.emit_document(Some("rcrs"), value)?,
+                [Argument::Word(option), value] if option == "--pretty" => {
+                    self.emit_document(None, value)?;
+                }
+                [Argument::Word(format), value] => {
+                    self.emit_document(Some(utf8(format)?), value)?
+                }
+                _ => {
+                    return Err(Error::eval(
+                        "usage: emit [FORMAT] VALUE | emit --pretty VALUE",
+                    ));
+                }
             },
             _ if operations::is_operation(command) => {
                 let result = if command == b"read" {
@@ -907,9 +916,13 @@ impl Shell {
         Ok(true)
     }
 
-    pub(super) fn emit_document(&mut self, format: &str, argument: &Argument) -> Result<(), Error> {
+    fn emit_document(&mut self, format: Option<&str>, argument: &Argument) -> Result<(), Error> {
         let value = operations::as_value(argument).map_err(Error::eval)?;
-        let document = crate::data::encode(format, &value).map_err(Error::eval)?;
+        let document = match format {
+            Some(format) => crate::data::encode(format, &value),
+            None => crate::data::encode_pretty(&value),
+        }
+        .map_err(Error::eval)?;
         let mut stdout = io::stdout().lock();
         stdout.write_all(document.strip_suffix('\n').unwrap_or(&document).as_bytes())?;
         stdout.write_all(b"\n")?;
@@ -921,7 +934,7 @@ impl Shell {
     fn data_command(&mut self, args: &[Argument]) -> Result<(), Error> {
         match args {
             [Argument::Word(operation), Argument::Word(format), value] if operation == "emit" => {
-                self.emit_document(utf8(format)?, value)?;
+                self.emit_document(Some(utf8(format)?), value)?;
             }
             [Argument::Word(operation), call @ ..]
                 if operation == "discard" && !call.is_empty() =>

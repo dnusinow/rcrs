@@ -159,7 +159,7 @@ const NATIVE: &[Doc] = &[
     ),
     doc(
         "emit",
-        "emit [FORMAT] VALUE",
+        "emit [FORMAT] VALUE | emit --pretty VALUE",
         "Write one structured value as a document.",
     ),
     example(

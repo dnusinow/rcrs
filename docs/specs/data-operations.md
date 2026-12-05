@@ -228,11 +228,14 @@ newline. The default `rcrs` format writes
 [native data documents](structured-values.md#native-data-documents) for
 inspection, fixtures, or editing. Encoding preserves tree values across a
 same-format round trip. The same native reader backs `read rcrs` and
-`parse rcrs`. `data emit FORMAT VALUE` is also supported.
+`parse rcrs`. `data emit FORMAT VALUE` is also supported. `emit --pretty VALUE`
+writes the same native data document with two-space indentation and one
+list element or dictionary entry per line.
 
 ```rc
 read json settings.json |> emit > settings.rcrsdata
 read rcrs settings.rcrsdata |> emit json
+read rcrs settings.rcrsdata |> emit --pretty
 ```
 
 JSON rejects date/time and non-finite values. TOML requires a dictionary

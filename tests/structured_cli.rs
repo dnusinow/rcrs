@@ -553,3 +553,18 @@ fn prompt_runs_automatically_only_in_classic_rakitzis() {
         assert_eq!(output.stdout, expected, "{mode}");
     }
 }
+
+#[test]
+fn emit_pretty_formats_native_data_and_can_be_read_back() {
+    let output = shell("parse rcrs '{{list (1, true, ''a''''b'') empty {{}}}}' |> emit --pretty");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"{{\n  'list' (\n    1\n    true\n    'a''b'\n  )\n  'empty' {{}}\n}}\n"
+    );
+    let data = rcrs::data::parse("rcrs", &output.stdout).unwrap();
+    assert_eq!(
+        rcrs::data::encode("rcrs", &data).unwrap(),
+        "{{'list' (1 true 'a''b') 'empty' {{}}}}"
+    );
+}

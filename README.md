@@ -151,6 +151,8 @@ Use `lam{ ... }` for an anonymous function with ordinary rc positional
 parameters.
 Use `emit` to write a value to stdout. It defaults to the native `rcrs`
 format, and `read`, `parse`, and `emit` also support JSON, YAML, and TOML.
+Use `emit --pretty $cfg` for indented native data, or
+`read rcrs settings.rcrsdata |> emit --pretty` to format an existing document.
 See
 [structured values](docs/specs/structured-values.md) and
 [data operations](docs/specs/data-operations.md) for syntax and format limits.
