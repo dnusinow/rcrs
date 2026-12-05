@@ -1022,12 +1022,12 @@ impl Shell {
             pending &= pending - 1;
             let name = signal_name(signal as i32);
             if self.has_function(name.as_bytes()) {
-                let previous = self.take_data_result();
+                let previous = self.take_data_result_with_display();
                 let result = self.run_function(name.as_bytes(), &[]);
                 result?;
                 self.ensure_consumed()?;
-                if let Some(state) = &mut self.structured {
-                    state.result = previous;
+                if let Some((value, display)) = previous {
+                    self.set_data_result_with_display(value, display);
                 }
             }
         }

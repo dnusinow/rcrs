@@ -187,8 +187,10 @@ command never runs it to harvest its help.
   Enter opens documentation or drills into a subtopic. Opening help never
   invokes the selected command.
 - `help list` returns the command inventory as structured data. `help NAME
-  [SUBTOPIC ...]` returns one topic. Show which definition wins when a name
-  is shadowed, and make the other definitions discoverable from that entry.
+  [SUBTOPIC ...]` returns one topic and presents a readable page when the
+  result reaches the interactive prompt. A data pipe receives the topic
+  record. Show which definition wins when a name is shadowed, and make the
+  other definitions discoverable from that entry.
 - Support read-only help queries in scripts and `rcrs -c` through the same
   data pipe. Keep human-readable summaries, examples, and machine-readable
   names in the same source so the browser and agent-facing output agree.

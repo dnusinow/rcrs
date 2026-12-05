@@ -61,12 +61,20 @@ pub(crate) fn session_command(
         return 1;
     }
     match request(shell, arguments, interactive, browse) {
-        Ok(Some(value)) => {
-            shell.set_data_result(value);
+        Ok(Response::Topic(topic)) => {
+            let display = interactive.then(|| {
+                let page = topic.page();
+                format!("{}\n\n{}", page.name, page.details.join("\n"))
+            });
+            shell.set_data_result_with_display(topic.value(), display);
             0
         }
-        Ok(None) if shell.exited() => shell.status(),
-        Ok(None) => 0,
+        Ok(Response::Inventory(topics)) => {
+            shell.set_data_result(Value::Vector(topics.iter().map(Topic::value).collect()));
+            0
+        }
+        Ok(Response::Browser) if shell.exited() => shell.status(),
+        Ok(Response::Browser) => 0,
         Err(error) => {
             eprintln!("help: {error}");
             1
@@ -74,19 +82,22 @@ pub(crate) fn session_command(
     }
 }
 
+enum Response {
+    Topic(Topic),
+    Inventory(Vec<Topic>),
+    Browser,
+}
+
 fn request(
     shell: &mut Shell,
     args: &[OsString],
     interactive: bool,
     browse: impl FnOnce(&mut Shell, &[HelpTopic]) -> io::Result<()>,
-) -> Result<Option<Value>, String> {
+) -> Result<Response, String> {
     let (name, subtopic) = match args {
         [] => return Err("usage: help list | help browse | help NAME [SUBTOPIC ...]".into()),
         [name] if name == "list" => {
-            let topics = inventory(shell, interactive);
-            return Ok(Some(Value::Vector(
-                topics.iter().map(Topic::value).collect(),
-            )));
+            return Ok(Response::Inventory(inventory(shell, interactive)));
         }
         [name] if name == "browse" => {
             if shell.is_subshell()
@@ -104,7 +115,7 @@ fn request(
             }
             pages.sort_by(|left, right| left.name.cmp(&right.name));
             browse(shell, &pages).map_err(|error| error.to_string())?;
-            return Ok(None);
+            return Ok(Response::Browser);
         }
         [name, subtopic @ ..] => (name, subtopic),
     };
@@ -114,7 +125,7 @@ fn request(
         return subtopics(&command)
             .into_iter()
             .find(|topic| topic.name == format!("{command} {label}"))
-            .map(|topic| Some(topic.value()))
+            .map(Response::Topic)
             .ok_or_else(|| format!("unknown topic {command} {label}"));
     }
 
@@ -122,7 +133,7 @@ fn request(
         .map(|doc| (doc.name, doc))
         .collect();
     describe(shell, name, &interactive_docs)
-        .map(|topic| Some(topic.value()))
+        .map(Response::Topic)
         .ok_or_else(|| format!("unknown command {}", display_text(name.as_bytes())))
 }
 

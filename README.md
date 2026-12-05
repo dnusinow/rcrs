@@ -60,6 +60,8 @@ Use `bind emacs ctrl-o editor submit` to rebind one key or
 quick `k` then `j`. Put bindings in your rc file to keep them across sessions.
 Run `bind list` for the current map, `bind list all |> emit json` for every
 map, and `help browse` to explore commands and editor actions.
+Use `help editor` for a readable topic at the prompt, or
+`help editor |> emit json` to write the topic record.
 History uses the rcrs state directory. `RCRS_HISTORY_PERSIST=0` in the launch
 environment keeps history in memory, and `rcrs_history_private=1` suppresses
 recording for subsequent commands.

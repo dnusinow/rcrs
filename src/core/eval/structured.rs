@@ -112,7 +112,7 @@ pub(super) struct Structured {
     next_function: u64,
     command_globals: Vec<HashMap<Bytes, u64>>,
     interactive: bool,
-    pub(super) result: Option<Value>,
+    result: Option<(Value, Option<String>)>,
     result_span: Option<Range<usize>>,
     hook: Option<TypedHandler>,
 }
@@ -185,7 +185,7 @@ impl Structured {
 
         let mut pending = Vec::new();
         add_bindings(&self.bindings, &mut pending);
-        if let Some(value) = &self.result {
+        if let Some((value, _)) = &self.result {
             add_value(value, &mut pending);
         }
         let mut live = HashSet::new();
@@ -247,6 +247,11 @@ impl Shell {
     }
 
     pub fn take_data_result(&mut self) -> Option<Value> {
+        self.take_data_result_with_display().map(|(value, _)| value)
+    }
+
+    /// Take the result and its optional presentation for the interactive prompt.
+    pub fn take_data_result_with_display(&mut self) -> Option<(Value, Option<String>)> {
         let state = self.structured.as_mut()?;
         state.result_span = None;
         state.result.take()
@@ -254,9 +259,14 @@ impl Shell {
 
     /// Publish a structured result from a builtin or builtin handler.
     pub fn set_data_result(&mut self, value: Value) {
+        self.set_data_result_with_display(value, None);
+    }
+
+    /// Publish a value with alternate text used only when it reaches the prompt.
+    pub fn set_data_result_with_display(&mut self, value: Value, display: Option<String>) {
         if let Some(state) = &mut self.structured {
             state.result_span = None;
-            state.result = Some(value);
+            state.result = Some((value, display));
         }
     }
 

@@ -83,3 +83,33 @@ fn help_shows_shadowed_definitions_without_running_external_commands() {
     assert!(shadowed[1]["path"].as_str().unwrap().ends_with("/cd"));
     assert!(!directory.0.join("launched").exists());
 }
+
+#[test]
+fn interactive_help_prints_a_page_and_keeps_data_pipe_results_structured() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = rcrs()
+        .args(["-p", "-i"])
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"help editor\nhelp editor yank-pop |> emit json\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains("Usage  editor"), "{text}");
+    assert!(text.contains("Related topics\n"), "{text}");
+    assert!(text.contains("  editor yank-pop\n"), "{text}");
+    assert!(!text.contains("{{"), "{text}");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["name"], "editor yank-pop");
+}
