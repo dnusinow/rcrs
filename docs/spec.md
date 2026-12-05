@@ -7,6 +7,7 @@
 - [Keymaps and command help](specs/keymaps.md)
 - [Self-documenting help](specs/self-documenting-help.md)
 - [Language server and interactive analysis](specs/language-server.md)
+- [Emacs package](specs/emacs.md)
 - [Job control](specs/job-control.md)
 - [History](specs/history.md)
 - [Themes](specs/themes.md)

@@ -187,17 +187,9 @@ language. The server provides diagnostics, hover, completion, document
 symbols, and go-to-definition. Editors and agents can also query the help
 catalog with `rcrs/help` before opening a file.
 
-For Emacs with Eglot, add this to your Emacs configuration and run
-`M-x eglot` in an rcrs buffer. This assumes `rcrs` is on Emacs's
-executable search path.
-
-```elisp
-(define-derived-mode rcrs-mode prog-mode "rcrs")
-(add-to-list 'auto-mode-alist '("/rcrs/rc\\'" . rcrs-mode))
-(add-to-list 'auto-mode-alist '("/rcrc\\'" . rcrs-mode))
-(with-eval-after-load 'eglot
-  (add-to-list 'eglot-server-programs '(rcrs-mode . ("rcrs" "--lsp"))))
-```
+The [Emacs package](editor/emacs/README.md) adds syntax highlighting,
+code sending to a persistent shell, and Eglot integration. Install
+`editor/emacs/rcrs-mode.el` with `M-x package-install-file`.
 
 See the [language server spec](docs/specs/language-server.md) for client
 settings, workspace source lookup, and the help request format.
