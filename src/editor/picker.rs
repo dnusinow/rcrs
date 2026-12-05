@@ -1,6 +1,7 @@
 use super::{
     ACTIONS, BindingMap, Choice, Completion, CompletionMenu, EditorAction, State, input::Event,
 };
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -28,7 +29,10 @@ pub(super) struct Selection {
 }
 
 impl CompletionMenu {
-    pub(super) fn editor_actions(map: BindingMap) -> Self {
+    pub(super) fn editor_actions(
+        map: BindingMap,
+        shortcuts: &HashMap<EditorAction, Vec<String>>,
+    ) -> Self {
         let mut menu = Self::picker(PickerKind::EditorActions);
         let mut choices: Vec<_> = ACTIONS
             .iter()
@@ -38,7 +42,10 @@ impl CompletionMenu {
                     || Choice {
                         display: (*name).into(),
                         value: (*name).into(),
-                        description: Some((*description).into()),
+                        description: Some(shortcuts.get(&action).map_or_else(
+                            || (*description).into(),
+                            |keys| format!("{}  ·  {description}", keys.join(", ")),
+                        )),
                         group: None,
                     },
                 )

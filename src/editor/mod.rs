@@ -72,7 +72,7 @@ pub struct BindingRun {
 
 macro_rules! editor_actions {
     ($( $action:ident, $name:literal, $description:literal; )+) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum EditorAction { $( $action, )+ }
 
         pub const ACTIONS: &[(&str, &str)] = &[ $( ($name, $description), )+ ];
@@ -1144,6 +1144,20 @@ impl Editor {
                                     display.erase(&mut output)?;
                                     Some(Outcome::Eof)
                                 }
+                                ActionEffect::BrowseEditorActions => {
+                                    let map = state.mode().into();
+                                    let shortcuts = {
+                                        let configured = hooks.bindings().map(RefCell::borrow);
+                                        configured
+                                            .as_deref()
+                                            .unwrap_or(&self.bindings)
+                                            .action_keys(map, |words| hooks.binding_action(words))
+                                    };
+                                    hooks.cancel_completion();
+                                    search = None;
+                                    menu = Some(CompletionMenu::editor_actions(map, &shortcuts));
+                                    None
+                                }
                                 ActionEffect::NavigateDirectory(older) => {
                                     if hooks.navigate_directory(older)? {
                                         hooks.cancel_completion();
@@ -1420,6 +1434,7 @@ fn submit(
 
 enum ActionEffect {
     None,
+    BrowseEditorActions,
     Submit,
     ReplayNext,
     EditBuffer,
@@ -1502,11 +1517,7 @@ fn apply_editor_action(
             *search = None;
             *menu = Some(CompletionMenu::kill_ring(state));
         }
-        BrowseEditorActions => {
-            hooks.cancel_completion();
-            *search = None;
-            *menu = Some(CompletionMenu::editor_actions(state.mode().into()));
-        }
+        BrowseEditorActions => return ActionEffect::BrowseEditorActions,
         SetMark => state.mark = state.mark.is_none().then_some(state.cursor),
         QuoteRegion => state.quote_region(),
         DeletePathComponent => {

@@ -1610,3 +1610,23 @@ fn colon_opens_the_command_picker_in_vi_normal_mode() {
         "a:b-suffix\n",
     );
 }
+
+#[test]
+fn command_picker_shows_current_bindings_and_hides_replaced_shortcuts() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"bind emacs alt-y editor ignore; bind emacs ctrl-o editor yank-pop; bind chord emacs 'k j' editor yank-pop; bind vi-insert ctrl-v editor yank-pop\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo still-editing\x1bxyank-pop").unwrap();
+            read_until(tty, received, "Editor command (1): yank-pop");
+            let row = read_until(tty, received, "ctrl-o, k j");
+            let row = String::from_utf8_lossy(&row);
+            assert!(!row.contains("alt-y"));
+            assert!(!row.contains("ctrl-v"));
+            tty.write_all(b"\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "still-editing\n",
+    );
+}

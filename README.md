@@ -83,7 +83,8 @@ text you just pasted. Escape or Ctrl-G returns to the draft.
 
 Press Alt-X (Emacs) or `:` (vi normal mode) to open the editor command
 picker. Type an action name such as `browse-kill-ring` and press Enter to
-run it against the draft. Use `bind emacs ctrl-x editor browse-editor-actions`
+run it against the draft. The picker shows the shortcuts bound to each
+action in your current keymap. Use `bind emacs ctrl-x editor browse-editor-actions`
 for a Ctrl-only shortcut.
 
 Bind `editor pick-file` to search for paths while editing, for example

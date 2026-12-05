@@ -85,6 +85,13 @@ struct Binding {
     chord: bool,
 }
 
+struct BindingEntry {
+    sequence: Vec<Event>,
+    command: Vec<OsString>,
+    source: &'static str,
+    timeout: Option<Duration>,
+}
+
 #[derive(Clone)]
 pub struct Bindings {
     legacy: HashMap<(BindingMap, Event), OsString>,
@@ -402,12 +409,52 @@ impl Bindings {
     }
 
     fn entries(&self, map: BindingMap) -> BTreeMap<String, Value> {
+        self.effective_bindings(map)
+            .into_iter()
+            .map(|(keys, entry)| {
+                let value = binding_value(
+                    map,
+                    &entry.sequence,
+                    &entry.command,
+                    entry.source,
+                    entry.timeout,
+                );
+                (keys, value)
+            })
+            .collect()
+    }
+
+    pub(super) fn action_keys(
+        &self,
+        map: BindingMap,
+        resolve: impl Fn(&[OsString]) -> Option<EditorAction>,
+    ) -> HashMap<EditorAction, Vec<String>> {
+        let mut result: HashMap<_, Vec<_>> = HashMap::new();
+        for (keys, entry) in self.effective_bindings(map) {
+            let action = if entry.source == "preset" {
+                EditorAction::parse(&entry.command[1])
+            } else {
+                resolve(&entry.command)
+            };
+            if let Some(action) = action {
+                result.entry(action).or_default().push(keys);
+            }
+        }
+        result
+    }
+
+    fn effective_bindings(&self, map: BindingMap) -> BTreeMap<String, BindingEntry> {
         let mut result = BTreeMap::new();
         for (sequence, action) in presets(map) {
             let sequence = parse_keys(OsStr::new(sequence)).expect("valid preset key");
             result.insert(
                 key_sequence(&sequence),
-                binding_value(map, &sequence, &editor_command(action), "preset", None),
+                BindingEntry {
+                    sequence,
+                    command: editor_command(action),
+                    source: "preset",
+                    timeout: None,
+                },
             );
         }
         for ((bound_map, key), action) in &self.legacy {
@@ -417,13 +464,12 @@ impl Bindings {
             let sequence = std::slice::from_ref(key);
             result.insert(
                 key_sequence(sequence),
-                binding_value(
-                    map,
-                    sequence,
-                    &["editor".into(), action.clone()],
-                    "legacy",
-                    None,
-                ),
+                BindingEntry {
+                    sequence: sequence.to_vec(),
+                    command: vec!["editor".into(), action.clone()],
+                    source: "legacy",
+                    timeout: None,
+                },
             );
         }
         for ((bound_map, sequence), binding) in &self.user {
@@ -432,13 +478,12 @@ impl Bindings {
             }
             result.insert(
                 key_sequence(sequence),
-                binding_value(
-                    map,
-                    sequence,
-                    &binding.command,
-                    "user",
-                    binding.chord.then_some(self.chord_timeout),
-                ),
+                BindingEntry {
+                    sequence: sequence.clone(),
+                    command: binding.command.clone(),
+                    source: "user",
+                    timeout: binding.chord.then_some(self.chord_timeout),
+                },
             );
         }
         result
