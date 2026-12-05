@@ -81,6 +81,11 @@ recent cuts. Type to filter, use the arrows to choose an entry, and press
 Enter to paste it. Open the menu immediately after Ctrl-Y to replace the
 text you just pasted. Escape or Ctrl-G returns to the draft.
 
+Press Alt-X (Emacs) or `:` (vi normal mode) to open the editor command
+picker. Type an action name such as `browse-kill-ring` and press Enter to
+run it against the draft. Use `bind emacs ctrl-x editor browse-editor-actions`
+for a Ctrl-only shortcut.
+
 Bind `editor pick-file` to search for paths while editing, for example
 `bind emacs alt-i editor pick-file`. Type to filter, use the arrows to move,
 and press Tab to mark multiple paths. Enter inserts the selected paths as

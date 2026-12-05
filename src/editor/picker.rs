@@ -1,5 +1,7 @@
-use super::{Choice, Completion, CompletionMenu, EditorAction, State, input::Event};
-use std::ffi::OsString;
+use super::{
+    ACTIONS, BindingMap, Choice, Completion, CompletionMenu, EditorAction, State, input::Event,
+};
+use std::ffi::{OsStr, OsString};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -7,6 +9,7 @@ pub enum PickerKind {
     File,
     Directory,
     KillRing,
+    EditorActions,
     Provider(Option<OsString>),
 }
 
@@ -14,6 +17,7 @@ pub(super) enum Effect {
     Stay,
     Close,
     ChangeDirectory(String),
+    RunAction(EditorAction),
     QueryChanged,
 }
 
@@ -24,6 +28,31 @@ pub(super) struct Selection {
 }
 
 impl CompletionMenu {
+    pub(super) fn editor_actions(map: BindingMap) -> Self {
+        let mut menu = Self::picker(PickerKind::EditorActions);
+        let mut choices: Vec<_> = ACTIONS
+            .iter()
+            .filter_map(|(name, description)| {
+                let action = EditorAction::parse(OsStr::new(name))?;
+                (action != EditorAction::BrowseEditorActions && action.maps().contains(&map)).then(
+                    || Choice {
+                        display: (*name).into(),
+                        value: (*name).into(),
+                        description: Some((*description).into()),
+                        group: None,
+                    },
+                )
+            })
+            .collect();
+        choices.sort_unstable_by(|left, right| left.value.cmp(&right.value));
+        menu.receive_choices(Some(Completion {
+            replace: 0..0,
+            choices,
+            common: None,
+        }));
+        menu
+    }
+
     pub(super) fn kill_ring(state: &State) -> Self {
         let mut menu = Self::picker(PickerKind::KillRing);
         let replace = state
@@ -86,13 +115,12 @@ impl CompletionMenu {
 
     pub(super) fn picker_event(&mut self, event: Event, state: &mut State) -> Effect {
         let kind = &self.picker.as_ref().unwrap().kind;
+        let local = matches!(kind, PickerKind::KillRing | PickerKind::EditorActions);
         match event {
             Event::Escape | Event::Ctrl(b'g') | Event::Interrupt => return Effect::Close,
             Event::Up | Event::Ctrl(b'p') => self.navigate(false),
             Event::Down | Event::Ctrl(b'n') => self.navigate(true),
-            Event::Tab | Event::BackTab
-                if matches!(kind, PickerKind::Directory | PickerKind::KillRing) =>
-            {
+            Event::Tab | Event::BackTab if local || *kind == PickerKind::Directory => {
                 self.navigate(event == Event::Tab);
             }
             Event::Tab | Event::BackTab => {
@@ -108,6 +136,15 @@ impl CompletionMenu {
                 }
             }
             Event::Enter => {
+                if *kind == PickerKind::EditorActions {
+                    return self
+                        .matches
+                        .get(self.selected)
+                        .and_then(|&index| {
+                            EditorAction::parse(OsStr::new(&self.completion.choices[index].value))
+                        })
+                        .map_or(Effect::Stay, Effect::RunAction);
+                }
                 if *kind == PickerKind::KillRing {
                     let Some(&index) = self.matches.get(self.selected) else {
                         return Effect::Stay;
@@ -141,9 +178,8 @@ impl CompletionMenu {
                 return Effect::Close;
             }
             Event::Text(text) | Event::Paste(text) => {
-                let local = *kind == PickerKind::KillRing;
                 self.query.as_mut().unwrap().push_str(&text);
-                self.update_matches();
+                self.update_picker_matches();
                 if !local {
                     return Effect::QueryChanged;
                 }
@@ -152,8 +188,7 @@ impl CompletionMenu {
                 let query = self.query.as_mut().unwrap();
                 if let Some((index, _)) = query.grapheme_indices(true).next_back() {
                     query.truncate(index);
-                    let local = *kind == PickerKind::KillRing;
-                    self.update_matches();
+                    self.update_picker_matches();
                     if !local {
                         return Effect::QueryChanged;
                     }
@@ -162,6 +197,20 @@ impl CompletionMenu {
             _ => {}
         }
         Effect::Stay
+    }
+
+    fn update_picker_matches(&mut self) {
+        self.update_matches();
+        if self.picker.as_ref().unwrap().kind == PickerKind::EditorActions {
+            let query = self.query.as_deref().unwrap_or_default().trim();
+            if let Some(exact) = self.matches.iter().position(|&index| {
+                self.completion.choices[index]
+                    .value
+                    .eq_ignore_ascii_case(query)
+            }) {
+                self.selected = exact;
+            }
+        }
     }
 }
 

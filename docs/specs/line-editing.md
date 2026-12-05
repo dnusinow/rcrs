@@ -18,6 +18,7 @@ effective maps, and suspending a draft while a bound command runs.
 - Alt-/ cuts one component of a path, leaving its parent directory in the draft.
 - Ctrl-Y inserts the latest cut. Alt-Y replaces it with an older entry from the session kill ring.
 - Bind `browse-kill-ring` to open a searchable menu of cuts, newest first. Paste the selection as editable text. Immediately after a yank, replace the yanked span. Cancel preserves the draft and cursor.
+- Alt-X in Emacs mode and `:` in vi normal mode open `browse-editor-actions`. Filter the available actions by name or description. An exact name is selected automatically, and Enter dispatches the selection against the current draft. Escape or Ctrl-G closes the picker. A colon in insert mode is ordinary text.
 - Alt-M sets a mark. Move the cursor to select text, then press Alt-Double Quote to quote the selection as one rc word.
 - Acquire raw input mode only while editing, restore terminal settings on suspension, exit and foreground handoff, and redraw when [job notifications](job-control.md) arrive. Nonterminal invocation uses the script entry point. Consume styled [prompt segments](themes.md) and parser spans for syntax highlighting.
 

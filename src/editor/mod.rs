@@ -108,6 +108,7 @@ editor_actions! {
     Yank, "yank", "Insert the last killed text.";
     YankPop, "yank-pop", "Replace the last yank with an older cut.";
     BrowseKillRing, "browse-kill-ring", "Search the kill ring and paste a selected cut.";
+    BrowseEditorActions, "browse-editor-actions", "Search for an editor action and run it on the current draft.";
     InsertLiteralSpace, "insert-literal-space", "Insert a space without expanding an abbreviation.";
     TransposeChars, "transpose-chars", "Swap neighboring characters.";
     TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
@@ -1205,7 +1206,6 @@ impl Editor {
                     }
                 }
             };
-            history.last_word = None;
             if let Some(active) = menu.as_mut().filter(|menu| menu.picker.is_some())
                 && !matches!(event, Event::End | Event::Ctrl(b'z'))
             {
@@ -1226,6 +1226,10 @@ impl Editor {
                     }
                     picker::Effect::Close => None,
                     picker::Effect::ChangeDirectory(path) => Some(path),
+                    picker::Effect::RunAction(action) => {
+                        dispatches.push_front(Dispatch::Action(action));
+                        None
+                    }
                 };
                 menu = None;
                 hooks.cancel_completion();
@@ -1244,6 +1248,7 @@ impl Editor {
                 }
                 continue 'editing;
             }
+            history.last_word = None;
             state.yank_cycle = None;
             match event {
                 Event::Ctrl(b'z') => {
@@ -1435,10 +1440,10 @@ fn apply_editor_action(
     hooks: &mut impl Hooks,
 ) -> ActionEffect {
     use EditorAction::*;
-    if !matches!(action, YankPop | BrowseKillRing) {
+    if !matches!(action, YankPop | BrowseKillRing | BrowseEditorActions) {
         state.yank_cycle = None;
     }
-    if action != InsertLastWord {
+    if !matches!(action, InsertLastWord | BrowseEditorActions) {
         history.last_word = None;
     }
     let completion_input = (menu.is_some() && action != Complete)
@@ -1496,6 +1501,11 @@ fn apply_editor_action(
             hooks.cancel_completion();
             *search = None;
             *menu = Some(CompletionMenu::kill_ring(state));
+        }
+        BrowseEditorActions => {
+            hooks.cancel_completion();
+            *search = None;
+            *menu = Some(CompletionMenu::editor_actions(state.mode().into()));
         }
         SetMark => state.mark = state.mark.is_none().then_some(state.cursor),
         QuoteRegion => state.quote_region(),

@@ -1575,3 +1575,38 @@ fn kill_ring_menu_selects_an_older_cut_and_cancels_without_changing_the_draft() 
         "beta-selected\nuntouched\nbeta\n",
     );
 }
+
+#[test]
+fn emacs_command_picker_can_run_an_action_against_the_open_draft() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"echo alpha beta\x17\x17\x19\x1bx").unwrap();
+            read_until(tty, received, "Editor command");
+            tty.write_all(b"yank-pop\r-selected\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo untouched\x1bx").unwrap();
+            read_until(tty, received, "Editor command");
+            tty.write_all(b"forward\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "beta-selected\nuntouched\n",
+    );
+}
+
+#[test]
+fn colon_opens_the_command_picker_in_vi_normal_mode() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"rcrs_keymap=vi; bind vi-insert ctrl-o editor vi-normal\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo a:b\x0f:").unwrap();
+            read_until(tty, received, "Editor command");
+            tty.write_all(b"vi-append-at-end\r-suffix\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "a:b-suffix\n",
+    );
+}

@@ -348,6 +348,12 @@ impl Frame {
                     } else {
                         format!("Kill ring ({matches}): {}", visible(query))
                     }
+                } else if state
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.kind == super::PickerKind::EditorActions)
+                {
+                    format!("Editor command ({matches}): {}", visible(query))
                 } else if state.picker.as_ref().is_some_and(|picker| picker.loading) {
                     format!("Searching: {}", visible(query))
                 } else if matches == 0 {

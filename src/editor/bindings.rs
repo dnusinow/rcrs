@@ -695,6 +695,12 @@ fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<EditorAction>
         return None;
     }
     let action = match sequence {
+        [Event::Alt(b'x')] if map == BindingMap::Emacs => {
+            return Some(EditorAction::BrowseEditorActions);
+        }
+        [Event::Text(text)] if map == BindingMap::ViNormal && text == ":" => {
+            return Some(EditorAction::BrowseEditorActions);
+        }
         [Event::Alt(b'.')] => "insert-last-word",
         [Event::Alt(b'q')] => "push-line",
         [Event::AltLeft] => "directory-back",
@@ -761,6 +767,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
         ("ctrl-f", "forward-char"),
         ("alt-f", "forward-word"),
         ("escape", "vi-cancel-motion"),
+        (":", "browse-editor-actions"),
         ("h", "backward-char"),
         ("l", "forward-char"),
         ("0", "beginning-of-line"),
@@ -787,6 +794,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
             &[
                 ("ctrl-t", "transpose-chars"),
                 ("alt-t", "transpose-arguments"),
+                ("alt-x", "browse-editor-actions"),
             ],
         ]
         .concat(),
