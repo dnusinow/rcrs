@@ -1,0 +1,104 @@
+# rcrs' executable options. Keep in sync with the CLI parser in src/main.rs.
+if (~ $comp_args(1) --tutorial) {
+    tutorial_args=$comp_args(2-)
+    pending=''
+    track=no
+    coach=no
+    for (arg in $tutorial_args) {
+        if (! ~ $pending '') pending=''
+        if not {
+            switch ($arg) {
+            case beginner experienced
+                track=yes
+            case --coach
+                coach=yes
+                pending=coach
+            case --no-coach
+                coach=yes
+            case --model --url
+                pending=value
+            case *
+                exit 0
+            }
+        }
+    }
+    if (~ $pending coach) {
+        comp-group coaches codex claude llama chat
+        exit 0
+    }
+    if (! ~ $pending '') exit 0
+    if (~ $comp_prefix -*) {
+        if (~ $coach no) {
+            comp-item --coach options 'Select a tutorial coach' space
+            comp-item --coach-command options 'Use a custom coach command' space
+            comp-item --no-coach options 'Run without a coach' space
+        }
+        if (! ~ --model $tutorial_args) comp-item --model options 'Set the coach model' space
+        if (! ~ --url $tutorial_args) comp-item --url options 'Set the coach endpoint URL' space
+        if (~ $#tutorial_args 0) comp-item --help options 'Show tutorial usage' space
+    }
+    if not if (~ $track no) {
+        comp-item beginner tutorials 'Learn shell and editor basics' space
+        comp-item experienced tutorials 'Learn what differs from other shells' space
+    }
+    exit 0
+}
+
+pending=''
+for (arg in $comp_args) {
+    switch ($pending) {
+    case dialect
+        pending=''
+    case *
+        if (! ~ $pending '') exit 0
+        switch ($arg) {
+        case --dialect
+            pending=dialect
+        case --check --analyze --import-zsh-history
+            exit 0
+        case -- --init --lsp --help -h --version
+            exit 0
+        case --rc-compat --structured-data '--dialect='*
+        case --*
+            exit 0
+        case -*c*
+            exit 0
+        case -?*
+        case *
+            exit 0
+        }
+    }
+}
+
+switch ($pending) {
+case dialect
+    comp-item plan9port dialects 'Use plan9port rc compatibility' space
+    comp-item rakitzis dialects 'Use Rakitzis rc compatibility' space
+case ''
+    switch ($comp_prefix) {
+    case '--dialect='*
+        comp-group dialects '--dialect=plan9port' '--dialect=rakitzis'
+    case -*
+        comp-item --dialect options 'Choose the rc dialect' space
+        comp-item --check options 'Check a script for syntax errors' space
+        comp-item --analyze options 'Analyze a script and emit JSON' space
+        comp-item --lsp options 'Start the language server over stdio' space
+        comp-item --rc-compat options 'Disable structured data extensions' space
+        comp-item --structured-data options 'Enable structured data extensions' space
+        comp-item -c options 'Execute a command string' space
+        comp-item -i options 'Run interactively' space
+        comp-item -I options 'Disable interactive mode' space
+        comp-item -l options 'Start a login shell' space
+        comp-item -n options 'Parse without executing' space
+        comp-item -x options 'Trace executed commands' space
+        comp-group options -d -e -o -p -s -v
+        if (~ $#comp_args 0) {
+            comp-item --tutorial options 'Open the interactive tutorial' space
+            comp-item --init options 'Create a sample rcrs configuration' space
+            comp-item --import-zsh-history options 'Import a Zsh history file' space
+            comp-item --help options 'Show usage' space
+            comp-item --version options 'Show the rcrs version' space
+        }
+    }
+}
+exit 0

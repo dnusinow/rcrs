@@ -1,0 +1,77 @@
+# Local tmux targets. Carry the selected server through to read-only queries.
+command=''
+pending=''
+socket=()
+for (arg in $comp_args) {
+    switch ($pending) {
+    case -L -S
+        socket=($pending $arg)
+        pending=''
+    case -f target
+        pending=''
+    case ''
+        if (~ $command '') {
+            switch ($arg) {
+            case -L -S -f
+                pending=$arg
+            case -L?* -S?*
+                socket=$arg
+            case -*
+            case *
+                command=$arg
+            }
+        }
+        if not if (~ $arg -t) pending=target
+    }
+}
+
+target=''
+switch ($command) {
+case attach-session attach switch-client switchc kill-session has-session has \
+    rename-session rename list-windows lsw
+    target=sessions
+case select-window selectw kill-window killw rename-window renamew
+    target=windows
+case select-pane selectp capture-pane capturep kill-pane killp resize-pane resizep swap-pane swapp
+    target=panes
+}
+
+if (~ $pending -L -S -f) exit 0
+if (~ $pending target) {
+    switch ($target) {
+    case sessions
+        comp-group sessions words{comp-run line tmux $_socket list-sessions -F '#{session_name}'}
+    case windows
+        comp-group windows words{comp-run line tmux $_socket list-windows -a -F '#{session_name}:#{window_index}'}
+    case panes
+        comp-group panes words{comp-run line tmux $_socket list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}'}
+    }
+    exit 0
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) {
+        comp-item -L options 'Use a named server socket' space
+        comp-item -S options 'Use a server socket at this path' space
+        comp-item -f options 'Read an alternate configuration file' space
+        comp-item -V options 'Show the tmux version' space
+    }
+    if not {
+        comp-item attach-session subcommands 'Connect to a session' space
+        comp-item new-session subcommands 'Start a session' space
+        comp-item list-sessions subcommands 'List sessions on the server' space
+        comp-item select-window subcommands 'Switch to a window' space
+        comp-item select-pane subcommands 'Focus a pane' space
+        comp-group subcommands attach capture-pane detach-client has-session kill-pane kill-session \
+            kill-window list-panes list-windows new-window rename-session rename-window resize-pane \
+            split-window swap-pane switch-client
+    }
+}
+if not if (~ $comp_prefix -*) {
+    if (! ~ $target '') comp-item -t options 'Select the target' space
+    if (~ $command attach-session attach) {
+        comp-item -d options 'Detach other clients on the session' space
+        comp-item -r options 'Attach with read-only input' space
+    }
+}
+exit 0

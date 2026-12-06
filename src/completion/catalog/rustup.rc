@@ -1,0 +1,101 @@
+# Rustup's command tree and local installation queries.
+fn rustup-toolchains {
+    for (toolchain in words{comp-run line rustup toolchain list --quiet}) {
+        if (comp-clean-word $toolchain)
+            comp-item $1^$toolchain toolchains 'Installed Rust toolchain' space
+    }
+}
+
+comp_env='RUSTUP_AUTO_INSTALL=0'
+command=''
+subcommand=''
+toolchain=()
+pending=''
+operands=()
+after_options=no
+for (arg in $comp_args) {
+    if (! ~ $pending '') {
+        if (~ $pending toolchain) toolchain=(--toolchain $arg)
+        pending=''
+    }
+    if not {
+        switch ($after_options^':'^$arg) {
+        case no:--
+            after_options=yes
+        case no:--toolchain
+            pending=toolchain
+        case 'no:--toolchain='*
+            toolchain=(--toolchain words{comp-drop-prefix '--toolchain=' $arg})
+        case no:--profile no:--component no:--target no:-c no:-t
+            pending=value
+            if (~ $arg --profile) pending=profile
+        case no:-*
+        case *
+            if (~ $command '') command=$arg
+            if not {
+                if (~ $subcommand '') subcommand=$arg
+                if not operands=($operands $arg)
+            }
+            if (~ $command run && ! ~ $subcommand '') after_options=yes
+        }
+    }
+}
+
+if (~ $command run && ! ~ $subcommand '') exit 0
+if (~ $pending toolchain) {
+    rustup-toolchains ''
+    exit 0
+}
+if (~ $pending profile) {
+    comp-group profiles minimal default complete
+    exit 0
+}
+if (! ~ $pending '') exit 0
+if (~ $after_options no) {
+    switch ($comp_prefix) {
+    case '--toolchain='*
+        if (~ $command target component) rustup-toolchains '--toolchain='
+        exit 0
+    case '--profile='*
+        if (~ $command toolchain && ~ $subcommand install) {
+            for (profile in minimal default complete) comp-group profiles '--profile='^$profile
+        }
+        exit 0
+    case -*
+        comp-item --help options 'Show help' space
+        switch ($command^':'^$subcommand) {
+        case :
+            comp-group options --quiet --verbose --version -q -v -V
+        case toolchain:install
+            comp-item --profile options 'Choose an installation profile' space
+            comp-group options --component --target --no-self-update --no-update
+        case target:* component:*
+            comp-item --toolchain options 'Use the given toolchain' space
+            if (~ $subcommand list) comp-group options --installed
+        }
+        exit 0
+    }
+}
+
+switch ($command^':'^$subcommand) {
+case :
+    comp-item toolchain subcommands 'Manage Rust toolchains' space
+    comp-item target subcommands 'Manage compilation targets' space
+    comp-item component subcommands 'Manage toolchain components' space
+    comp-group subcommands check completions default doc override run self set show update which
+case toolchain:
+    comp-group subcommands install link list uninstall
+case target: component:
+    comp-group subcommands add list remove
+case override:
+    comp-group subcommands list set unset
+case default: run: override:set
+    if (! ~ $command override || ~ $#operands 0) rustup-toolchains ''
+case toolchain:uninstall update: update:*
+    rustup-toolchains ''
+case toolchain:install
+    comp-group channels stable beta nightly
+case target:remove component:remove
+    comp-group $command words{comp-run line rustup $command list --installed $_toolchain}
+}
+exit 0

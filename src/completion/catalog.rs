@@ -11,6 +11,9 @@ use std::rc::Rc;
 
 const GIT: &[u8] = include_bytes!("catalog/git.rc");
 const SSH: &[u8] = include_bytes!("catalog/ssh.rc");
+const RCRS: &[u8] = include_bytes!("catalog/rcrs.rc");
+const TMUX: &[u8] = include_bytes!("catalog/tmux.rc");
+const RUSTUP: &[u8] = include_bytes!("catalog/rustup.rc");
 const STATIC: &[u8] = include_bytes!("catalog/static.rc");
 
 fn script(ctx: &Context) -> Option<&'static [u8]> {
@@ -19,6 +22,9 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
     }
     match ctx.command.as_deref()? {
         "git" => Some(GIT),
+        "rcrs" => Some(RCRS),
+        "tmux" => Some(TMUX),
+        "rustup" => Some(RUSTUP),
         "ssh" | "scp" => Some(SSH),
         "cargo" | "gh" | "brew" | "mkdir" | "cp" | "mv" | "rm" | "ls" | "cat" | "grep" | "find"
         | "docker" | "kubectl" | "npm" | "apt" | "dnf" => Some(STATIC),
@@ -28,7 +34,10 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
 
 pub(super) fn is_dynamic(ctx: &Context) -> bool {
     ctx.position == Position::Argument
-        && matches!(ctx.command.as_deref(), Some("git" | "ssh" | "scp"))
+        && matches!(
+            ctx.command.as_deref(),
+            Some("git" | "ssh" | "scp" | "tmux" | "rustup")
+        )
 }
 
 pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> Vec<Candidate> {

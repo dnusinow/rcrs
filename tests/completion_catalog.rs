@@ -173,3 +173,124 @@ fn catalog_supplies_workflow_flags_and_subcommands_without_the_programs() {
     );
     assert_eq!(choices(&registry, "git swi", &env), ["switch-custom "]);
 }
+
+fn install_fixture(temp: &Temp, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp.0.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn completes_tmux_targets_on_the_selected_socket() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "tmux",
+        r##"
+case "$*" in
+    '-L work list-sessions -F #{session_name}') printf '%s\n' "dev's workspace" ;;
+    'list-windows -a -F #{session_name}:#{window_index}') printf '%s\n' dev:2 ;;
+    'list-panes -a -F #{session_name}:#{window_index}.#{pane_index}') printf '%s\n' dev:2.1 ;;
+    *) exit 1 ;;
+esac
+"##,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "tmux -L work a", "attach-session ");
+    expect(
+        &registry,
+        &env,
+        "tmux -L work attach -t dev",
+        "'dev''s workspace' ",
+    );
+    expect(&registry, &env, "tmux select-window -t dev:", "dev:2 ");
+    expect(&registry, &env, "tmux selectp -t dev:2.", "dev:2.1 ");
+    assert!(choices(&registry, "tmux -L work attach dev", &env).is_empty());
+}
+
+#[test]
+fn completes_rustup_values_from_local_state() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "rustup",
+        r#"
+test "$RUSTUP_AUTO_INSTALL" = 0 || exit 1
+case "$*" in
+    'toolchain list --quiet') printf '%s\n' stable-test-host nightly-test-host ;;
+    'target list --installed --toolchain nightly-test-host') printf '%s\n' wasm32-unknown-unknown ;;
+    'component list --installed') printf '%s\n' rust-src ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "rustup toolchain un", "uninstall ");
+    expect(
+        &registry,
+        &env,
+        "rustup toolchain uninstall ni",
+        "nightly-test-host ",
+    );
+    expect(&registry, &env, "rustup default sta", "stable-test-host ");
+    expect(
+        &registry,
+        &env,
+        "rustup toolchain install '--profile=mi",
+        "'--profile=minimal' ",
+    );
+    expect(
+        &registry,
+        &env,
+        "rustup target remove --toolchain ni",
+        "nightly-test-host ",
+    );
+    expect(
+        &registry,
+        &env,
+        "rustup target remove --toolchain nightly-test-host wa",
+        "wasm32-unknown-unknown ",
+    );
+    expect(
+        &registry,
+        &env,
+        "rustup component remove rust-",
+        "rust-src ",
+    );
+    assert!(choices(&registry, "rustup run stable-test-host ni", &env).is_empty());
+}
+
+#[test]
+fn completes_rcrs_cli_options_and_operands() {
+    let temp = Temp::new();
+    let env = temp.env();
+    let registry = Registry::default();
+    fs::write(temp.0.join("my script.rc"), "").unwrap();
+    for (line, candidate) in [
+        ("rcrs --ana", "--analyze "),
+        ("rcrs --dialect ra", "rakitzis "),
+        ("rcrs '--dialect=pl", "'--dialect=plan9port' "),
+        ("rcrs --dialect rakitzis --rc", "--rc-compat "),
+        ("rcrs --tutorial exp", "experienced "),
+        ("rcrs --tutorial experienced --co", "--coach "),
+        ("rcrs --tutorial --coach cl", "claude "),
+        ("rcrs --check 'my s", "'my script.rc' "),
+        ("rcrs --analyze 'my s", "'my script.rc' "),
+        ("rcrs --import-zsh-history 'my s", "'my script.rc' "),
+    ] {
+        expect(&registry, &env, line, candidate);
+    }
+    for line in [
+        "rcrs -c echo --ver",
+        "rcrs script.rc --ver",
+        "rcrs --rc-compat --tut",
+    ] {
+        assert!(choices(&registry, line, &env).is_empty(), "{line:?}");
+    }
+}
