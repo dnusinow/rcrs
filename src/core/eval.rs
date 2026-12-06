@@ -230,6 +230,11 @@ impl Shell {
         );
     }
 
+    /// Set the executable path exported as SHELL for an interactive session.
+    pub fn set_shell_path(&mut self, executable: &Path) {
+        self.set_words(b"SHELL", vec![executable.as_os_str().to_owned()]);
+    }
+
     pub fn variable(&self, name: &[u8]) -> Option<Vec<OsString>> {
         if let Some(slots) = self.lookup_slots(name) {
             return structured::byte_arguments(&slots)

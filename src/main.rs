@@ -245,6 +245,9 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
         );
+        if let Ok(path) = env::current_exe() {
+            shell.set_shell_path(&path);
+        }
         if editing {
             shell
                 .set_terminal(Some(libc::STDIN_FILENO))

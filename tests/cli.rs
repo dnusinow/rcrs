@@ -144,3 +144,54 @@ fn preview_retains_fast_callback_when_another_times_out() {
     assert!(diagnostics.contains("\"slow\": prompt function timed out"));
     assert!(!diagnostics.contains("\"fast\""));
 }
+
+#[test]
+fn interactive_shell_exports_its_executable_as_shell() {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Stdio;
+
+    let executable = env!("CARGO_BIN_EXE_rcrs");
+    let mut child = Command::new(executable)
+        .args(["-p", "-i"])
+        .env("SHELL", "/bin/zsh")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            b"echo $SHELL\n/usr/bin/printenv SHELL\nSHELL=/bin/sh\n/usr/bin/printenv SHELL\n",
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let values: Vec<_> = output
+        .stdout
+        .strip_suffix(b"\n")
+        .unwrap()
+        .split(|&byte| byte == b'\n')
+        .collect();
+    let path = std::fs::canonicalize(executable).unwrap();
+    assert_eq!(
+        values,
+        [
+            path.as_os_str().as_bytes(),
+            path.as_os_str().as_bytes(),
+            b"/bin/sh"
+        ]
+    );
+
+    let script = Command::new(executable)
+        .args(["-c", "/usr/bin/printenv SHELL"])
+        .env("SHELL", "/bin/zsh")
+        .output()
+        .unwrap();
+    assert!(script.status.success(), "{script:?}");
+    assert_eq!(script.stdout, b"/bin/zsh\n");
+}

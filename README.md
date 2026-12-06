@@ -36,6 +36,10 @@ proposes personalized exercises. [Tutorial and coach setup](docs/tutorial.md)
 
 ## Interactive configuration
 
+Interactive rcrs sets `$SHELL` to its executable path and exports it to
+child programs. The startup file can override that value. Noninteractive
+rcrs inherits `SHELL` from its caller.
+
 See the [daily-driver trial guide](docs/specs/trial.md) to try rcrs alongside
 Zsh and check Ghostty integration.
 
