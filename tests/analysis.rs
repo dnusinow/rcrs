@@ -66,3 +66,22 @@ fn analyzing_source_never_executes_it() {
     assert_eq!(analyze(&[], source.as_bytes()).0, 0);
     assert!(!marker.exists());
 }
+
+#[test]
+fn batch_analysis_exposes_the_complete_function_extent() {
+    let source = "echo '😀'\r\nfn outer {\r\n    fn inner { echo ok }\r\n}\r\n";
+    let (status, result) = analyze(&[], source.as_bytes());
+    assert_eq!(status, 0);
+    let outer = &result["symbols"][0];
+    let inner = &result["symbols"][1];
+    let spelling = |symbol: &Value| {
+        let extent = &symbol["extent"];
+        &source
+            [extent["start"].as_u64().unwrap() as usize..extent["end"].as_u64().unwrap() as usize]
+    };
+    assert_eq!(
+        spelling(outer),
+        "fn outer {\r\n    fn inner { echo ok }\r\n}"
+    );
+    assert_eq!(spelling(inner), "fn inner { echo ok }");
+}

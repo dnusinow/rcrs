@@ -1,0 +1,182 @@
+{
+  "name": "rcrs",
+  "scopeName": "source.rcrs",
+  "patterns": [
+    { "include": "#heredocs" },
+    { "include": "#source" }
+  ],
+  "repository": {
+    "source": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#function-definition" },
+        { "include": "#expansions" },
+        { "include": "#quoted-string" },
+        { "include": "#assignments" },
+        { "include": "#keywords" },
+        { "include": "#operators" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "match": "\\A(#!)(.*)$",
+          "name": "comment.line.number-sign.rcrs meta.shebang.rcrs",
+          "captures": { "1": { "name": "punctuation.definition.comment.rcrs" } }
+        },
+        {
+          "match": "(?<![^\\s;{}()&|^=<>`$'])(#).*$",
+          "name": "comment.line.number-sign.rcrs",
+          "captures": { "1": { "name": "punctuation.definition.comment.rcrs" } }
+        }
+      ]
+    },
+    "quoted-string": {
+      "name": "string.quoted.single.rcrs",
+      "begin": "'",
+      "end": "'(?!')",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.rcrs" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.rcrs" } },
+      "patterns": [
+        { "match": "''", "name": "constant.character.escape.apostrophe.rcrs" }
+      ]
+    },
+    "function-definition": {
+      "name": "meta.function.definition.rcrs",
+      "begin": "(?:^|(?<=[;{}()&|!@])|(?<=\\|>))[ \\t]*(fn)(?=[ \\t]|\\{|$)",
+      "beginCaptures": { "1": { "name": "storage.type.function.rcrs" } },
+      "end": "(?=[{};|&$#]|$)",
+      "patterns": [
+        {
+          "match": "'(?:[^'\\n]|'')*'(?!')",
+          "name": "entity.name.function.rcrs string.quoted.single.rcrs"
+        },
+        {
+          "match": "[^\\s#'{}();&|^=<>`$]+",
+          "name": "entity.name.function.rcrs"
+        }
+      ]
+    },
+    "assignments": {
+      "patterns": [
+        {
+          "match": "(?:^|(?<=[;{}()&|!@]))[ \\t]*([\\p{L}_][\\p{L}\\p{N}_.-]*)([ \\t]*)(=)",
+          "captures": {
+            "1": { "name": "variable.other.assignment.rcrs" },
+            "3": { "name": "keyword.operator.assignment.rcrs" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "match": "(?:^|(?<=[;{}()&|!@])|(?<=\\|>))[ \\t]*(if[ \\t]+not|if|for|while|switch|case|else|break|continue|return)(?=[ \\t(;{}&|]|$)",
+          "captures": { "1": { "name": "keyword.control.rcrs" } }
+        },
+        {
+          "match": "(?<![^\\s;{}()&|^=<>`$'])(lam|words)(?=\\{)",
+          "captures": { "1": { "name": "storage.type.function.rcrs" } }
+        }
+      ]
+    },
+    "expansions": {
+      "patterns": [
+        {
+          "name": "meta.expansion.variable.rcrs",
+          "contentName": "variable.other.rcrs string.quoted.single.rcrs",
+          "begin": "(\\$)([#\\\"^]|_(?=(?:__)*(?!_)))?(')",
+          "end": "'(?!')",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.variable.rcrs" },
+            "2": { "name": "keyword.operator.expansion.rcrs" },
+            "3": { "name": "punctuation.definition.string.begin.rcrs" }
+          },
+          "endCaptures": { "0": { "name": "punctuation.definition.string.end.rcrs" } },
+          "patterns": [
+            { "match": "''", "name": "constant.character.escape.apostrophe.rcrs" }
+          ]
+        },
+        {
+          "match": "(\\$)([#\\\"^]|_(?=(?:__)*(?!_)))?([[:alnum:]_*\\x{80}-\\x{10ffff}]+)",
+          "captures": {
+            "1": { "name": "punctuation.definition.variable.rcrs" },
+            "2": { "name": "keyword.operator.expansion.rcrs" },
+            "3": { "name": "variable.other.rcrs" }
+          }
+        },
+        { "match": "\\$[#\\\"^]?", "name": "keyword.operator.expansion.rcrs" }
+      ]
+    },
+    "heredoc-expansions": {
+      "patterns": [
+        { "match": "\\$\\$", "name": "constant.character.escape.dollar.rcrs" },
+        {
+          "match": "(\\$)([[:alnum:]_*\\x{80}-\\x{10ffff}]+)",
+          "captures": {
+            "1": { "name": "punctuation.definition.variable.rcrs" },
+            "2": { "name": "variable.other.rcrs" }
+          }
+        }
+      ]
+    },
+    "heredocs": {
+      "patterns": [
+        {
+          "begin": "(?<!<)(<<(?!<)(?:\\[[0-9]+\\])?)(?!\\[)[ \\t]*(')([^'\\n]*)(')(?=[\\t ;{}()&|<>#]|$)(.*)$",
+          "end": "^\\3$",
+          "contentName": "string.quoted.heredoc.rcrs",
+          "beginCaptures": {
+            "1": { "name": "keyword.operator.heredoc.rcrs" },
+            "2": { "name": "punctuation.definition.string.begin.rcrs" },
+            "3": { "name": "entity.name.tag.heredoc.rcrs" },
+            "4": { "name": "punctuation.definition.string.end.rcrs" },
+            "5": { "patterns": [{ "include": "#source" }] }
+          },
+          "endCaptures": { "0": { "name": "entity.name.tag.heredoc.rcrs" } }
+        },
+        {
+          "begin": "(?<!<)(<<(?!<)(?:\\[[0-9]+\\])?)(?!\\[)[ \\t]*(')([^'\\n]*)('')([^'\\n]*)(')(?=[\\t ;{}()&|<>#]|$)(.*)$",
+          "end": "^\\3'\\5$",
+          "contentName": "string.quoted.heredoc.rcrs",
+          "beginCaptures": {
+            "1": { "name": "keyword.operator.heredoc.rcrs" },
+            "2": { "name": "punctuation.definition.string.begin.rcrs" },
+            "3": { "name": "entity.name.tag.heredoc.rcrs" },
+            "4": { "name": "constant.character.escape.apostrophe.rcrs" },
+            "5": { "name": "entity.name.tag.heredoc.rcrs" },
+            "6": { "name": "punctuation.definition.string.end.rcrs" },
+            "7": { "patterns": [{ "include": "#source" }] }
+          },
+          "endCaptures": { "0": { "name": "entity.name.tag.heredoc.rcrs" } }
+        },
+        {
+          "begin": "(?<!<)(<<(?!<)(?:\\[[0-9]+\\])?)(?!\\[)[ \\t]*([^#\\s;{}()&|^=<>`$'][^\\s;{}()&|^=<>`$']*)(?=[\\t ;{}()&|<>]|$)(.*)$",
+          "end": "^\\2$",
+          "contentName": "string.unquoted.heredoc.rcrs",
+          "beginCaptures": {
+            "1": { "name": "keyword.operator.heredoc.rcrs" },
+            "2": { "name": "entity.name.tag.heredoc.rcrs" },
+            "3": { "patterns": [{ "include": "#source" }] }
+          },
+          "endCaptures": { "0": { "name": "entity.name.tag.heredoc.rcrs" } },
+          "patterns": [{ "include": "#heredoc-expansions" }]
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "match": "\\|>", "name": "keyword.operator.pipe.data.rcrs" },
+        { "match": "(?:\\|\\||&&|&)", "name": "keyword.operator.control.rcrs" },
+        { "match": "\\|(?:\\[[0-9]+(?:=[0-9]+)?\\])?", "name": "keyword.operator.pipe.byte.rcrs" },
+        { "match": "(?:<<<|<<|<>|>>|[<>])(?:\\[[0-9]+(?:=[0-9]*)?\\])?", "name": "keyword.operator.redirect.rcrs" },
+        { "match": "\\{\\{|\\}\\}", "name": "punctuation.section.dictionary.rcrs" },
+        { "match": "[()]", "name": "punctuation.section.parens.rcrs" },
+        { "match": "[{}]", "name": "punctuation.section.block.rcrs" },
+        { "match": ";", "name": "punctuation.terminator.statement.rcrs" },
+        { "match": "``?|\\^", "name": "keyword.operator.expansion.rcrs" },
+        { "match": "\\\\$", "name": "constant.character.escape.continuation.rcrs" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "Named function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Define a named shell function"
+  },
+  "Here document": {
+    "prefix": "heredoc",
+    "body": [
+      "${1:cat} <<'${2:EOF}'",
+      "$0",
+      "${2}"
+    ],
+    "description": "Pass literal here-document text to a command"
+  },
+  "Data pipeline": {
+    "prefix": "data-pipe",
+    "body": [
+      "read json ${1:input.json} |> ${2:get items} |> emit ${3:json}$0"
+    ],
+    "description": "Read, transform, and emit structured data"
+  }
+}

@@ -1,0 +1,7 @@
+.gitignore
+.vscodeignore
+src/**
+test/**
+tsconfig.json
+package-lock.json
+**/*.map

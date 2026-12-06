@@ -191,5 +191,10 @@ The [Emacs package](editor/emacs/README.md) adds syntax highlighting,
 code sending to a persistent shell, and Eglot integration. Install
 `editor/emacs/rcrs-mode.el` with `M-x package-install-file`.
 
+The [VS Code extension](editor/vscode/README.md) provides syntax
+highlighting, language-server support, and code sending from the Command
+Palette. Build a VSIX from `editor/vscode/` and install it with
+**Extensions: Install from VSIX…**.
+
 See the [language server spec](docs/specs/language-server.md) for client
 settings, workspace source lookup, and the help request format.

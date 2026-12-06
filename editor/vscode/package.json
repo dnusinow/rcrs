@@ -1,0 +1,224 @@
+{
+  "name": "rcrs",
+  "displayName": "rcrs",
+  "publisher": "dnusinow",
+  "description": "Edit rcrs scripts and run code in a persistent rcrs console.",
+  "version": "0.1.0",
+  "license": "BSD-3-Clause",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dnusinow/rcrs.git",
+    "directory": "editor/vscode"
+  },
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onLanguage:rcrs",
+    "onCommand:rcrs.startConsole",
+    "onCommand:rcrs.newConsole",
+    "onCommand:rcrs.selectConsole",
+    "onCommand:rcrs.sendSelection",
+    "onCommand:rcrs.sendFunction",
+    "onCommand:rcrs.sendFile",
+    "onCommand:rcrs.restartConsole",
+    "onCommand:rcrs.openTerminal",
+    "onCommand:rcrs.restartLanguageServer"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax support is available. Language servers and consoles require a trusted workspace.",
+      "restrictedConfigurations": [
+        "rcrs.executablePath",
+        "rcrs.analysis.cwd",
+        "rcrs.analysis.path",
+        "rcrs.console.startupFile"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax support is available for virtual documents. Process features require local files on the extension host."
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "rcrs",
+        "aliases": [
+          "rcrs"
+        ],
+        "extensions": [
+          ".rcrs"
+        ],
+        "filenames": [
+          "rcrc"
+        ],
+        "filenamePatterns": [
+          "**/rcrs/rc"
+        ],
+        "firstLine": "^#!.*(?:/rcrs|\\benv(?:\\s+-S)?\\s+rcrs)(?:\\s|$)",
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rcrs",
+        "scopeName": "source.rcrs",
+        "path": "./syntaxes/rcrs.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "rcrs",
+        "path": "./snippets/rcrs.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "rcrs.startConsole",
+        "title": "Start Console",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "rcrs.newConsole",
+        "title": "New Named Console",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "rcrs.selectConsole",
+        "title": "Select Console",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "rcrs.sendSelection",
+        "title": "Send Selection",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted && editorLangId == rcrs"
+      },
+      {
+        "command": "rcrs.sendFunction",
+        "title": "Send Function",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted && editorLangId == rcrs"
+      },
+      {
+        "command": "rcrs.sendFile",
+        "title": "Send File",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted && editorLangId == rcrs"
+      },
+      {
+        "command": "rcrs.restartConsole",
+        "title": "Restart Console",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "rcrs.openTerminal",
+        "title": "Open Terminal",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "rcrs.restartLanguageServer",
+        "title": "Restart Language Server",
+        "category": "rcrs",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "rcrs.sendSelection",
+          "when": "editorLangId == rcrs && isWorkspaceTrusted && editorHasSelection",
+          "group": "navigation@20"
+        },
+        {
+          "command": "rcrs.sendFunction",
+          "when": "editorLangId == rcrs && isWorkspaceTrusted",
+          "group": "navigation@21"
+        },
+        {
+          "command": "rcrs.sendFile",
+          "when": "editorLangId == rcrs && isWorkspaceTrusted",
+          "group": "navigation@22"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "rcrs",
+      "properties": {
+        "rcrs.executablePath": {
+          "type": "string",
+          "default": "rcrs",
+          "scope": "machine-overridable",
+          "description": "Path to the rcrs executable on the extension host."
+        },
+        "rcrs.dialect": {
+          "type": "string",
+          "enum": [
+            "plan9port",
+            "rakitzis"
+          ],
+          "default": "plan9port",
+          "scope": "resource",
+          "description": "rc dialect used by the server and consoles."
+        },
+        "rcrs.rcCompat": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Use classic rc syntax."
+        },
+        "rcrs.analysis.cwd": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "Working directory for literal source lookup. Defaults to the workspace folder."
+        },
+        "rcrs.analysis.path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Plan9Port source search directories."
+        },
+        "rcrs.console.startupFile": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "description": "File to source when creating a managed console."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "npm run build && node --test test/*.test.cjs",
+    "package": "npm run build && vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.95.0",
+    "typescript": "~5.9.3",
+    "@vscode/vsce": "^3.9.2",
+    "vscode-textmate": "^9.2.0",
+    "vscode-oniguruma": "^2.0.1"
+  }
+}

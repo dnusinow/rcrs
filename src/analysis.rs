@@ -59,7 +59,6 @@ pub struct Symbol {
     pub name: String,
     pub kind: &'static str,
     pub definition: Range<usize>,
-    #[serde(skip)]
     pub extent: Range<usize>,
 }
 
