@@ -916,3 +916,132 @@ gnu,macos,bsd,portable	-c	flag		--bytes		print byte counts
 gnu,macos,bsd,portable	-l	flag		--lines		print line counts
 gnu,macos,bsd,portable	-m	flag		-C --chars		print character counts
 gnu,macos,bsd,portable	-w	flag		--words		print word counts
+
+[awk]
+gnu	--assign	required	yes		@value	Set a variable before executing the program
+gnu	--bignum	flag		-M		Use arbitrary-precision arithmetic
+gnu	--characters-as-bytes	flag		-b		Treat input as bytes
+gnu	--copyright	flag		-C		Show copyright information
+gnu	--debug	optional		-D	@paths	Enable the debugger
+gnu	--dump-variables	optional		-d	@paths	Write the global variables
+gnu	--exec	required		-E	@paths	Read the program and stop processing options
+gnu	--field-separator	required			@value	Set the input field separator
+gnu	--file	required	yes		@paths	Read the awk program from a file
+gnu	--gen-pot	flag		-g		Generate a gettext template
+gnu	--help	flag		-h		Show command usage
+gnu	--include	required	yes	-i	@paths	Include a source file
+gnu	--lint	optional		-L	fatal invalid no-ext	Warn about dubious constructs
+gnu	--lint-old	flag		-t		Warn about older awk incompatibilities
+gnu	--load	required	yes	-l	@paths	Load an extension library
+gnu	--no-optimize	flag		-s		Disable optimization
+gnu	--non-decimal-data	flag		-n		Recognize nondecimal input
+gnu	--optimize	flag		-O		Enable optimization
+gnu	--posix	flag		-P		Use strict POSIX mode
+gnu	--pretty-print	optional		-o	@paths	Write a formatted copy of the program
+gnu	--profile	optional		-p	@paths	Write program profiling data
+gnu	--re-interval	flag		-r		Enable interval expressions
+gnu	--sandbox	flag		-S		Restrict system calls, redirections, and extensions
+gnu	--source	required	yes	-e	@value	Supply a program fragment
+gnu	--traditional	flag		-c		Run in compatibility mode
+gnu	--use-lc-numeric	flag		-N		Use the locale's decimal separator
+gnu	--version	flag		-V		Show version information
+gnu	-C	flag		--copyright		Show copyright information
+gnu	-D	optional		--debug	@paths	Enable the debugger
+gnu	-E	required		--exec	@paths	Read the program and stop processing options
+gnu,macos,bsd,portable	-F	required			@value	Set the input field separator
+gnu	-L	optional		--lint	fatal invalid no-ext	Warn about dubious constructs
+gnu	-M	flag		--bignum		Use arbitrary-precision arithmetic
+gnu	-N	flag		--use-lc-numeric		Use the locale's decimal separator
+gnu	-O	flag		--optimize		Enable optimization
+gnu	-P	flag		--posix		Use strict POSIX mode
+gnu	-S	flag		--sandbox		Restrict system calls, redirections, and extensions
+gnu	-V	flag		--version		Show version information
+gnu	-b	flag		--characters-as-bytes		Treat input as bytes
+gnu	-c	flag		--traditional		Run in compatibility mode
+gnu	-d	optional		--dump-variables	@paths	Write the global variables
+gnu	-e	required	yes	--source	@value	Supply a program fragment
+gnu,macos,bsd,portable	-f	required	yes		@paths	Read the awk program from a file
+gnu	-g	flag		--gen-pot		Generate a gettext template
+gnu	-h	flag		--help		Show command usage
+gnu	-i	required	yes	--include	@paths	Include a source file
+gnu	-l	required	yes	--load	@paths	Load an extension library
+gnu	-n	flag		--non-decimal-data		Recognize nondecimal input
+gnu	-o	optional		--pretty-print	@paths	Write a formatted copy of the program
+gnu	-p	optional		--profile	@paths	Write program profiling data
+gnu	-r	flag		--re-interval		Enable interval expressions
+gnu	-s	flag		--no-optimize		Disable optimization
+gnu	-t	flag		--lint-old		Warn about older awk incompatibilities
+gnu,macos,bsd,portable	-v	required	yes		@value	Set a variable before executing the program
+
+[perl]
+portable	-0	optional			@value	Set the input record separator
+portable	-C	optional			@value	Set Unicode behavior
+portable	-D	optional			@value	Set debugging flags
+portable	-E	required	yes	-e	@value	Run inline Perl with optional features enabled
+portable	-F	required			@value	Set the autosplit pattern
+portable	-I	required	yes		@directories	Add a module search directory
+portable	-M	required	yes		@value	Load a module and import its defaults
+portable	-S	flag				Search PATH for the script
+portable	-T	flag		-t		Enable taint checking
+portable	-U	flag				Allow operations Perl normally restricts
+portable	-V	optional			@value	Show Perl build configuration
+portable	-W	flag		-w -X		Force all warnings on
+portable	-X	flag		-w -W		Force all warnings off
+portable	-a	flag				Split input into fields in a line loop
+portable	-c	flag				Check script syntax
+portable	-d	flag		-dt		Run under the debugger
+portable	-dt	flag		-d		Run threaded code under the debugger
+portable	-e	required	yes	-E	@value	Run inline Perl code
+portable	-f	flag				Skip the site customization script
+portable	-h	flag				Show command usage
+portable	-i	optional			@value	Edit input files in place
+portable	-l	optional			@value	Set line-ending processing
+portable	-m	required	yes		@value	Load a module before running the program
+portable	-n	flag				Loop over input records
+portable	-p	flag				Loop over and print input records
+portable	-s	flag				Parse switches after the script name
+portable	-t	flag		-T		Warn when taint checks fail
+portable	-u	flag				Produce a core dump after parsing
+portable	-v	flag				Show Perl version information
+portable	-w	flag		-W -X		Enable warnings
+portable	-x	optional			@directories	Extract Perl source from surrounding text
+
+[jq]
+portable	--arg	separate	yes		@value|@value	Bind a string value to a filter variable
+portable	--argjson	separate	yes		@value|@value	Bind a JSON value to a filter variable
+portable	--args	flag		--jsonargs		Treat remaining operands as strings
+portable	--ascii-output	flag		-a		Escape non-ASCII output
+portable	--color-output	flag		-C -M --monochrome-output		Enable colored output
+portable	--compact-output	flag		-c		Write compact JSON
+portable	--exit-status	flag		-e		Set the exit status from the filter result
+portable	--from-file	separate		-f	@paths	Read the filter from a file
+portable	--help	flag				Show command usage
+portable	--indent	separate		--tab	0 1 2 3 4 5 6 7 8	Indent output with this many spaces
+portable	--join-output	flag		-j -r --raw-output		Write raw strings without a trailing newline
+portable	--jsonargs	flag		--args		Treat remaining operands as JSON
+portable	--monochrome-output	flag		-M -C --color-output		Disable colored output
+portable	--null-input	flag		-n		Run the filter without reading input
+portable	--raw-input	flag		-R		Read input lines as strings
+portable	--raw-output	flag		-r -j --join-output		Write string values without JSON quoting
+portable	--rawfile	separate	yes		@value|@paths	Bind the text read from a file
+portable	--seq	flag				Read and write JSON text sequences
+portable	--slurp	flag		-s		Collect input JSON values into one array
+portable	--slurpfile	separate	yes		@value|@paths	Bind JSON values read from a file
+portable	--sort-keys	flag		-S		Sort object keys
+portable	--stream	flag				Read input as paths and leaf values
+portable	--tab	flag		--indent		Indent with tabs
+portable	--unbuffered	flag				Flush after each JSON value
+portable	--version	flag				Show jq version information
+portable	-C	flag		--color-output -M --monochrome-output		Enable colored output
+portable	-L	required	yes		@directories	Add a directory to the module search path
+portable	-M	flag		--monochrome-output -C --color-output		Disable colored output
+portable	-R	flag		--raw-input		Read input lines as strings
+portable	-S	flag		--sort-keys		Sort object keys
+portable	-a	flag		--ascii-output		Escape non-ASCII output
+portable	-c	flag		--compact-output		Write compact JSON
+portable	-e	flag		--exit-status		Set the exit status from the filter result
+portable	-f	separate		--from-file	@paths	Read the filter from a file
+portable	-j	flag		--join-output -r --raw-output		Write raw strings without a trailing newline
+portable	-n	flag		--null-input		Run the filter without reading input
+portable	-r	flag		--raw-output -j --join-output		Write string values without JSON quoting
+portable	-s	flag		--slurp		Collect input JSON values into one array

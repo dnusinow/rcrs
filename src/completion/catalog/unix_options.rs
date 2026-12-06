@@ -73,6 +73,15 @@ fn argument_candidates(
 ) -> Vec<Candidate> {
     match action {
         "@paths" => paths(ctx, env, home_path),
+        "@perl-script" => paths(ctx, env, home_path)
+            .into_iter()
+            .filter(|candidate| {
+                candidate.suffix == Suffix::Slash
+                    || [".pl", ".pm", ".PL", ".t"]
+                        .iter()
+                        .any(|extension| candidate.value.ends_with(extension))
+            })
+            .collect(),
         "@directories" => paths(ctx, env, home_path)
             .into_iter()
             .filter(|candidate| candidate.suffix == Suffix::Slash)
@@ -198,6 +207,9 @@ fn option_word<'a>(
         .split_once('=')
         .map_or((word, None), |(name, value)| (name, Some(value)));
     if let Some(spec) = options.iter().find(|spec| spec.name == name) {
+        if spec.arity == "separate" && value.is_some() {
+            return Vec::new();
+        }
         return vec![(spec, value)];
     }
     if utility == "find" || word.starts_with("--") || !word.starts_with('-') {
@@ -213,6 +225,9 @@ fn option_word<'a>(
             break;
         };
         let tail = &word[1 + offset + letter.len_utf8()..];
+        if spec.arity == "separate" && !tail.is_empty() {
+            break;
+        }
         if spec.arity == "flag" {
             specs.push((spec, None));
         } else {
@@ -233,19 +248,19 @@ pub(super) fn complete(
 ) -> Output {
     let specs = options(utility, variant);
     let mut seen = BTreeSet::new();
-    let mut pending = None;
+    let mut pending = None::<std::str::Split<'_, char>>;
     let mut operand_count = 0;
     let mut end_options = false;
     let mut args = ctx.arguments.iter();
     while let Some(word) = args.next() {
-        if pending.take().is_some() {
+        if pending.as_mut().and_then(Iterator::next).is_some() {
             continue;
         }
         if word == "--" && !end_options {
             end_options = true;
             continue;
         }
-        let matched = if end_options {
+        let matched = if end_options || (utility == "perl" && operand_count > 0) {
             Vec::new()
         } else {
             option_word(utility, word, &specs)
@@ -269,14 +284,28 @@ pub(super) fn complete(
                 if terminator.is_none() {
                     return nested_command(ctx, env, home_path, allow_dynamic, nested);
                 }
-            } else if spec.arity == "required" && attached.is_none() {
-                pending = Some(spec.action);
+            } else if matches!(spec.arity, "required" | "separate") {
+                let mut actions = spec.action.split('|');
+                if attached.is_some() {
+                    actions.next();
+                }
+                pending = Some(actions);
             }
         }
     }
 
-    if let Some(action) = pending {
+    if let Some(action) = pending.and_then(|mut actions| actions.next()) {
         return contextual(argument_candidates(action, ctx, env, home_path));
+    }
+    if utility == "perl" && operand_count > 0 {
+        return Output::default();
+    }
+    let jq_filter_file = utility == "jq" && (seen.contains("-f") || seen.contains("--from-file"));
+    if utility == "jq"
+        && (operand_count > 0 || jq_filter_file)
+        && (seen.contains("--args") || seen.contains("--jsonargs"))
+    {
+        return contextual(Vec::new());
     }
     if !end_options {
         let active = option_word(utility, &ctx.prefix, &specs);
@@ -287,7 +316,8 @@ pub(super) fn complete(
                 let prefix_len = ctx.prefix.len() - attached.len();
                 let mut value_ctx = ctx.clone();
                 value_ctx.prefix = (*attached).into();
-                let mut values = argument_candidates(spec.action, &value_ctx, env, false);
+                let action = spec.action.split('|').next().unwrap_or_default();
+                let mut values = argument_candidates(action, &value_ctx, env, false);
                 for candidate in &mut values {
                     candidate.value.insert_str(0, &ctx.prefix[..prefix_len]);
                 }
@@ -341,7 +371,19 @@ pub(super) fn complete(
         }
     }
 
+    let inline_program = match utility {
+        "perl" => ["-e", "-E"].iter().any(|option| seen.contains(option)),
+        "awk" => ["-f", "--file", "-e", "--source", "-E", "--exec"]
+            .iter()
+            .any(|option| seen.contains(option)),
+        "jq" => ["-f", "--from-file"]
+            .iter()
+            .any(|option| seen.contains(option)),
+        _ => false,
+    };
     let action = match utility {
+        "perl" if !inline_program => "@perl-script",
+        "awk" | "jq" if operand_count == 0 && !inline_program => "@value",
         "chmod" if operand_count == 0 && !seen.contains("--reference") => "@modes",
         "sed"
             if operand_count == 0

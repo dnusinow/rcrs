@@ -9,7 +9,7 @@ fn unix-variant {
         if (~ $comp_probe yes) {
             for (line in words{comp-run line $program $option}) {
                 switch ($line) {
-                case *'(GNU coreutils)'* *'(GNU findutils)'* *'(GNU grep)'* *'(GNU sed)'*
+                case *'GNU Awk '* *'(GNU coreutils)'* *'(GNU findutils)'* *'(GNU grep)'* *'(GNU sed)'*
                     variant=gnu
                 case *'BSD grep'*
                     variant=bsd
@@ -29,6 +29,7 @@ fn unix-variant {
     }
 }
 
-unix-variant
+variant=portable
+if (! ~ $comp_utility perl jq) unix-variant
 comp-unix-options $comp_utility $variant
 exit 0

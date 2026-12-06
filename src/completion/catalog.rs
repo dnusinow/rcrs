@@ -35,13 +35,15 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
 
 fn unix_utility(command: &str) -> Option<&str> {
     let name = command.rsplit('/').next()?;
+    let name = if name == "nawk" { "awk" } else { name };
     let name = name
         .strip_prefix('g')
         .filter(|_| name != "grep")
         .unwrap_or(name);
     match name {
         "ls" | "cp" | "mv" | "rm" | "mkdir" | "cat" | "grep" | "find" | "sed" | "sort" | "head"
-        | "tail" | "wc" | "du" | "df" | "chmod" | "ln" | "touch" | "cut" | "uniq" => Some(name),
+        | "tail" | "wc" | "du" | "df" | "chmod" | "ln" | "touch" | "cut" | "uniq" | "perl"
+        | "awk" | "jq" => Some(name),
         _ => None,
     }
 }
@@ -50,7 +52,7 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
     ctx.position == Position::Argument
         && ctx.command.as_deref().is_some_and(|command| {
             matches!(command, "git" | "ssh" | "scp" | "tmux" | "rustup")
-                || (unix_utility(command).is_some()
+                || (unix_utility(command).is_some_and(|utility| !matches!(utility, "perl" | "jq"))
                     && (ctx.prefix.starts_with('-')
                         || ctx
                             .arguments
