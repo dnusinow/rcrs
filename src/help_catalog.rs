@@ -196,6 +196,11 @@ const JOBS: &[Doc] = &[
 ];
 
 const SESSION: &[Doc] = &[
+    doc(
+        "tutorial",
+        "tutorial [beginner | experienced]",
+        "Learn rcrs through interactive lessons and practice.",
+    ),
     example(
         "bind",
         "bind MAP KEYS COMMAND [ARG ...]",

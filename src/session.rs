@@ -131,6 +131,9 @@ impl Session {
                     }
                 });
             }
+            if name == "tutorial" {
+                return Some(crate::tutorial::builtin(shell, arguments));
+            }
             if name == "help" {
                 return Some(crate::help::session_command(
                     shell,

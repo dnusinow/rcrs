@@ -1815,3 +1815,49 @@ fn draft_analysis_recovers_help_and_explains_a_pending_heredoc() {
         "pending text\n",
     );
 }
+
+#[test]
+fn tutorial_runs_at_the_foreground_prompt_and_returns_to_the_editor() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--dialect=plan9port", "--structured-data", "-p", "-i"])
+        .env("TERM", "xterm-256color")
+        .env_remove("NO_COLOR")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env_remove("RCRS_TUTORIAL_COACH")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave)
+        .spawn()
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"tutorial beginner\r").unwrap();
+        read_until(
+            &mut tty,
+            &mut received,
+            "\x1b[1;96mrcrs  ╱  Your first command",
+        );
+        read_until(&mut tty, &mut received, "rc  › ");
+        tty.write_all(b":begin\necho hello\necho hello rcrs\n:cancel\n")
+            .unwrap();
+        read_until(&mut tty, &mut received, "Draft canceled");
+        tty.write_all(b"echo hello rcrs\n").unwrap();
+        read_until(&mut tty, &mut received, "Well done.");
+        tty.write_all(b":quit\n").unwrap();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"echo PARENT-OK\r").unwrap();
+        read_until(&mut tty, &mut received, "PARENT-OK\r\n");
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}

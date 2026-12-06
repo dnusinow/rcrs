@@ -358,6 +358,11 @@ pub(super) const SYNTAX: &[Topic] = &[
 
 pub(super) fn annotations(name: &str) -> (&'static str, &'static str, Links) {
     match name {
+        "tutorial" => (
+            "Choose a path for new command-line users or people who already use a shell. Run tutorial --help for optional AI coach configuration.",
+            "learn onboarding lessons course walkthrough practice getting started",
+            &[("syntax", "quoting"), ("syntax", "data-pipe")],
+        ),
         "editor push-line" => (
             "The next prompt starts empty. The stashed draft returns after that prompt turn.",
             "save draft stash temporarily",

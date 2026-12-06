@@ -2,6 +2,7 @@ mod config;
 mod help;
 mod lsp;
 mod session;
+mod tutorial;
 
 use rcrs::core::{self, Dialect, Shell};
 use rcrs::history::{History, HistoryConfig};
@@ -18,6 +19,7 @@ const USAGE: &str =
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --check FILE
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --analyze FILE
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
+       rcrs --tutorial [beginner | experienced]
        rcrs --init
        rcrs --import-zsh-history FILE
        rcrs --help | --version";
@@ -135,6 +137,13 @@ fn options<'a>(
 }
 
 fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
+    if let [command, arguments @ ..] = args
+        && command == "--tutorial"
+    {
+        return tutorial::stdio(arguments, None)
+            .map(|()| 0)
+            .map_err(|error| (1, error));
+    }
     if args.first().is_some_and(|arg| arg == "--init") {
         if args.len() != 1 {
             return Err((2, "--init takes no arguments".into()));

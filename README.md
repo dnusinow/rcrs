@@ -26,6 +26,14 @@ to change directories and save your current location, `popd` to return,
 and `dirs` to print the directory stack. In an empty interactive prompt,
 Alt-Left and Alt-Right walk the history of visited directories.
 
+## Learn rcrs
+
+Run `tutorial` at the rcrs prompt or `rcrs --tutorial` from another shell.
+Choose a path for your first time at the command line or for switching
+from another shell. Each path includes runnable exercises, hints, and
+solutions. An optional AI coach answers questions, drafts rcrs code, and
+proposes personalized exercises. [Tutorial and coach setup](docs/tutorial.md)
+
 ## Interactive configuration
 
 See the [daily-driver trial guide](docs/specs/trial.md) to try rcrs alongside
