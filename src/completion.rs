@@ -576,17 +576,13 @@ impl Registry {
                 &mut matches,
             );
         }
-        if matches.is_empty()
-            && ctx.position == Position::Argument
-            && (allow_dynamic || !catalog::is_dynamic(&ctx))
-        {
-            collect(
-                catalog::candidates(&ctx, env, home_path),
-                &ctx,
-                &mut matches,
-            );
+        let mut fallback = true;
+        if matches.is_empty() && ctx.position == Position::Argument {
+            let output = catalog::candidates(&ctx, env, home_path, allow_dynamic);
+            collect(output.candidates, &ctx, &mut matches);
+            fallback = output.fallback;
         }
-        if matches.is_empty() {
+        if matches.is_empty() && fallback {
             let candidates = match ctx.position {
                 Position::Variable => names(env.variables.iter()),
                 Position::Command if !ctx.prefix.contains('/') => commands(env),

@@ -6,17 +6,19 @@ fn unix-variant {
         option=--version
         if (~ $comp_utility find) option=-version
         comp_env='LC_ALL=C'
-        for (line in words{comp-run line $program $option}) {
-            switch ($line) {
-            case *'(GNU coreutils)'* *'(GNU findutils)'* *'(GNU grep)'* *'(GNU sed)'*
-                variant=gnu
-            case *'BSD grep'*
-                variant=bsd
+        if (~ $comp_probe yes) {
+            for (line in words{comp-run line $program $option}) {
+                switch ($line) {
+                case *'(GNU coreutils)'* *'(GNU findutils)'* *'(GNU grep)'* *'(GNU sed)'*
+                    variant=gnu
+                case *'BSD grep'*
+                    variant=bsd
+                }
             }
         }
 
         # Apply OS-specific options only to a utility selected from the system directories.
-        if (~ $variant portable && ~ $program /bin/^$comp_utility /usr/bin/^$comp_utility) {
+        if (! ~ $variant gnu && ~ $program /bin/^$comp_utility /usr/bin/^$comp_utility) {
             switch ($comp_os) {
             case macos
                 variant=macos
@@ -27,225 +29,6 @@ fn unix-variant {
     }
 }
 
-fn unix-color-values {
-    for (mode in always auto never) comp-group colors $1^$mode
-}
-
-# Once find starts an embedded command, these are its arguments until the
-# terminator. Leave them to ordinary fallback.
-if (~ $comp_utility find) {
-    pending=''
-    executing=no
-    previous=''
-    for (arg in $comp_args) {
-        if (~ $executing yes) {
-            if (~ $arg ';' || { ~ $arg '+' && ~ $previous '{}' }) executing=no
-        }
-        if not {
-            if (! ~ $pending '') pending=''
-            if not {
-                switch ($arg) {
-                case -exec -execdir -ok -okdir
-                    executing=yes
-                case -type -xtype
-                    pending=type
-                case -name -iname -path -ipath -regex -iregex -atime -mtime -links -newer -perm \
-                    -size -user -group -inum -maxdepth -mindepth -regextype -f -D
-                    pending=value
-                }
-            }
-        }
-        previous=$arg
-    }
-    if (~ $executing yes) exit 0
-    if (~ $pending type) {
-        comp-item b types 'Block device' space
-        comp-item c types 'Character device' space
-        comp-item d types Directory space
-        comp-item f types 'Regular file' space
-        comp-item l types 'Symbolic link' space
-        comp-item p types 'Named pipe' space
-        comp-item s types Socket space
-        exit 0
-    }
-    if (! ~ $pending '') exit 0
-}
-
-if (! ~ $comp_prefix -*) exit 0
-for (arg in $comp_args) {
-    if (~ $arg --) exit 0
-}
 unix-variant
-
-switch ($comp_utility) {
-case ls
-    comp-item -a options 'Include hidden entries' space
-    comp-item -d options 'List directory entries themselves' space
-    comp-item -l options 'Use the long listing format' space
-    comp-item -R options 'List subdirectories recursively' space
-    comp-item -t options 'Sort by modification time' space
-    comp-group options -1 -A -C -F -H -L -S -f -g -h -i -k -m -n -o -p -q -r -s -u -x
-    if (~ $variant macos bsd) {
-        comp-item -G options 'Colorize the listing' space
-        comp-item -D options 'Format timestamps with strftime' space
-        comp-group options -B -P -T -W -w
-    }
-    if (~ $variant macos) comp-group options '-@' -e -O
-    if (~ $variant gnu) {
-        comp-item --sort options 'Choose a sort key' space
-        comp-item --color options 'Colorize the listing' space
-        comp-group options --all --almost-all --classify --directory --format --group-directories-first \
-            --human-readable --indicator-style --recursive --reverse --time --time-style
-        if (~ $comp_prefix '--sort='*) {
-            for (key in name none size time version extension) comp-group 'sort keys' '--sort='^$key
-        }
-    }
-    if (~ $variant gnu macos bsd && ~ $comp_prefix '--color='*) unix-color-values '--color='
-case cp
-    comp-item -R options 'Copy directories recursively' space
-    comp-item -p options 'Preserve file attributes' space
-    comp-group options -H -L -P -f -i -n -v
-    if (~ $variant macos) comp-item -c options 'Attempt a copy-on-write clone' space
-    if (~ $variant macos bsd) comp-group options -a -l -s -x
-    if (~ $variant gnu) {
-        comp-item --archive options 'Copy recursively and preserve attributes' space
-        comp-item --target-directory options 'Copy sources into the specified directory' space
-        comp-group options -a -d -l -r -s -t -u -x --attributes-only --backup --force --interactive \
-            --no-clobber --no-target-directory --one-file-system --preserve --recursive --reflink \
-            --remove-destination --sparse --update --verbose
-        if (~ $comp_prefix '--reflink='*) {
-            for (mode in always auto never) comp-group modes '--reflink='^$mode
-        }
-    }
-case mv
-    comp-item -i options 'Prompt before overwriting' space
-    comp-group options -f -n -v
-    if (~ $variant gnu) comp-group options -b -t -u --backup --force --interactive --no-clobber \
-        --no-target-directory --strip-trailing-slashes --target-directory --update --verbose
-case rm
-    comp-item -i options 'Prompt before each removal' space
-    comp-item -r options 'Remove directory trees recursively' space
-    comp-group options -R -f -v
-    if (~ $variant gnu) comp-group options -I -d --dir --force --interactive --one-file-system \
-        --preserve-root --recursive --verbose
-    if (~ $variant macos bsd) comp-group options -d -W
-case mkdir
-    comp-item -p options 'Create missing parent directories' space
-    comp-item -m options 'Set initial permissions' space
-    comp-group options -v
-    if (~ $variant gnu) comp-group options --mode --parents --verbose
-case cat
-    comp-item -n options 'Number output lines' space
-    comp-group options -b -e -s -t -u -v
-    if (~ $variant gnu) comp-group options -A -E -T --number --number-nonblank --show-all \
-        --show-ends --show-nonprinting --show-tabs --squeeze-blank
-case grep
-    comp-item -e options 'Supply a search pattern' space
-    comp-item -f options 'Read patterns from a file' space
-    comp-group options -A -B -C -E -F -G -H -L -R -c -h -i -l -m -n -o -q -r -s -v -w -x
-    if (~ $variant gnu macos bsd) {
-        comp-group options --binary-files --color --context --line-buffered --null
-        if (~ $comp_prefix '--color='*) unix-color-values '--color='
-    }
-    if (~ $variant gnu) comp-group options -P -a -b -z --exclude --exclude-dir --extended-regexp \
-        --files-with-matches --fixed-strings --ignore-case --include --invert-match --line-number \
-        --perl-regexp --recursive --regexp --word-regexp
-case find
-    comp-item -name predicates 'Match the filename against a pattern' space
-    comp-item -type predicates 'Match a file type' space
-    comp-item -exec actions 'Run a command for matching paths' space
-    comp-item -print actions 'Print matching paths' space
-    comp-group options -H -L -P
-    comp-group predicates -atime -depth -group -links -mtime -newer -perm -prune -size -user -xdev -a -o
-    if (~ $variant gnu macos bsd) {
-        comp-group predicates -empty -iname -inum -ipath -iregex -maxdepth -mindepth -path -regex
-        comp-group actions -delete -execdir -print0
-    }
-    if (~ $variant gnu) comp-group options -D -O -quit -regextype -version --version --help
-    if (~ $variant macos bsd) comp-group options -E -X -d -f -s -x
-case sed
-    comp-item -e options 'Add an editing expression' space
-    comp-item -f options 'Read expressions from a file' space
-    comp-item -n options 'Suppress default output' space
-    comp-group options -E
-    if (~ $variant gnu) {
-        comp-group options -i -r -s -u -z --expression --file --quiet --regexp-extended \
-            --sandbox --separate --unbuffered --zero-terminated
-        comp-item --in-place options 'Edit files in place, optionally keeping a backup' space
-    }
-    if (~ $variant macos bsd) {
-        comp-item -i options 'Edit in place using the supplied backup suffix' space
-        comp-group options -a -l -u
-    }
-    if (~ $variant macos) comp-group options -H -I
-case sort
-    comp-item -k options 'Choose a field as the sort key' space
-    comp-item -o options 'Write to a file' space
-    comp-group options -b -c -d -f -i -m -n -r -t -u
-    if (~ $variant gnu macos bsd) comp-group options -C -M -S -T -V -g -h -s -z
-    if (~ $variant gnu) comp-group options --check --general-numeric-sort --human-numeric-sort \
-        --key --merge --numeric-sort --output --parallel --reverse --stable --unique --version-sort
-case head
-    comp-item -n options 'Set the number of lines' space
-    comp-group options -c
-    if (~ $variant gnu) comp-group options -q -v -z --bytes --lines --quiet --verbose --zero-terminated
-case tail
-    comp-item -f options 'Follow appended output' space
-    comp-item -n options 'Set the number of lines' space
-    comp-group options -F -c -q -v
-    if (~ $variant macos bsd) comp-group options -b -r
-    if (~ $variant gnu) {
-        comp-group options -s -z --bytes --follow --lines --pid --quiet --retry --sleep-interval \
-            --verbose --zero-terminated
-        if (~ $comp_prefix '--follow='*) comp-group modes '--follow=name' '--follow=descriptor'
-    }
-case wc
-    comp-item -l options 'Count lines' space
-    comp-group options -c -m -w
-    if (~ $variant gnu macos bsd) comp-group options -L
-    if (~ $variant gnu) comp-group options --bytes --chars --lines --max-line-length --words
-case du
-    comp-item -s options 'Show one total per operand' space
-    comp-group options -H -L -a -k -x
-    if (~ $variant gnu macos bsd) comp-group options -P -c -d -h -m
-    if (~ $variant gnu) comp-group options --apparent-size --block-size --exclude --human-readable \
-        --max-depth --one-file-system --summarize --total
-    if (~ $variant macos bsd) comp-group options -I -g
-case df
-    comp-item -k options 'Report sizes in 1024-byte blocks' space
-    comp-group options -P
-    if (~ $variant gnu macos bsd) comp-group options -H -h -i
-    if (~ $variant macos bsd) comp-group options -T -a -g -l -m -n
-    if (~ $variant gnu) comp-group options -B -T -a -l -t -x --block-size --exclude-type \
-        --human-readable --inodes --local --output --portability --total --type
-case chmod
-    comp-item -R options 'Change permissions recursively' space
-    if (~ $variant gnu) comp-group options -c -f -v --changes --quiet --recursive --reference --verbose
-    if (~ $variant macos bsd) comp-group options -H -L -P -f -h -v
-    if (~ $variant macos) comp-group options -C -E -N -a
-case ln
-    comp-item -s options 'Create symbolic links' space
-    comp-group options -L -P -f
-    if (~ $variant gnu) comp-group options -b -i -n -r -t -v --backup --force --interactive \
-        --relative --symbolic --target-directory --verbose
-    if (~ $variant macos bsd) comp-group options -F -h -i -n -v
-case touch
-    comp-item -r options 'Copy timestamps from a reference file' space
-    comp-group options -a -c -m -t
-    if (~ $variant gnu) comp-group options -d -h --date --no-create --no-dereference --reference --time
-    if (~ $variant macos bsd) comp-group options -A -h
-case cut
-    comp-item -d options 'Choose the field delimiter' space
-    comp-group options -b -c -f -n -s
-    if (~ $variant gnu) comp-group options -z --bytes --characters --complement --delimiter \
-        --fields --only-delimited --output-delimiter --zero-terminated
-case uniq
-    comp-item -c options 'Prefix lines with occurrence counts' space
-    comp-group options -d -f -s -u
-    if (~ $variant gnu macos bsd) comp-group options -i
-    if (~ $variant gnu) comp-group options -D -w -z --all-repeated --count --ignore-case \
-        --repeated --skip-chars --skip-fields --unique --zero-terminated
-}
-
-if (~ $variant gnu && ! ~ $comp_utility find) comp-group options --help --version
+comp-unix-options $comp_utility $variant
 exit 0

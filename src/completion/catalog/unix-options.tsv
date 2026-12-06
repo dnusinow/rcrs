@@ -1,0 +1,918 @@
+# Option data adapted from Zsh 5.9 Unix completions. See ZSH-LICENSE.
+# Variant(s)	Option	Arity	Repeatable	Exclusions	Argument completion	Description
+
+[cat]
+gnu	--help	flag				display help and exit
+gnu	--number	flag		-n		number all output lines
+gnu	--number-nonblank	flag		-b -n --number		number nonempty output lines, overrides -n
+gnu	--show-all	flag		-A		equivalent to -vET
+gnu	--show-ends	flag		-E		display $ at end of each line
+gnu	--show-nonprinting	flag		-v		use ^ and M- notation, except for LFD and TAB
+gnu	--show-tabs	flag		-T		display TAB characters as ^I
+gnu	--squeeze-blank	flag		-s		suppress repeated empty output lines
+gnu	--version	flag				output version information and exit
+gnu	-A	flag		--show-all		equivalent to -vET
+gnu	-E	flag		--show-ends		display $ at end of each line
+gnu	-T	flag		--show-tabs		display TAB characters as ^I
+gnu	-b	flag		--number-nonblank -n --number		number nonempty output lines, overrides -n
+macos,bsd	-b	flag		-n		number non-blank output lines
+gnu	-e	flag				equivalent to -vE
+macos,bsd	-e	flag		-v		display $ at the end of each line (implies -v)
+bsd	-l	flag				set a lock on the stdout file descriptor
+macos,bsd,portable	-n	flag				number all output lines
+gnu	-n	flag		--number		number all output lines
+macos,bsd	-s	flag				squeeze multiple blank lines into one
+gnu	-s	flag		--squeeze-blank		suppress repeated empty output lines
+gnu	-t	flag				equivalent to -vT
+macos,bsd	-t	flag		-v		display tab as ^I (implies -v)
+macos,bsd,portable	-u	flag				do not buffer output
+gnu	-u	flag				ignored
+macos,bsd	-v	flag				display non-printing chars as ^X or M-a
+gnu	-v	flag		--show-nonprinting		use ^ and M- notation, except for LFD and TAB
+
+[chmod]
+gnu	--changes	flag		-v --verbose -c		report changes made
+gnu	--help	flag				display help information
+gnu	--no-preserve-root	flag		--preserve-root		don't treat / specially (default)
+gnu	--preserve-root	flag		--no-preserve-root		fail to operate recursively on /
+gnu	--quiet	flag		-f --silent		suppress most error messages
+gnu	--recursive	flag		-R		change files and directories recursively
+gnu	--reference	required			@paths	copy permissions of specified file
+gnu	--silent	flag		-f --quiet		suppress most error messages
+gnu	--verbose	flag		-v -c --changes		output a diagnostic for every file processed
+gnu	--version	flag				display version information
+macos	-C	flag				return false if any specified files have ACLs
+macos	-E	flag				read ACL info from stdin as sequential list of ACEs
+macos,bsd	-H	flag		-L -P		follow symlinks on the command line
+macos	-I	flag				remove all inherited entries from specified files' ACLs
+macos,bsd	-L	flag		-H -P		follow all symlinks
+macos	-N	flag				remove ACLs from specified files
+macos,bsd	-P	flag		-H -L		do not follow symlinks (default)
+macos,bsd,portable	-R	flag				change files and directories recursively
+gnu	-R	flag		--recursive		change files and directories recursively
+gnu	-c	flag		-v --verbose --changes		report changes made
+macos,bsd,portable	-f	flag				suppress most error messages
+gnu	-f	flag		--silent --quiet		suppress most error messages
+macos,bsd	-h	flag				operate on symlinks themselves
+macos	-i	flag				remove inherited bit from all entries in specified files' ACLs
+macos,bsd	-v	flag				output a diagnostic for every file processed
+gnu	-v	flag		--verbose -c --changes		output a diagnostic for every file processed
+
+[cp]
+gnu	--archive	flag		-a		archive mode, same as -dR --preserve=all
+gnu	--attributes-only	flag				don't copy file data, just attributes
+gnu	--backup	optional		-b	none off numbered t existing nil simple never	backup each destination file
+gnu	--context	optional		-Z	@value	set destination SELinux security context
+gnu	--copy-contents	flag				copy contents of special files when recursive
+gnu	--dereference	flag		-L		always follow symbolic links
+gnu	--force	flag		-f		remove and retry for destinations that cannot be opened
+gnu	--help	flag				Show usage
+gnu	--interactive	flag		-i -n --no-clobber		prompt before overwrite
+gnu	--link	flag		-l		link files instead of copying
+gnu	--no-clobber	flag		-n -i --interactive		don't overwrite an existing file
+gnu	--no-dereference	flag		-P		never follow symbolic links
+gnu	--no-preserve	required			@comma mode ownership timestamps links context xattr all	don't preserve specified attributes
+gnu	--no-target-directory	flag		-T		treat DEST as a normal file
+gnu	--one-file-system	flag		-x		stay on this file system
+gnu	--parents	flag				append source path to target directory
+gnu	--preserve	optional			@comma mode ownership timestamps links context xattr all	preserve specified attributes
+gnu	--recursive	flag		-R -r		copy directories recursively
+gnu	--reflink	optional			always auto never	Control copy-on-write cloning
+gnu	--remove-destination	flag				remove each existing destination file before attempting to open it
+gnu	--sparse	required			auto always never	control creation of sparse files
+gnu	--strip-trailing-slashes	flag				remove any trailing slashes from each source argument
+gnu	--suffix	required		-S	@value	override the usual backup suffix
+gnu	--symbolic-link	flag		-s		make symbolic links instead of copies of non-directories
+gnu	--target-directory	required		-t	@directories	copy all source arguments into target directory
+gnu	--update	flag		-u		copy only when source is newer than destination or destination is missing
+gnu	--verbose	flag		-v		explain what is being done
+gnu	--version	flag				Show version information
+gnu	-H	flag				follow command-line symbolic links
+macos,bsd,portable	-H	flag		-L -P		follow symlinks on the command line in recursive mode
+gnu	-L	flag		--dereference		always follow symbolic links
+macos,bsd,portable	-L	flag		-H -P		follow all symlinks in recursive mode
+gnu	-P	flag		--no-dereference		never follow symbolic links
+macos,bsd,portable	-P	flag		-H -L		do not follow symlinks in recursive mode (default)
+macos,bsd,portable	-R	flag				copy directories recursively
+gnu	-R	flag		-r --recursive		copy directories recursively
+gnu	-S	required		--suffix	@value	override the usual backup suffix
+gnu	-T	flag		--no-target-directory		treat DEST as a normal file
+macos	-X	flag				don't copy extended attributes or resource forks
+gnu	-Z	flag		--context		set destination SELinux security context
+macos,bsd	-a	flag				archive mode, same as -RpP
+gnu	-a	flag		--archive		archive mode, same as -dR --preserve=all
+gnu	-b	flag		--backup		backup
+macos	-c	flag				Attempt a copy-on-write clone
+gnu	-d	flag				same as --no-dereference --preserve=links
+gnu	-f	flag		--force		remove and retry for destinations that cannot be opened
+macos,bsd,portable	-f	flag		-i -n		force overwriting existing file
+gnu	-i	flag		--interactive -n --no-clobber		prompt before overwrite
+macos,bsd,portable	-i	flag		-f -n		confirm before overwriting existing file
+macos	-l	flag				Create hard links
+bsd	-l	flag				link files instead of copying
+gnu	-l	flag		--link		link files instead of copying
+gnu	-n	flag		--no-clobber -i --interactive		don't overwrite an existing file
+macos,bsd	-n	flag		-f -i		don't overwrite existing file
+macos,bsd,portable	-p	flag				preserve timestamps, mode, owner, flags, ACLs, and extended attributes
+gnu	-p	flag				same as --preserve=mode,ownership,timestamps
+gnu	-r	flag		-R --recursive		copy directories recursively
+macos	-s	flag				Create symbolic links
+bsd	-s	flag				make symbolic links instead of copies of non-directories
+gnu	-s	flag		--symbolic-link		make symbolic links instead of copies of non-directories
+gnu	-t	required		--target-directory	@directories	copy all source arguments into target directory
+gnu	-u	flag		--update		copy only when source is newer than destination or destination is missing
+macos,bsd	-v	flag				show file names as they are copied
+gnu	-v	flag		--verbose		explain what is being done
+bsd	-x	flag				don't traverse file systems
+gnu	-x	flag		--one-file-system		stay on this file system
+
+[cut]
+gnu	--bytes	required		-b	@value	select only specified bytes
+gnu	--characters	required		-c	@value	select only specified characters
+gnu	--complement	flag				negate the set of selected bytes, characters or fields
+gnu	--delimiter	required		-d	@value	use alternate field delimiter
+gnu	--fields	required		-f	@value	select only specified fields
+gnu	--help	flag				display help information
+gnu	--only-delimited	flag		-s		suppress lines with no delimiters
+gnu	--output-delimiter	required			@value	use specified string as the output delimiter
+gnu	--version	flag				output version information
+macos,bsd,portable	-b	required			@value	select only specified bytes
+gnu	-b	required		--bytes	@value	select only specified bytes
+macos,bsd,portable	-c	required			@value	select only specified characters
+gnu	-c	required		--characters	@value	select only specified characters
+gnu	-d	required		--delimiter	@value	use alternate field delimiter
+macos,bsd,portable	-d	required		-w	@value	use alternate field delimiter
+macos,bsd,portable	-f	required			@value	select only specified fields
+gnu	-f	required		--fields	@value	select only specified fields
+macos,bsd,portable	-n	flag				do not split multi-byte characters
+macos,bsd,portable	-s	flag				suppress lines with no delimiters
+gnu	-s	flag		--only-delimited		suppress lines with no delimiters
+bsd	-w	flag		-d		use whitespace as the delimiter
+
+[df]
+bsd	-,	flag				separate thousands
+gnu	--all	flag		-a		include dummy file systems
+gnu	--block-size	required			@value	specify block size
+gnu	--direct	flag				show statistics for a file instead of mount point
+gnu	--exclude-type	required	yes		@fstypes	exclude file systems of specified type
+gnu	--help	flag				display help and exit
+gnu	--human-readable	flag				print sizes in human readable format
+gnu	--inodes	flag				list inode information instead of block usage
+bsd	--libxo	flag				generate output via libxo
+gnu	--local	flag		-l		limit listing to local file systems
+gnu	--no-sync	flag		--sync		do not invoke sync before getting usage info (default)
+gnu	--output	optional			@comma source fstype itotal iused iavail ipcent size used avail pcent file target	output all or specified fields
+gnu	--portability	flag				use the POSIX output format
+gnu	--print-type	flag		-T		print file system type
+gnu	--si	flag				human readable format, but use powers of 1000 not 1024
+bsd	--si	flag		-b -g -H -h -k -m		human-readable output (base 10)
+gnu	--sync	flag		--no-sync		invoke sync before getting usage info
+gnu	--total	flag				produce a grand total
+gnu	--type	required	yes		@fstypes	limit listing to file systems of specified type
+gnu	--version	flag				output version information and exit
+gnu	-B	required			@value	specify block size
+gnu	-H	flag				human readable format, but use powers of 1000 not 1024
+macos,bsd	-H	flag		-b -g -h -k -m --si		human-readable output (base 10)
+portable	-P	flag				POSIX compliant output
+gnu	-P	flag				use the POSIX output format
+macos,bsd	-P	flag		-G -i		POSIX compliant output
+bsd	-T	flag				include file system type
+gnu	-T	flag		--print-type		print file system type
+macos	-T	required			@fstypes	only display file systems of specified types
+macos,bsd	-a	flag				show all mount points
+gnu	-a	flag		--all		include dummy file systems
+macos,bsd	-b	flag		-g -H -h -k -m --si		use 512-byte blocks (default)
+macos,bsd	-c	flag				display a grand total
+macos,bsd	-g	flag		-b -H -h -k -m --si		use 1024^3-byte blocks
+gnu	-h	flag				print sizes in human readable format
+macos,bsd	-h	flag		-b -g -H -k -m --si		human-readable output (base 2)
+gnu	-i	flag				list inode information instead of block usage
+macos,bsd	-i	flag		-G -P		include inode usage statistics (default)
+portable	-k	flag				Use 1024-byte blocks
+gnu	-k	flag				like --block-size=1K
+macos,bsd	-k	flag		-b -g -H -h -m --si		use 1024-byte blocks
+macos,bsd	-l	flag				only display locally-mounted file systems
+gnu	-l	flag		--local		limit listing to local file systems
+macos,bsd	-m	flag		-b -g -H -h -k --si		use 1024*1024-byte blocks
+macos,bsd	-n	flag				use previously obtained statistics
+portable	-t	flag				include total allocated-space figures in the output
+bsd	-t	required			@fstypes	only display file systems of specified types
+gnu	-t	required	yes		@fstypes	limit listing to file systems of specified type
+gnu	-x	required	yes		@fstypes	exclude file systems of specified type
+
+[du]
+gnu	--all	flag		-a -s --summarize		write counts for all files
+gnu	--apparent-size	flag				print apparent sizes rather than disc usage
+gnu	--block-size	required		-B -k	@value	specify block size
+gnu	--bytes	flag		-B --block-size -k --apparent-size -b		equivalent to --apparent-size --block-size=1
+gnu	--count-links	flag		-l		count sizes many times if hard linked
+gnu	--dereference	flag		-L -H -D --dereference-args -P --no-dereference		dereference all symlinks
+gnu	--dereference-args	flag		-H -D -L --dereference -P --no-dereference		dereference arguments that are symlinks
+gnu	--exclude	required	yes		@value	exclude files matching pattern
+gnu	--exclude-from	required	yes		@paths	exclude files matching any pattern in file
+gnu	--files0-from	required			@paths	use NUL-terminated list of files from file
+gnu	--help	flag				display help information
+gnu	--human-readable	flag		-h -H --si		print sizes in human readable format
+gnu	--inodes	flag				list inode usage information instead of block usage
+gnu	--max-depth	required		-s --summarize -d	@value	maximum levels to recurse
+gnu	--no-dereference	flag		-H -D --dereference-args -L --dereference -P		do not dereference any symlinks
+gnu	--null	flag		-0		end each output line with NUL instead of newline
+gnu	--one-file-system	flag		-x		skip directories on different filesystems
+gnu	--separate-dirs	flag		-S		do not include size of subdirectories
+gnu	--si	flag		-h --human-readable		human readable form using powers of 1000
+gnu	--summarize	flag		-s --max-depth -d -a --all		only report total for each argument
+gnu	--threshold	required		-t	@value	report only entries for which size exceeds threshold
+gnu	--time	required			atime access use ctime status	show time of last modification of any file in the directory
+gnu	--time-style	required			@value	show times using given style, +FORMAT for strftime formatted args
+gnu	--total	flag		-c		produce a grand total
+gnu	--version	flag				display version information
+gnu	-0	flag		--null		end each output line with NUL instead of newline
+macos	-A	flag				Report apparent size
+bsd	-A	flag				apparent size instead of usage
+gnu	-B	required		--block-size -k	@value	specify block size
+bsd	-B	required		-h -k -m -g	@value	block size
+gnu	-D	flag		-H --dereference-args -L --dereference -P --no-dereference		dereference arguments that are symlinks
+gnu	-H	flag		-D --dereference-args -L --dereference -P --no-dereference		dereference arguments that are symlinks
+macos,bsd	-H	flag		-L -P		follow symlinks on the command line
+macos,bsd	-I	required	yes		@value	ignore files/directories matching specified mask
+gnu	-L	flag		--dereference -H -D --dereference-args -P --no-dereference		dereference all symlinks
+macos,bsd,portable	-L	flag		-H -P		follow all symlinks
+gnu	-P	flag		-H -D --dereference-args -L --dereference --no-dereference		do not dereference any symlinks
+macos,bsd	-P	flag		-H -L		do not follow symlinks (default)
+gnu	-S	flag		--separate-dirs		do not include size of subdirectories
+gnu	-X	required	yes		@paths	exclude files matching any pattern in file
+gnu	-a	flag		--all -s --summarize		write counts for all files
+macos,bsd,portable	-a	flag		-s -d		report sizes for all files, not just directories
+gnu	-b	flag		-B --block-size -k --apparent-size --bytes		equivalent to --apparent-size --block-size=1
+macos,bsd	-c	flag				display grand total
+gnu	-c	flag		--total		produce a grand total
+macos,bsd	-d	required		-a -s	@value	display entry for directories up to specified depth
+gnu	-d	required		-s --summarize --max-depth	@value	maximum levels to recurse
+macos,bsd	-g	flag		-h -k -m -B		use block size of 1G-byte
+gnu	-h	flag		--human-readable -H --si		print sizes in human readable format
+macos,bsd	-h	flag		-k -m -g -B		human readable output
+gnu	-k	flag		-B --block-size		use block size of 1k
+macos,bsd,portable	-k	flag		-h -m -g -B		use block size of 1K-byte
+bsd	-l	flag				count sizes many times if hard linked
+gnu	-l	flag		--count-links		count sizes many times if hard linked
+gnu	-m	flag		-B --block-size		use block size of 1M
+macos,bsd	-m	flag		-h -k -g -B		use block size of 1M-byte
+bsd	-n	flag				ignore files and directories with nodump flag set
+macos,bsd,portable	-r	flag				notify about unreadable files/directories
+gnu	-s	flag		--summarize --max-depth -d -a --all		only report total for each argument
+macos,bsd,portable	-s	flag		-a -d		only report total for each argument
+bsd	-t	required			@value	report only entries for which size exceeds threshold
+gnu	-t	required		--threshold	@value	report only entries for which size exceeds threshold
+macos,bsd	-x	flag				skip directories on different filesystems
+gnu	-x	flag		--one-file-system		skip directories on different filesystems
+
+[find]
+gnu	--help	flag				Show usage
+gnu	--version	flag				Show version information
+gnu,macos,bsd	-Bmin	required	yes		@value	-
+gnu,macos,bsd	-Bnewer	required	yes		@paths	-
+gnu,macos,bsd	-Btime	required	yes		@value	-
+gnu	-D	required			exec opt rates search stat time tree all help	print diagnostics
+macos,bsd	-E	flag				use extended regular expressions with -regex/-iregex
+gnu,macos,bsd,portable	-H	flag		-L -P		only follow symlinks when resolving command-line arguments
+gnu,macos,bsd,portable	-L	flag		-H -P		follow symlinks
+gnu	-O	required			1 2 3	enable query optimisation
+gnu,macos,bsd	-P	flag		-H -L		never follow symlinks
+macos,bsd	-X	flag				warn if filename contains characters special to xargs
+gnu,macos,bsd,portable	-a	flag	yes			-
+macos,bsd	-acl	flag	yes			-
+gnu,macos,bsd	-amin	required	yes		@value	-
+gnu,macos,bsd	-and	flag	yes			-
+gnu,macos,bsd	-anewer	required	yes		@paths	-
+gnu,macos,bsd,portable	-atime	required	yes		@value	-
+gnu,macos,bsd	-cmin	required	yes		@value	-
+gnu,macos,bsd	-cnewer	required	yes		@paths	-
+gnu	-context	required	yes		@value	-
+gnu,macos,bsd,portable	-ctime	required	yes		@value	-
+gnu,macos,bsd	-d	flag				depth first traversal
+gnu	-daystart	flag	yes			-
+gnu,macos,bsd	-delete	flag	yes			-
+gnu,macos,bsd,portable	-depth	flag	yes			-
+gnu,macos,bsd	-empty	flag	yes			-
+gnu,macos,bsd,portable	-exec	required	yes		@command	Run a command for matching paths
+gnu,macos,bsd	-execdir	required	yes		@command	Run a command for matching paths
+gnu	-executable	flag	yes			-
+macos,bsd	-f	required			@directories	specify file hierarchy to traverse
+gnu,macos,bsd	-false	flag	yes			-
+macos,bsd	-flags	required	yes		@value	-
+gnu	-fls	required	yes		@paths	-
+gnu,macos,bsd,portable	-follow	flag	yes			-
+gnu	-fprint	required	yes		@paths	-
+gnu	-fprint0	required	yes		@paths	-
+gnu	-fprintf	required	yes		@value	-
+gnu,macos,bsd,portable	-fstype	required	yes		@fstypes	-
+gnu,macos,bsd	-gid	required	yes		@value	-
+gnu,macos,bsd,portable	-group	required	yes		@groups	Match a file by group
+gnu	-help	flag				-
+gnu,macos,bsd	-ignore_readdir_race	flag	yes			-
+gnu,macos,bsd	-ilname	required	yes		@value	-
+gnu,macos,bsd	-iname	required	yes		@value	-
+gnu,macos,bsd,portable	-inum	required	yes		@value	-
+gnu,macos,bsd	-ipath	required	yes		@value	-
+gnu,macos,bsd	-iregex	required	yes		@value	-
+gnu,macos,bsd	-iwholename	required	yes		@value	-
+gnu,macos,bsd,portable	-links	required	yes		@value	-
+gnu,macos,bsd	-lname	required	yes		@value	-
+gnu,macos,bsd,portable	-ls	flag	yes			-
+macos	-maxdepth	required			@value	Limit the traversal depth
+gnu,bsd	-maxdepth	required	yes		@value	-
+macos	-mindepth	required			@value	Skip results above the specified depth
+gnu,bsd	-mindepth	required	yes		@value	-
+gnu,macos,bsd	-mmin	required	yes		@value	-
+gnu,macos,bsd	-mnewer	required	yes		@paths	-
+gnu,macos,bsd	-mount	flag	yes			-
+gnu,macos,bsd,portable	-mtime	required	yes		@value	-
+gnu,macos,bsd,portable	-name	required	yes		@value	-
+gnu,macos,bsd,portable	-newer	required	yes		@paths	-
+gnu,macos,bsd,portable	-nogroup	flag	yes			-
+gnu,macos,bsd	-noignore_readdir_race	flag	yes			-
+gnu,macos,bsd	-noleaf	flag	yes			-
+gnu,macos,bsd	-not	flag	yes			-
+gnu,macos,bsd,portable	-nouser	flag	yes			-
+gnu	-nowarn	flag	yes			-
+gnu,macos,bsd,portable	-o	flag	yes			-
+gnu,macos,bsd,portable	-ok	required	yes		@command	Run a command for matching paths
+gnu,macos,bsd	-okdir	required	yes		@command	Run a command for matching paths
+gnu,macos,bsd	-or	flag	yes			-
+gnu,macos,bsd	-path	required	yes		@value	-
+gnu,macos,bsd,portable	-perm	required	yes		@modes	Match file permissions
+gnu,macos,bsd,portable	-print	flag	yes			-
+gnu,macos,bsd	-print0	flag	yes			-
+gnu	-printf	required	yes		@value	-
+gnu,macos,bsd,portable	-prune	flag	yes			-
+gnu,bsd	-quit	flag	yes			-
+gnu	-readable	flag	yes			-
+gnu,macos,bsd	-regex	required	yes		@value	-
+gnu	-regextype	required			help findutils-default awk egrep ed emacs gnu-awk grep posix-awk posix-basic posix-egrep posix-extended posix-minimal-basic sed	-
+macos,bsd	-s	flag				traverse directories in sorted order
+gnu,macos,bsd	-samefile	required	yes		@paths	-
+gnu,macos,bsd,portable	-size	required	yes		@value	-
+bsd	-sparse	flag	yes			-
+gnu,macos,bsd	-true	flag	yes			-
+gnu,macos,bsd,portable	-type	required	yes		@types	Match a file type
+gnu,macos,bsd	-uid	required	yes		@value	-
+gnu	-used	required	yes		@value	-
+gnu,macos,bsd,portable	-user	required	yes		@users	Match a file by user
+gnu	-version	flag				-
+gnu	-warn	flag	yes			-
+gnu,macos,bsd	-wholename	required	yes		@value	-
+gnu	-writable	flag	yes			-
+macos,bsd	-x	flag				don't span filesystems
+macos	-xattr	flag	yes			-
+macos	-xattrname	required	yes		@value	-
+gnu	-xautofs	flag	yes			-
+gnu,macos,bsd,portable	-xdev	flag	yes			-
+gnu	-xtype	required	yes		@types	Match the file type after following links
+
+[grep]
+gnu,macos,bsd	--after-context	required		-A	@value	specify lines of trailing context
+gnu,macos,bsd	--basic-regexp	flag		--extended-regexp --fixed-strings --perl-regexp -E -F -G -P		use basic regular expression
+gnu,macos,bsd	--before-context	required		-B	@value	specify lines of leading context
+gnu,macos,bsd	--binary-files	required		--text -a -I	binary without-match text	specify type to assume for binary files
+gnu,macos,bsd	--byte-offset	flag		-b -c		print the byte offset with output lines
+macos	--bz2decompress	flag		-Z --decompress -J		decompress bzip2'ed input before searching
+gnu,macos,bsd	--color	optional		--colour	always never auto	distinguish matching string
+gnu,macos,bsd	--colour	optional		--color	always never auto	distinguish matching string
+bsd	--context	optional		-C	@value	specify lines of context
+gnu,macos	--context	required		-C	@value	specify lines of context
+gnu,macos,bsd	--count	flag		-c --byte-offset -b --line-number -n		only print a count of matching lines
+macos	--decompress	flag		-Z -J --bz2decompress		decompress gzip'ed input before searching
+gnu	--dereference-recursive	flag		--recursive -r -R -d --directories		recurse subdirectories, following symlinks
+gnu,macos,bsd	--devices	required		-D	read skip	specify handling of devices, FIFOs and sockets
+gnu,macos,bsd	--directories	required		-d -r --recursive	read skip recurse	specify handling of directories
+gnu,macos,bsd	--exclude	required	yes		@value	skip files matching specified pattern
+gnu,macos,bsd	--exclude-dir	required	yes		@value	skip directories matching specified pattern
+gnu	--exclude-from	required	yes		@paths	skip files matching pattern in specified file
+gnu,macos,bsd	--extended-regexp	flag		--fixed-strings --basic-regexp --perl-regexp -E -F -G -P		use extended regular expression
+gnu,macos,bsd	--file	required	yes		@paths	specify pattern file
+gnu,macos,bsd	--files-with-matches	flag		-l --files-without-match -L --no-filename -h -o --only-matching		output matching files' names only
+gnu,macos,bsd	--files-without-match	flag		-L --file-with-matches -l --no-filename -h -o --only-matching		output non-matching files' names only
+gnu,macos,bsd	--fixed-strings	flag		--extended-regexp --basic-regexp --perl-regexp -E -F -G -P		use literal strings
+gnu	--group-separator	required		--no-group-separator	@value	specify separator between blocks of context
+gnu,macos,bsd	--help	flag				display help information
+gnu,macos,bsd	--ignore-case	flag		-i -y		case-insensitive
+gnu,macos,bsd	--include	required	yes		@value	examine files matching specified pattern
+macos,bsd	--include-dir	required	yes		@value	only search directories matching specified pattern
+gnu	--initial-tab	flag		-T		make tabs line up (if needed)
+gnu,macos,bsd	--invert-match	flag		-v		select non-matching lines
+gnu,macos,bsd	--label	required			@value	provide filename to print for stdin
+bsd	--line-buffered	flag				Flush output after each line
+gnu,macos	--line-buffered	flag				flush output on every line
+gnu,macos,bsd	--line-number	flag		-n -c		prefix output with line numbers
+gnu,macos,bsd	--line-regexp	flag		-x --word-regexp -w		force pattern to match only whole lines
+gnu,macos,bsd	--max-count	required		-m	@value	stop after specified no of matches in each file
+bsd	--mmap	flag				use mmap(2) instead of read(2) to read input
+gnu,macos,bsd	--no-filename	flag		-h --with-filename -H --null -Z --files-without-match -L --file-with-matches -l		suppress printing of filenames
+gnu	--no-group-separator	flag		--group-separator		don't separate context blocks
+gnu,macos,bsd	--no-messages	flag		-s		suppress messages about unreadable or non-existent files
+macos	--null	flag		--no-filename -h		print 0 byte after each filename
+gnu,bsd	--null	flag		-Z --no-filename -h		print 0 byte after each filename
+gnu	--null-data	flag		-z		input data separated by 0 byte, not newline
+gnu,macos,bsd	--only-matching	flag		-o --files-with-matches -l --files-without-match -L		show only matching part of line
+gnu	--perl-regexp	flag		--extended-regexp --fixed-strings --basic-regexp -E -F -G -P		use perl regular expression
+gnu,macos,bsd	--quiet	flag		--silent -q		suppress normal output
+gnu,macos,bsd	--recursive	flag		-r --dereference-recursive -R -d --directories		recurse subdirectories
+gnu,macos,bsd	--regexp	required	yes		@value	specify pattern
+gnu,macos,bsd	--silent	flag		--quiet -q		suppress normal output
+gnu,macos,bsd	--text	flag		-a --binary-files -I		process binary file as if it were text
+gnu,macos,bsd	--version	flag		-V		display version info
+gnu,macos,bsd	--with-filename	flag		-H --no-filename -h		print filename with each match
+gnu,macos,bsd	--word-regexp	flag		-w --line-regexp -x		force pattern to match only whole words
+gnu,macos,bsd	-A	required		--after-context	@value	specify lines of trailing context
+gnu,macos,bsd	-B	required		--before-context	@value	specify lines of leading context
+bsd	-C	optional		--context	@value	specify lines of context
+gnu,macos	-C	required		--context	@value	specify lines of context
+gnu,macos,bsd	-D	required		--devices	read skip	specify handling of devices, FIFOs and sockets
+gnu,macos,bsd,portable	-E	flag		--extended-regexp --fixed-strings --basic-regexp --perl-regexp -F -G -P		use extended regular expression
+gnu,macos,bsd,portable	-F	flag		--extended-regexp --fixed-strings --basic-regexp --perl-regexp -E -G -P		use literal strings
+gnu,macos,bsd	-G	flag		--extended-regexp --fixed-strings --basic-regexp --perl-regexp -E -F -P		use basic regular expression
+gnu,macos,bsd	-H	flag		--with-filename --no-filename -h		print filename with each match
+gnu,macos,bsd	-I	flag		--text -a --binary-files		process binary files as if non-matching
+macos	-J	flag		-Z --decompress --bz2decompress		decompress bzip2'ed input before searching
+gnu,macos,bsd	-L	flag		--files-without-match --file-with-matches -l --no-filename -h -o --only-matching		output non-matching files' names only
+macos,bsd	-O	flag		-p -S		recurse symlinks on the command line
+gnu	-P	flag		--extended-regexp --fixed-strings --basic-regexp --perl-regexp -E -F -G		use perl regular expression
+macos	-R	flag		--recursive -r --dereference-recursive -d --directories		recurse subdirectories
+gnu	-R	flag		--recursive -r --dereference-recursive -d --directories		recurse subdirectories, following symlinks
+bsd	-R	flag		--recursive -r -d --directories		recurse subdirectories
+macos,bsd	-S	flag		-O -p		recurse all symlinks
+gnu	-T	flag		--initial-tab		make tabs line up (if needed)
+gnu,macos,bsd	-V	flag		--version		display version info
+macos	-Z	flag		--decompress -J --bz2decompress		decompress gzip'ed input before searching
+gnu,bsd	-Z	flag		--null --no-filename -h		print 0 byte after each filename
+gnu,macos,bsd	-a	flag		--text --binary-files -I		process binary file as if it were text
+gnu,macos,bsd,portable	-b	flag		--byte-offset -c		print the byte offset with output lines
+gnu,macos,bsd,portable	-c	flag		--count --byte-offset -b --line-number -n		only print a count of matching lines
+gnu,macos,bsd	-d	required		--directories -r --recursive	read skip recurse	specify handling of directories
+gnu,macos,bsd,portable	-e	required	yes		@value	specify pattern
+gnu,macos,bsd	-f	required	yes		@paths	specify pattern file
+gnu,macos,bsd,portable	-h	flag		--no-filename --with-filename -H --null -Z --files-without-match -L --file-with-matches -l		suppress printing of filenames
+gnu,macos,bsd,portable	-i	flag		--ignore-case -y		case-insensitive
+gnu,macos,bsd,portable	-l	flag		--files-with-matches --files-without-match -L --no-filename -h -o --only-matching		output matching files' names only
+gnu,macos,bsd	-m	required		--max-count	@value	stop after specified no of matches in each file
+gnu,macos,bsd,portable	-n	flag		--line-number -c		prefix output with line numbers
+gnu,macos,bsd	-o	flag		--only-matching --files-with-matches -l --files-without-match -L		show only matching part of line
+gnu,macos,bsd,portable	-q	flag		--quiet --silent		suppress normal output
+gnu,bsd	-r	flag		--recursive --dereference-recursive -R -d --directories		recurse subdirectories
+gnu,macos,bsd,portable	-s	flag		--no-messages		suppress messages about unreadable or non-existent files
+gnu,macos,bsd,portable	-v	flag		--invert-match		select non-matching lines
+gnu,macos,bsd,portable	-w	flag		--word-regexp --line-regexp -x		force pattern to match only whole words
+gnu,macos,bsd,portable	-x	flag		--line-regexp --word-regexp -w		force pattern to match only whole lines
+gnu,macos,bsd	-y	flag		--ignore-case -i		case-insensitive
+gnu	-z	flag		--null-data		input data separated by 0 byte, not newline
+
+[head]
+gnu	--bytes	required		-n --lines -c	@value	print the first (or with -, all but the last) specified bytes
+gnu	--help	flag				display help and exit
+gnu	--lines	required		-n -c --bytes	@value	print the first (or with -, all but the last) specified lines
+gnu	--quiet	flag		-q --silent -v --verbose		never print headers giving file names
+gnu	--silent	flag		-q --quiet -v --verbose		never print headers giving file names
+gnu	--verbose	flag		-q --quiet --silent -v		always print headers giving file names
+gnu	--version	flag				output version information and exit
+macos,bsd	-c	required		-n	@value	display the first specified bytes
+gnu	-c	required		-n --lines --bytes	@value	print the first (or with -, all but the last) specified bytes
+portable	-n	required			@value	Set the number of lines
+gnu	-n	required		--lines -c --bytes	@value	print the first (or with -, all but the last) specified lines
+macos,bsd	-n	required		-c	@value	display the first specified lines
+gnu	-q	flag		--quiet --silent -v --verbose		never print headers giving file names
+gnu	-v	flag		-q --quiet --silent --verbose		always print headers giving file names
+
+[ln]
+gnu	--backup	optional		-b	@value	create a backup of each existing destination file
+gnu	--directory	flag		-d -F		allow the superuser to attempt to hard link directories
+gnu	--force	flag		-f		remove existing destination files
+gnu	--help	flag				display usage information and exit
+gnu	--interactive	flag		-i		prompt before removing destination files
+gnu	--logical	flag		-L		create hard links to symbolic link references
+gnu	--no-dereference	flag		-n		treat destination symbolic link to a directory as if it were a normal file
+gnu	--no-target-directory	flag		-T		treat destination as a normal file
+gnu	--physical	flag		-P		create hard links directly to symbolic links
+gnu	--relative	flag		-r		create symbolic links relative to link location
+gnu	--suffix	required		-S	@value	override default backup suffix
+gnu	--symbolic	flag		-s		create symbolic links instead of hard links
+gnu	--target-directory	required		-t	@directories	specify directory in which to create the links
+gnu	--verbose	flag		-v		print name of each linked file
+gnu	--version	flag				display version information and exit
+macos,bsd	-F	flag				remove existing destination directories
+gnu	-F	flag		-d --directory		allow the superuser to attempt to hard link directories
+gnu	-L	flag		--logical		create hard links to symbolic link references
+bsd	-L	flag		-P		create hard links to symbolic link references
+gnu	-P	flag		--physical		create hard links directly to symbolic links
+bsd	-P	flag		-L		create hard links directly to symbolic links
+gnu	-S	required		--suffix	@value	override default backup suffix
+gnu	-T	flag		--no-target-directory		treat destination as a normal file
+gnu	-b	flag		--backup		create a backup of each existing destination file
+gnu	-d	flag		-F --directory		allow the superuser to attempt to hard link directories
+gnu	-f	flag		--force		remove existing destination files
+macos,bsd,portable	-f	flag		-i		remove existing destination files
+macos,bsd	-h	flag				do not dereference destination
+gnu	-i	flag		--interactive		prompt before removing destination files
+macos,bsd	-i	flag		-f		prompt before removing destination files
+macos,bsd	-n	flag				do not dereference destination
+gnu	-n	flag		--no-dereference		treat destination symbolic link to a directory as if it were a normal file
+gnu	-r	flag		--relative		create symbolic links relative to link location
+macos,bsd,portable	-s	flag				create symbolic links instead of hard links
+gnu	-s	flag		--symbolic		create symbolic links instead of hard links
+gnu	-t	required		--target-directory	@directories	specify directory in which to create the links
+macos,bsd	-v	flag				print name of each linked file
+gnu	-v	flag		--verbose		print name of each linked file
+bsd	-w	flag				warn if source of a symbolic link doesn't currently exist
+
+[ls]
+macos	-%	flag				Mark dataless entries in long listings
+macos	-,	flag				Group file sizes by thousands
+bsd	-,	flag				print file sizes grouped and separated by thousands
+gnu	--all	flag		-a -A --almost-all		list entries starting with .
+gnu	--almost-all	flag		-A -a --all		list all except . and ..
+gnu	--author	flag				print the author of each file
+gnu	--block-size	required		--human-readable -h --si --kilobytes -k	K M G T P E Z Y KB MB TB PB EB ZB YB	specify block size
+gnu	--classify	flag		-F --indicator-style -p --file-type		append file type indicators
+gnu,macos,bsd	--color	optional			always auto never	Control color output
+gnu	--context	flag		-Z		print any security context of each file
+gnu	--dereference	flag		-L --dereference-command-line -H --dereference-command-line-symlink-to-dir		list referenced file for sym link
+gnu	--dereference-command-line	flag		--dereference -L -H --dereference-command-line-symlink-to-dir		follow symlink on the command line
+gnu	--dereference-command-line-symlink-to-dir	flag		--dereference -L --dereference-command-line -H		-
+gnu	--directory	flag		-d		list directory entries instead of contents
+gnu	--dired	flag		-D		generate output designed for Emacs' dired mode
+gnu	--escape	flag		--quoting-style -b -N --literal -Q --quote-name		print octal escapes for control characters
+gnu	--file-type	flag		-p --indicator-style -F --classify		append file type indicators except *
+gnu	--format	required		-l -g -o -1 -C -m -x	verbose long commas horizontal across vertical single-column	specify output format
+gnu	--full-time	flag		-f		list both full date and full time
+gnu	--group-directories-first	flag				-
+bsd	--group-directories-first	flag				List directories before other entries
+gnu	--help	flag				display help information
+gnu	--hide	required	yes		@value	like -I, but overridden by -a or -A
+gnu	--hide-control-chars	flag		-q --show-control-chars		hide control chars
+gnu	--human-readable	flag		--block-size -h --si --kilobytes -k		print sizes in human readable form
+gnu	--hyperlink	optional			always auto never	Control terminal hyperlinks
+gnu	--ignore	required	yes		@value	don't list entries matching pattern
+gnu	--ignore-backups	flag		-B		don't list entries ending with ~
+gnu	--indicator-style	required		-F --classify -p --file-type	none file-type classify slash	specify indicator style
+gnu	--inode	flag		-i		print file inode numbers
+gnu	--kilobytes	flag		--block-size --human-readable -h --si -k		use block size of 1k
+gnu	--literal	flag		--quoting-style -b --escape -N -Q --quote-name		print entry names without quoting
+gnu	--no-group	flag		-G		inhibit display of group information
+gnu	--numeric-uid-gid	flag		-n		numeric uid, gid
+gnu	--quote-name	flag		--quoting-style -b --escape -N --literal -Q		quote names
+gnu	--quoting-style	required		-b --escape -N --literal -Q --quote-name	literal shell shell-always shell-escape shell-escape-always c c-maybe escape locale clocale	Choose how names are quoted
+gnu	--recursive	flag		-R		list subdirectories recursively
+gnu	--reverse	flag		-r -U -f		reverse sort order
+gnu	--show-control-chars	flag		-q --hide-control-chars		-
+gnu	--si	flag		--block-size --human-readable -h --kilobytes -k		sizes in human readable form; powers of 1000
+gnu	--size	flag		-s -f		display size of each file in blocks
+gnu	--sort	required		-S -t -U -v -X	name none size time version extension width	Choose the sort key
+gnu	--tabsize	required		-T	@value	specify tab size
+gnu	--time	required		-c -u	ctime status use atime access	specify time to show
+gnu	--time-style	required			@value	show times using specified style
+gnu	--version	flag				display version information
+gnu	--width	required		-w	@value	specify screen width
+gnu	-1	flag		--format -l -g -o -C -m -x		single column output
+macos,bsd,portable	-1	flag		-l -g -C -m -x		single column output
+macos	-@	flag				display extended attribute keys and sizes in long listing
+gnu	-A	flag		--almost-all -a --all		list all except . and ..
+macos,bsd,portable	-A	flag		-a		list all except . and ..
+gnu	-B	flag		--ignore-backups		don't list entries ending with ~
+macos,bsd	-B	flag		-b -w -q		print octal escapes for control characters
+gnu	-C	flag		--format -l -g -o -1 -m -x		list entries in columns sorted vertically
+macos,bsd,portable	-C	flag		-l -g -1 -m -x		list entries in columns sorted vertically
+gnu	-D	flag		--dired		generate output designed for Emacs' dired mode
+macos	-D	required			@dates	Choose the timestamp format
+bsd	-D	required		-1 -C -m -x	@dates	specify format for date
+gnu	-F	flag		--classify --indicator-style -p --file-type		append file type indicators
+macos,bsd,portable	-F	flag		-p		append file type indicators
+macos,bsd	-G	flag				enable colorized output
+gnu	-G	flag		--no-group		inhibit display of group information
+macos,bsd	-H	flag				follow symlinks on the command line
+gnu	-H	flag		--dereference -L --dereference-command-line --dereference-command-line-symlink-to-dir		follow symlink on the command line
+macos	-I	flag				Do not auto-enable -A for the superuser
+bsd	-I	flag		-A		prevent -A from being automatically set for the super-user
+gnu	-I	required	yes		@value	don't list entries matching pattern
+macos,bsd,portable	-L	flag				list referenced file for sym link
+gnu	-L	flag		--dereference --dereference-command-line -H --dereference-command-line-symlink-to-dir		list referenced file for sym link
+gnu	-N	flag		--quoting-style -b --escape --literal -Q --quote-name		print entry names without quoting
+macos	-O	flag				display file flags
+macos,bsd	-P	flag				do not follow symlinks
+gnu	-Q	flag		--quoting-style -b --escape -N --literal --quote-name		quote names
+macos,bsd,portable	-R	flag				list subdirectories recursively
+gnu	-R	flag		--recursive		list subdirectories recursively
+gnu	-S	flag		--sort -t -U -v -X		sort by size
+macos,bsd,portable	-S	flag		-t		sort by size
+macos,bsd	-T	flag				show complete time information
+gnu	-T	required		--tabsize	@value	specify tab size
+gnu	-U	flag		--sort -S -t -v -X		unsorted
+macos,bsd	-U	flag		-c -u		file creation time
+macos,bsd	-W	flag				display whiteouts when scanning directories
+gnu	-X	flag		--sort -S -t -U -v		sort by extension
+bsd	-Z	flag				display MAC label
+gnu	-Z	flag		--context		print any security context of each file
+gnu	-a	flag		--all -A --almost-all		list entries starting with .
+macos,bsd,portable	-a	flag		-A		list entries starting with .
+gnu	-b	flag		--quoting-style --escape -N --literal -Q --quote-name		print octal escapes for control characters
+macos,bsd	-b	flag		-B -w -q		as -B, but use C escape codes whenever possible
+gnu	-c	flag		--time -u		status change time
+macos,bsd,portable	-c	flag		-u		status change time
+macos,bsd,portable	-d	flag				list directory entries instead of contents
+gnu	-d	flag		--directory		list directory entries instead of contents
+macos	-e	flag				display ACL in long listing
+gnu	-f	flag		-a --all -U -l --format -s --size -t --sort --full-time		unsorted, all, short list
+macos,bsd	-f	flag		-a -A -r -S -t		output is not sorted
+gnu	-g	flag		--format -l -1 -C -m -x		long listing but without owner information
+macos	-g	flag		-l -1 -C -m -x		long listing but without owner information
+gnu	-h	flag		--block-size --human-readable --si --kilobytes -k		print sizes in human readable form
+macos,bsd,portable	-h	flag		-k		print sizes in human readable form
+macos,bsd,portable	-i	flag				print file inode numbers
+gnu	-i	flag		--inode		print file inode numbers
+gnu	-k	flag		--block-size --human-readable -h --si --kilobytes		use block size of 1k
+macos,bsd,portable	-k	flag		-h		print sizes in kilobytes
+gnu	-l	flag		--format -g -o -1 -C -m -x		long listing
+macos,bsd,portable	-l	flag		-g -1 -C -m -x		long listing
+gnu	-m	flag		--format -l -g -o -1 -C -x		comma separated
+macos,bsd,portable	-m	flag		-l -g -1 -C -x		comma separated
+macos,bsd,portable	-n	flag				numeric uid, gid
+gnu	-n	flag		--numeric-uid-gid		numeric uid, gid
+bsd	-o	flag				display file flags
+gnu	-o	flag		--format -l --no-group -G -1 -C -m -x		no group, long
+macos	-o	flag		-l -1 -C -m -x		long listing but without group information
+gnu	-p	flag		--file-type --indicator-style -F --classify		append / to directories
+macos,bsd,portable	-p	flag		-F		append file type indicators for directory
+gnu	-q	flag		--hide-control-chars --show-control-chars		hide control chars
+macos,bsd,portable	-q	flag		-B -b -w		hide control chars
+macos,bsd,portable	-r	flag				reverse sort order
+gnu	-r	flag		--reverse -U -f		reverse sort order
+macos,bsd,portable	-s	flag				display size of each file in blocks
+gnu	-s	flag		--size -f		display size of each file in blocks
+gnu	-t	flag		--sort -S -U -v -X		sort by modification time
+macos,bsd,portable	-t	flag		-S		sort by modification time
+gnu	-u	flag		--time -c		access time
+macos,bsd,portable	-u	flag		-c		access time
+macos	-v	flag				print raw characters
+gnu	-v	flag		--sort -S -t -U -X		sort by version (filename treated numerically)
+macos,bsd	-w	flag		-B -b -q		print raw characters
+gnu	-w	required		--width	@value	specify screen width
+gnu	-x	flag		--format -l -g -o -1 -C -m		sort horizontally
+macos,bsd,portable	-x	flag		-l -g -1 -C -m		sort horizontally
+bsd	-y	flag				with -t, sort filenames in the same order as the time
+
+[mkdir]
+gnu	--context	optional		-Z	@value	set SELinux context
+gnu	--help	flag				display help information
+gnu	--mode	required			@modes	Set the initial mode
+gnu	--parents	flag		-p		make parent directories as needed
+gnu	--verbose	flag		-v		print message for each created directory
+gnu	--version	flag				display version information
+gnu	-Z	flag		--context		set SELinux context
+gnu,macos,bsd,portable	-m	required			@modes	Set the initial mode
+macos,bsd,portable	-p	flag				make parent directories as needed
+gnu	-p	flag		--parents		make parent directories as needed
+macos,bsd	-v	flag				print message for each created directory
+gnu	-v	flag		--verbose		print message for each created directory
+
+[mv]
+gnu	--backup	required		-b -n --no-clobber	@value	make a backup of each existing destination file
+gnu	--context	flag		-Z		set SELinux security context of destination file to default type
+gnu	--force	flag		-f -i --interactive -n --no-clobber		don't prompt before overwriting
+gnu	--help	flag				display usage information
+gnu	--interactive	flag		-f --force -i -n --no-clobber		prompt before overwriting existing file
+gnu	--no-target-directory	flag		-T		treat final argument as a normal file
+gnu	--strip-trailing-slashes	flag				remove any trailing slashes from each source argument
+gnu	--suffix	required		-S	@value	specify the backup suffix
+gnu	--target-directory	required		-t	@directories	move all source arguments into specified directory
+gnu	--update	flag		-u		move only when destination file is older or missing
+gnu	--verbose	flag		-v		show file names after they are moved
+gnu	--version	flag				display version information
+gnu	-S	required		--suffix	@value	specify the backup suffix
+gnu	-T	flag		--no-target-directory		treat final argument as a normal file
+gnu	-Z	flag		--context		set SELinux security context of destination file to default type
+gnu	-b	flag		--backup -n --no-clobber		make a backup of each existing destination file
+gnu	-f	flag		--force -i --interactive -n --no-clobber		don't prompt before overwriting
+macos,bsd,portable	-f	flag		-i -n		don't prompt before overwriting
+bsd	-h	flag				if target is a symlink to a directory, don't follow it
+gnu	-i	flag		-f --force --interactive -n --no-clobber		prompt before overwriting existing file
+macos,bsd,portable	-i	flag		-f -n		prompt before overwriting existing file
+macos,bsd	-n	flag		-f -i		don't overwrite existing file
+gnu	-t	required		--target-directory	@directories	move all source arguments into specified directory
+gnu	-u	flag		--update		move only when destination file is older or missing
+macos,bsd	-v	flag				show file names after they are moved
+gnu	-v	flag		--verbose		show file names after they are moved
+
+[rm]
+gnu	--dir	flag		-d		remove directories as well
+gnu	--force	flag		-f		ignore nonexistent files, never prompt
+gnu	--help	flag				display help message and exit
+gnu	--interactive	optional		-i -I	always once never	Choose when to prompt
+gnu	--no-preserve-root	flag		--preserve-root		do not treat / specially
+gnu	--one-file-system	flag				stay within filesystems of files given as arguments
+gnu	--preserve-root	flag		--no-preserve-root		do not remove / (default)
+gnu	--recursive	flag		-r -R		remove directories and their contents recursively
+gnu	--verbose	flag		-v		explain what is being done
+gnu	--version	flag				output version information and exit
+bsd	-I	flag		-i		prompt when removing many files
+gnu	-I	flag		-i --interactive		prompt when removing many files
+macos,bsd	-P	flag				overwrite files before deleting them
+gnu,macos,bsd,portable	-R	flag		-r --recursive		remove directories and their contents recursively
+macos,bsd	-W	flag				attempt to undelete named files
+macos,bsd	-d	flag				remove directories as well
+gnu	-d	flag		--dir		remove directories as well
+gnu,macos,bsd,portable	-f	flag		--force		ignore nonexistent files, never prompt
+gnu,macos,bsd,portable	-i	flag		-I --interactive		prompt before every removal
+gnu,macos,bsd,portable	-r	flag		-R --recursive		remove directories and their contents recursively
+macos,bsd	-v	flag				explain what is being done
+gnu	-v	flag		--verbose		explain what is being done
+bsd	-x	flag				don't cross file systems when removing a hierarchy
+
+[sed]
+gnu	--copy	flag		-c		copy instead of rename when shuffling files in in-place mode
+gnu	--debug	flag				annotate program execution
+gnu	--expression	required	yes		@sed	specify sed commands to run
+gnu	--file	required	yes		@paths	add contents of file to commands to run
+gnu	--follow-symlinks	flag				follow symlinks when processing in place
+gnu	--help	flag				print program usage
+gnu	--in-place	optional		-i -s --separate	@value	edit files in-place, running scripts separately for each file
+gnu	--line-length	flag		-l		specify line-wrap length for the l command
+gnu	--null-data	flag		-z		separate lines by NUL characters
+gnu	--posix	flag		-r		disable GNU extensions
+gnu	--quiet	flag		-n --silent		suppress automatic printing of pattern space
+gnu	--regexp-extended	flag		-E -r		use extended regular expressions
+gnu	--sandbox	flag				block commands that can affect the system (r/w/W/e)
+gnu	--separate	flag		-s		consider files separately instead of as a combined stream
+gnu	--silent	flag		-n --quiet		suppress automatic printing of pattern space
+gnu	--unbuffered	flag		-u		disable data buffering
+gnu	--version	flag				print program version
+macos,bsd	-E	flag		-r		use extended regular expressions
+gnu	-E	flag		-r --regexp-extended		use extended regular expressions
+macos	-H	flag				Enable compatibility with historic sed expressions
+bsd	-I	optional			@value	edit files in-place, treating all files as a single input stream
+macos	-I	required			@value	Edit in place while retaining a continuous line count
+macos,bsd	-a	flag				delay opening files listed with w function
+gnu	-c	flag		--copy		copy instead of rename when shuffling files in in-place mode
+portable	-e	required			@sed	Add an editing expression
+gnu,macos,bsd	-e	required	yes		@sed	specify sed commands to run
+gnu,macos,bsd,portable	-f	required	yes		@paths	add contents of file to commands to run
+macos,bsd	-i	optional			@value	edit files in-place, running scripts separately for each file
+gnu	-i	optional		--in-place -s --separate	@value	edit files in-place, running scripts separately for each file
+macos,bsd	-l	flag				make output line buffered
+gnu	-l	flag		--line-length		specify line-wrap length for the l command
+gnu,macos,bsd,portable	-n	flag		--quiet --silent		suppress automatic printing of pattern space
+bsd	-r	flag		-E		use extended regular expressions
+gnu	-r	flag		-E --regexp-extended		use extended regular expressions
+gnu	-s	flag		--separate		consider files separately instead of as a combined stream
+bsd	-u	flag				disable data buffering
+gnu	-u	flag		--unbuffered		disable data buffering
+gnu	-z	flag		--null-data		separate lines by NUL characters
+
+[sort]
+gnu,macos,bsd	--batch-size	required			@value	maximum inputs to merge
+gnu,macos,bsd	--buffer-size	required		-S	@value	specify size for main memory buffer
+gnu,macos,bsd	--check	optional		-c -C	diagnose-first silent quiet	check whether input is sorted; don't sort
+gnu,macos,bsd	--compress-program	required			gzip bzip2 lzop xz	specify program to compress temporary files with
+gnu,macos,bsd	--debug	flag				annotate the part of the line used to sort
+gnu,macos,bsd	--dictionary-order	flag		-d -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		consider only blanks and alphanumeric characters
+gnu,macos,bsd	--field-separator	required		-t	@value	specify field separator instead of non-blank to blank transition
+gnu,macos,bsd	--files0-from	required			@paths	read input files from file
+gnu,macos,bsd	--general-numeric-sort	flag		-d --dictionary-order -g -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		compare according to general numeric value
+macos,bsd	--heapsort	flag				-
+gnu,macos,bsd	--help	flag				display help and exit
+gnu,macos,bsd	--human-numeric-sort	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h -n --numeric-sort --sort -V --version-sort --help --version		compare human readable numbers (e.g., 2K 1G)
+gnu,macos,bsd	--ignore-case	flag		-f		fold lower case to upper case characters
+gnu,macos,bsd	--ignore-leading-blanks	flag		-b		ignore leading blanks
+gnu,macos,bsd	--ignore-nonprinting	flag		-i		consider only printable characters
+gnu,macos,bsd	--key	required	yes		@value	specified start and end fields for key
+gnu,macos,bsd	--merge	flag		-c --check -C -m		merge already sorted files; don't sort
+macos,bsd	--mergesort	flag				-
+macos,bsd	--mmap	flag				-
+gnu,macos,bsd	--month-sort	flag		-d --dictionary-order -g --general-numeric-sort -M -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		compare (unknown) < 'JAN' < ... < 'DEC'
+gnu,macos,bsd	--numeric-sort	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --sort -V --version-sort --help --version		compare according to string numerical value
+gnu,macos,bsd	--output	required		-o	@paths	write result to file instead of standard output
+gnu	--parallel	required			@value	set number of sorts run concurrently
+macos,bsd	--qsort	flag				-
+macos,bsd	--radixsort	flag				-
+gnu,macos,bsd	--random-sort	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		sort by random hash of keys
+gnu,macos,bsd	--random-source	required			@paths	get random bytes from file
+gnu,macos,bsd	--reverse	flag		-r		reverse the result of comparisons
+gnu,macos,bsd	--sort	required		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort -V --version-sort --help --version	general-numeric human-numeric month numeric random version	specify comparator
+gnu,macos,bsd	--stable	flag		-s		preserve original order of lines with the same key
+gnu,macos,bsd	--temporary-directory	required	yes		@directories	specify directory for temporary files
+gnu,macos,bsd	--unique	flag		-u		with -c, check for strict ordering; without -c, output only the first of an equal run
+gnu,macos,bsd	--version	flag				output version information and exit
+gnu,macos,bsd	--version-sort	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --help --version		sort version numbers
+gnu,macos,bsd	--zero-terminated	flag		-z		end lines with 0 byte, not newline
+gnu,macos,bsd	-C	flag		-c --check		check whether input is sorted silently; don't sort
+gnu,macos,bsd	-M	flag		-d --dictionary-order -g --general-numeric-sort --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		compare (unknown) < 'JAN' < ... < 'DEC'
+gnu,macos,bsd	-R	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		sort by random hash of keys
+gnu,macos,bsd	-S	required		--buffer-size	@value	specify size for main memory buffer
+gnu,macos,bsd,portable	-T	required	yes		@directories	specify directory for temporary files
+gnu,macos,bsd	-V	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort --version-sort --help --version		sort version numbers
+gnu,macos,bsd,portable	-b	flag		--ignore-leading-blanks		ignore leading blanks
+gnu,macos,bsd,portable	-c	flag		--check -C -m --merge -s --stable		check whether input is sorted; don't sort
+gnu,macos,bsd,portable	-d	flag		--dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		consider only blanks and alphanumeric characters
+gnu,macos,bsd,portable	-f	flag		--ignore-case		fold lower case to upper case characters
+gnu,macos,bsd	-g	flag		-d --dictionary-order --general-numeric-sort -M --month-sort -h --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		compare according to general numeric value
+gnu,macos,bsd	-h	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort --human-numeric-sort -n --numeric-sort --sort -V --version-sort --help --version		compare human readable numbers (e.g., 2K 1G)
+gnu,macos,bsd,portable	-i	flag		--ignore-nonprinting		consider only printable characters
+portable	-k	required			@value	Choose the sort field
+gnu,macos,bsd	-k	required	yes		@value	specified start and end fields for key
+gnu,macos,bsd,portable	-m	flag		-c --check -C --merge		merge already sorted files; don't sort
+gnu,macos,bsd,portable	-n	flag		-d --dictionary-order -g --general-numeric-sort -M --month-sort -h --human-numeric-sort --numeric-sort --sort -V --version-sort --help --version		compare according to string numerical value
+gnu,macos,bsd,portable	-o	required		--output	@paths	write result to file instead of standard output
+gnu,macos,bsd,portable	-r	flag		--reverse		reverse the result of comparisons
+gnu,macos,bsd	-s	flag		--stable		preserve original order of lines with the same key
+gnu,macos,bsd,portable	-t	required		--field-separator	@value	specify field separator instead of non-blank to blank transition
+gnu,macos,bsd,portable	-u	flag		--unique		with -c, check for strict ordering; without -c, output only the first of an equal run
+gnu,macos,bsd	-z	flag		--zero-terminated		end lines with 0 byte, not newline
+
+[tail]
+gnu	--bytes	required		-n --lines -c	@value	print the last specified bytes; with +, start at the specified byte
+gnu	--follow	optional			name descriptor	Choose how to follow files
+gnu	--help	flag				display help and exit
+gnu	--lines	required		-n -c --bytes	@value	print the last specified lines; with +, start at the specified line
+gnu	--max-unchanged-stats	required			@value	with --follow=name, check file rename after the specified number of iterations
+gnu	--pid	required			@value	with -f, terminate after the specified process dies
+gnu	--quiet	flag		-q --silent -v --verbose		never output headers giving file names
+gnu	--retry	flag				keep trying to open a file even when it becomes inaccessible
+gnu	--silent	flag		-q --quiet -v --verbose		never output headers giving file names
+gnu	--sleep-interval	required		-s	@value	with -f, sleep the specified seconds between iterations
+gnu	--verbose	flag		-q --quiet --silent -v		always output headers giving file names
+gnu	--version	flag				output version information and exit
+gnu	-F	flag		-f --follow --retry		same as --follow=name --retry
+macos,bsd	-F	flag		-f -r		implies -f, but also detect file rename
+macos,bsd	-b	required		-c -n	@value	start at the specified block (512-byte)
+macos,bsd,portable	-c	required		-b -n	@value	start at the specified byte
+gnu	-c	required		-n --lines --bytes	@value	print the last specified bytes; with +, start at the specified byte
+portable	-f	flag				Follow appended output
+gnu	-f	flag		-F --follow		same as --follow=descriptor
+macos,bsd	-f	flag		-F -r		wait for new data to be appended to the file
+gnu	-n	required		--lines -c --bytes	@value	print the last specified lines; with +, start at the specified line
+macos,bsd,portable	-n	required		-b -c	@value	start at the specified line
+gnu	-q	flag		--quiet --silent -v --verbose		never output headers giving file names
+macos,bsd	-q	flag		-v		never output headers giving file names
+macos,bsd	-r	flag		-f -F		display the file in reverse order
+gnu	-s	required		--sleep-interval	@value	with -f, sleep the specified seconds between iterations
+gnu	-v	flag		-q --quiet --silent --verbose		always output headers giving file names
+
+[touch]
+gnu	--date	required		-t -d -r --reference	@value	use specified date/time
+gnu	--help	flag				display help information
+gnu	--no-create	flag		-c		don't create file if it doesn't exist
+gnu	--no-dereference	flag		-h		act on symbolic links themselves
+gnu	--reference	required		-t -d --date -r	@paths	use corresponding times from specified reference file
+gnu	--time	required	yes		atime access use mtime modify	change specified time
+gnu	--version	flag				display version information
+macos,bsd	-A	required		-c	@value	adjust time stamps by relative value
+gnu,macos,bsd,portable	-a	flag				change access time (atime)
+gnu	-c	flag		--no-create		don't create file if it doesn't exist
+macos,bsd,portable	-c	flag		-A		don't create file if it doesn't exist
+bsd	-d	required		-r -t	@value	use specified date/time
+gnu	-d	required		-t --date -r --reference	@value	use specified date/time
+macos,bsd	-h	flag				act on symbolic links themselves
+gnu	-h	flag		--no-dereference		act on symbolic links themselves
+gnu,macos,bsd,portable	-m	flag				change modification time (mtime)
+macos,bsd,portable	-r	required		-t -d	@paths	use corresponding times from specified reference file
+gnu	-r	required		-t -d --date --reference	@paths	use corresponding times from specified reference file
+gnu,macos,bsd,portable	-t	required		-r -d --date --reference	@value	use specified time
+
+[uniq]
+gnu	--all-repeated	optional		-D	none prepend separate	print all duplicate lines
+gnu	--check-chars	required		-w	@value	specify maximum number of characters to compare
+gnu	--check-fields	required		-W	@value	specify maximum number of fields to compare
+gnu	--count	flag		-c		prefix lines by the number of occurrences
+gnu	--group	optional			separate prepend append both	show all items
+gnu	--help	flag				display help information
+gnu	--ignore-case	flag		-i		ignore differences in case when comparing
+gnu	--repeated	flag		-d		only print duplicate lines
+gnu	--separator	required		-t	@value	specify field delimiter
+gnu	--skip-chars	required		-s	@value	avoid comparing initial characters
+gnu	--skip-fields	required		-f	@value	avoid comparing initial fields
+gnu	--unique	flag		-u		only print unique lines
+gnu	--version	flag				display version information
+gnu	--zero-terminated	flag		-z		delimit lines with null character, not newline
+gnu,bsd	-D	flag		--all-repeated		print all duplicate lines
+gnu	-W	required		--check-fields	@value	specify maximum number of fields to compare
+gnu,macos,bsd,portable	-c	flag		--count		prefix lines by the number of occurrences
+gnu,macos,bsd,portable	-d	flag		--repeated		only print duplicate lines
+gnu,macos,bsd,portable	-f	required		--skip-fields	@value	avoid comparing initial fields
+gnu,macos,bsd	-i	flag		--ignore-case		ignore differences in case when comparing
+gnu,macos,bsd,portable	-s	required		--skip-chars	@value	avoid comparing initial characters
+gnu	-t	required		--separator	@value	specify field delimiter
+gnu,macos,bsd,portable	-u	flag		--unique		only print unique lines
+gnu	-w	required		--check-chars	@value	specify maximum number of characters to compare
+gnu	-z	flag		--zero-terminated		delimit lines with null character, not newline
+
+[wc]
+gnu	--bytes	flag		-c		print byte counts
+gnu	--chars	flag		-C -m		print character counts
+gnu	--files0-from	required			@paths	read NUL-terminated file list from specified file
+gnu	--lines	flag		-l		print line counts
+gnu	--max-line-length	flag		-L		print longest line lengths
+gnu	--words	flag		-w		print word counts
+macos	-L	flag				Show the longest line length
+bsd	-L	flag				print longest line lengths
+gnu	-L	flag		--max-line-length		print longest line lengths
+gnu,macos,bsd,portable	-c	flag		--bytes		print byte counts
+gnu,macos,bsd,portable	-l	flag		--lines		print line counts
+gnu,macos,bsd,portable	-m	flag		-C --chars		print character counts
+gnu,macos,bsd,portable	-w	flag		--words		print word counts

@@ -1,10 +1,11 @@
 //! Host interface for the bundled rcrs completion scripts.
 mod ssh_config;
+mod unix_options;
 
 use super::{Candidate, Context, Environment, Position, Suffix, paths, provider};
 use crate::core::{Dialect, Shell};
 use crate::data::{Value, operations::as_value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::process::Command;
 use std::rc::Rc;
@@ -49,14 +50,43 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
     ctx.position == Position::Argument
         && ctx.command.as_deref().is_some_and(|command| {
             matches!(command, "git" | "ssh" | "scp" | "tmux" | "rustup")
-                || (ctx.prefix.starts_with('-') && unix_utility(command).is_some())
+                || (unix_utility(command).is_some()
+                    && (ctx.prefix.starts_with('-')
+                        || ctx
+                            .arguments
+                            .iter()
+                            .any(|argument| argument.starts_with('-'))))
         })
 }
 
-pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> Vec<Candidate> {
+pub(super) struct Output {
+    pub candidates: Vec<Candidate>,
+    pub fallback: bool,
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            candidates: Vec::new(),
+            fallback: true,
+        }
+    }
+}
+
+pub(super) fn candidates(
+    ctx: &Context,
+    env: &Environment,
+    home_path: bool,
+    allow_dynamic: bool,
+) -> Output {
     let Some(script) = script(ctx) else {
-        return Vec::new();
+        return Output::default();
     };
+    let utility = ctx.command.as_deref().and_then(unix_utility);
+    let dynamic = is_dynamic(ctx);
+    if !allow_dynamic && dynamic && utility.is_none() {
+        return Output::default();
+    }
     let mut shell = Shell::new(Dialect::Plan9Port, "rcrs-completion".into(), Vec::new());
     shell.discard_imported_functions();
     shell.set_structured_data(true);
@@ -64,9 +94,20 @@ pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> V
         b"comp_command",
         ctx.command.iter().map(OsString::from).collect(),
     );
-    if let Some(utility) = ctx.command.as_deref().and_then(unix_utility) {
+    if let Some(utility) = utility {
         shell.set_words(b"comp_utility", vec![utility.into()]);
         shell.set_words(b"comp_os", vec![std::env::consts::OS.into()]);
+        shell.set_words(
+            b"comp_probe",
+            vec![
+                if allow_dynamic && dynamic {
+                    "yes"
+                } else {
+                    "no"
+                }
+                .into(),
+            ],
+        );
     }
     shell.set_words(b"comp_prefix", vec![ctx.prefix.as_str().into()]);
     shell.set_words(
@@ -75,6 +116,8 @@ pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> V
     );
     let candidates = Rc::new(RefCell::new(Vec::new()));
     let output = Rc::clone(&candidates);
+    let fallback = Rc::new(Cell::new(true));
+    let use_fallback = Rc::clone(&fallback);
     let env = env.clone();
     let ctx = ctx.clone();
     shell.set_data_builtin_handler(move |shell, words| {
@@ -126,6 +169,13 @@ pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> V
             }
             ("comp-paths", []) => {
                 result.extend(paths(&ctx, &env, home_path));
+                return Some(0);
+            }
+            ("comp-unix-options", [utility, variant]) => {
+                let completion =
+                    unix_options::complete(utility, variant, &ctx, &env, home_path, allow_dynamic);
+                result.extend(completion.candidates);
+                use_fallback.set(completion.fallback);
                 return Some(0);
             }
             ("comp-command-path", [program]) => vector(
@@ -189,9 +239,12 @@ pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> V
     });
     let status = shell.run(script);
     if !matches!(status, Ok(0)) {
-        return Vec::new();
+        return Output::default();
     }
-    std::mem::take(&mut *candidates.borrow_mut())
+    Output {
+        candidates: std::mem::take(&mut *candidates.borrow_mut()),
+        fallback: fallback.get(),
+    }
 }
 
 fn vector(values: impl IntoIterator<Item = impl Into<String>>) -> Value {

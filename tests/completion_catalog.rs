@@ -389,3 +389,67 @@ fn unix_catalog_uses_apple_options_for_system_binaries() {
     expect(&registry, &env, "find . -maxd", "-maxdepth ");
     assert!(choices(&registry, "cp --archive", &env).is_empty());
 }
+
+#[test]
+fn unix_zsh_port_completes_options_and_obeys_argument_context() {
+    let temp = Temp::new();
+    for (name, banner) in [
+        ("ls", "ls (GNU coreutils) 9.7"),
+        ("cp", "cp (GNU coreutils) 9.7"),
+        ("grep", "grep (GNU grep) 3.12"),
+        ("find", "find (GNU findutils) 4.10"),
+        ("sort", "sort (GNU coreutils) 9.7"),
+        ("wc", "wc (GNU coreutils) 9.7"),
+    ] {
+        install_fixture(&temp, name, &format!("printf '%s\\n' '{banner}'"));
+    }
+    fs::create_dir(temp.0.join("destination dir")).unwrap();
+    fs::write(temp.0.join("destination file"), "").unwrap();
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    for (line, candidate) in [
+        ("ls --full-t", "--full-time "),
+        (
+            "ls '--quoting-style=shell-al",
+            "'--quoting-style=shell-always' ",
+        ),
+        ("ls --format lo", "long "),
+        ("ls -lS", "-lSa "),
+        ("cp --sparse au", "auto "),
+        ("cp --target-directory 'dest", "'destination dir'/"),
+        ("grep --binary-files with", "without-match "),
+        ("sort --sort ver", "version "),
+        ("wc --files0-f", "--files0-from "),
+        ("find . -regextype posix-ext", "posix-extended "),
+        ("find . -type f -o -ty", "-type "),
+        ("find . -exec gr", "grep "),
+        ("find . -exec grep --binary-files with", "without-match "),
+    ] {
+        expect(&registry, &env, line, candidate);
+    }
+    assert!(!choices(&registry, "ls -lS", &env).contains(&"-lSt ".into()));
+    for line in [
+        "ls -a --almost",
+        "ls -lS --sort",
+        "cp --target-directory 'destination f",
+    ] {
+        assert!(choices(&registry, line, &env).is_empty(), "{line:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unix_zsh_port_exposes_apple_ls_extensions() {
+    let temp = Temp::new();
+    let env = Environment {
+        cwd: temp.0.clone(),
+        path: vec!["/bin".into(), "/usr/bin".into()],
+        ..Environment::default()
+    };
+    let registry = Registry::default();
+    expect(&registry, &env, "ls -", "-U ");
+    expect(&registry, &env, "ls -", "-, ");
+    expect(&registry, &env, "ls -D '%F", "%F ");
+    assert!(choices(&registry, "ls -U -c", &env).is_empty());
+}
