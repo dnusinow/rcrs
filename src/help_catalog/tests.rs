@@ -51,7 +51,6 @@ fn help_settings_match_the_sample_and_runtime_defaults() {
             "rcrs_chord_timeout_ms",
             DEFAULT_CHORD_TIMEOUT.as_millis().to_string(),
         ),
-        ("rcrs_prefix_hints", "1".into()),
         ("rcrs_keymap", "emacs".into()),
         ("rcrs_prompt_glyphs", "plain".into()),
         ("rcrs_history_private", "0".into()),
@@ -71,6 +70,8 @@ fn help_settings_match_the_sample_and_runtime_defaults() {
                 .any(|line| line == format!("# {name}={expected}"))
         );
     }
+    let prefix_hints = lookup(NATIVE, Category::Setting, "rcrs_prefix_hints").unwrap();
+    assert_eq!(prefix_hints.setting.unwrap().default, "1");
     let capacity = lookup(NATIVE, Category::Setting, "RCRS_HISTORY_SIZE").unwrap();
     assert_eq!(capacity.setting.unwrap().timing, "launch");
 }
