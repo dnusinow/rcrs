@@ -294,3 +294,98 @@ fn completes_rcrs_cli_options_and_operands() {
         assert!(choices(&registry, line, &env).is_empty(), "{line:?}");
     }
 }
+
+#[test]
+fn unix_catalog_detects_the_selected_executable_instead_of_the_host_os() {
+    let temp = Temp::new();
+    install_fixture(&temp, "ls", "exit 1");
+    install_fixture(
+        &temp,
+        "gls",
+        r#"test "$#" = 1 && test "$1" = --version || exit 1
+printf '%s\n' 'ls (GNU coreutils) 9.7'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "grep",
+        r#"test "$1" = --version || exit 1
+printf '%s\n' 'grep (BSD grep, GNU compatible) 2.6.0-FreeBSD'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "find",
+        r#"test "$1" = -version || exit 1
+printf '%s\n' 'find (GNU findutils) 4.10.0'
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "gls --sor", "--sort ");
+    expect(&registry, &env, "./gls '--color=au", "'--color=auto' ");
+    expect(&registry, &env, "find . -regext", "-regextype ");
+    expect(&registry, &env, "find . -type d", "d ");
+    expect(&registry, &env, "find . -name '-exec' -ty", "-type ");
+    expect(&registry, &env, "find . -exec ls '{}' '+' -ty", "-type ");
+    expect(&registry, &env, "grep --line-b", "--line-buffered ");
+    for line in [
+        "ls --sor",
+        "grep --perl-r",
+        "gls -- --sor",
+        "find . -exec grep -type f -regext",
+    ] {
+        assert!(choices(&registry, line, &env).is_empty(), "{line:?}");
+    }
+    assert!(registry.needs_worker("gls --sor", 9, &env));
+    assert!(!registry.needs_worker("gls path", 8, &env));
+    fs::copy(temp.0.join("gls"), temp.0.join("ls")).unwrap();
+    expect(&registry, &env, "ls --sor", "--sort ");
+
+    env.functions.push("gls".into());
+    assert!(choices(&registry, "gls --sor", &env).is_empty());
+}
+
+#[test]
+fn unix_catalog_has_portable_flags_and_path_fallback() {
+    let temp = Temp::new();
+    let env = Environment {
+        cwd: temp.0.clone(),
+        ..Environment::default()
+    };
+    fs::write(temp.0.join("log file"), "").unwrap();
+    let registry = Registry::default();
+    for (line, candidate) in [
+        ("head -", "-n "),
+        ("tail -", "-f "),
+        ("sed -", "-e "),
+        ("sort -", "-k "),
+        ("wc -", "-l "),
+        ("du -", "-s "),
+        ("df -", "-k "),
+        ("chmod -", "-R "),
+        ("mkdir -", "-p "),
+        ("cat 'log f", "'log file' "),
+    ] {
+        expect(&registry, &env, line, candidate);
+    }
+    assert!(choices(&registry, "ls --color", &env).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unix_catalog_uses_apple_options_for_system_binaries() {
+    let temp = Temp::new();
+    let env = Environment {
+        cwd: temp.0.clone(),
+        path: vec!["/bin".into(), "/usr/bin".into()],
+        ..Environment::default()
+    };
+    let registry = Registry::default();
+    expect(&registry, &env, "ls -", "-G ");
+    expect(&registry, &env, "cp -", "-c ");
+    expect(&registry, &env, "sed -", "-I ");
+    expect(&registry, &env, "find . -maxd", "-maxdepth ");
+    assert!(choices(&registry, "cp --archive", &env).is_empty());
+}

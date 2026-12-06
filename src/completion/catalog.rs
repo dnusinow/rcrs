@@ -14,6 +14,7 @@ const SSH: &[u8] = include_bytes!("catalog/ssh.rc");
 const RCRS: &[u8] = include_bytes!("catalog/rcrs.rc");
 const TMUX: &[u8] = include_bytes!("catalog/tmux.rc");
 const RUSTUP: &[u8] = include_bytes!("catalog/rustup.rc");
+const UNIX: &[u8] = include_bytes!("catalog/unix.rc");
 const STATIC: &[u8] = include_bytes!("catalog/static.rc");
 
 fn script(ctx: &Context) -> Option<&'static [u8]> {
@@ -26,18 +27,30 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
         "tmux" => Some(TMUX),
         "rustup" => Some(RUSTUP),
         "ssh" | "scp" => Some(SSH),
-        "cargo" | "gh" | "brew" | "mkdir" | "cp" | "mv" | "rm" | "ls" | "cat" | "grep" | "find"
-        | "docker" | "kubectl" | "npm" | "apt" | "dnf" => Some(STATIC),
+        "cargo" | "gh" | "brew" | "docker" | "kubectl" | "npm" | "apt" | "dnf" => Some(STATIC),
+        command => unix_utility(command).map(|_| UNIX),
+    }
+}
+
+fn unix_utility(command: &str) -> Option<&str> {
+    let name = command.rsplit('/').next()?;
+    let name = name
+        .strip_prefix('g')
+        .filter(|_| name != "grep")
+        .unwrap_or(name);
+    match name {
+        "ls" | "cp" | "mv" | "rm" | "mkdir" | "cat" | "grep" | "find" | "sed" | "sort" | "head"
+        | "tail" | "wc" | "du" | "df" | "chmod" | "ln" | "touch" | "cut" | "uniq" => Some(name),
         _ => None,
     }
 }
 
 pub(super) fn is_dynamic(ctx: &Context) -> bool {
     ctx.position == Position::Argument
-        && matches!(
-            ctx.command.as_deref(),
-            Some("git" | "ssh" | "scp" | "tmux" | "rustup")
-        )
+        && ctx.command.as_deref().is_some_and(|command| {
+            matches!(command, "git" | "ssh" | "scp" | "tmux" | "rustup")
+                || (ctx.prefix.starts_with('-') && unix_utility(command).is_some())
+        })
 }
 
 pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> Vec<Candidate> {
@@ -51,6 +64,10 @@ pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> V
         b"comp_command",
         ctx.command.iter().map(OsString::from).collect(),
     );
+    if let Some(utility) = ctx.command.as_deref().and_then(unix_utility) {
+        shell.set_words(b"comp_utility", vec![utility.into()]);
+        shell.set_words(b"comp_os", vec![std::env::consts::OS.into()]);
+    }
     shell.set_words(b"comp_prefix", vec![ctx.prefix.as_str().into()]);
     shell.set_words(
         b"comp_args",
@@ -111,6 +128,10 @@ pub(super) fn candidates(ctx: &Context, env: &Environment, home_path: bool) -> V
                 result.extend(paths(&ctx, &env, home_path));
                 return Some(0);
             }
+            ("comp-command-path", [program]) => vector(
+                super::executable_path(program, &env)
+                    .and_then(|path| path.into_os_string().into_string().ok()),
+            ),
             ("comp-run", [delimiter @ ("line" | "nul"), program, args @ ..]) => {
                 let mut command = Command::new(program);
                 let path = std::env::join_paths(&env.path).ok()?;

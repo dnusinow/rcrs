@@ -26,22 +26,6 @@ if (~ $comp_prefix -*) {
         comp-group options --cask --debug --dry-run --formula --verbose
     case brew:*
         comp-group options --help --version
-    case mkdir:*
-        comp-group options -m -p -v
-    case cp:*
-        comp-group options -R -f -i -n -p -v
-    case mv:*
-        comp-group options -f -i -n -v
-    case rm:*
-        comp-group options -R -f -i -r -v
-    case ls:*
-        comp-group options -A -R -a -d -h -l -t -1
-    case cat:*
-        comp-group options -b -e -n -s -t -v
-    case grep:*
-        comp-group options -E -F -R -e -i -l -n -r -v
-    case find:*
-        comp-group options -exec -iname -maxdepth -mindepth -name -print -print0 -type
     case docker:*
         comp-group options --context --help --host --version
     case kubectl:*

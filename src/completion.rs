@@ -676,6 +676,29 @@ fn names<'a>(words: impl IntoIterator<Item = &'a OsString>) -> Vec<Candidate> {
         .collect()
 }
 
+fn executable_path(program: &str, env: &Environment) -> Option<PathBuf> {
+    let executable = |path: &Path| {
+        fs::metadata(path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        let path = env.cwd.join(program);
+        return executable(&path).then_some(path);
+    }
+    if env
+        .functions
+        .iter()
+        .chain(&env.builtins)
+        .any(|name| name == program)
+    {
+        return None;
+    }
+    env.path
+        .iter()
+        .map(|dir| env.cwd.join(dir).join(program))
+        .find(|path| executable(path))
+}
+
 fn commands(env: &Environment) -> Vec<Candidate> {
     let mut result = names(env.functions.iter().chain(&env.builtins));
     for dir in &env.path {

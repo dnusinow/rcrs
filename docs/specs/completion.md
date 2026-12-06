@@ -34,7 +34,8 @@ Enter inserts the selected candidate and Escape closes the menu.
 | --- | --- |
 | First | `git` subcommands, flags, branch names, remotes, and repository paths. `ssh` and `scp` flags, explicit host aliases from local SSH configuration, and local paths. |
 | Local tools | `tmux` session, window, and pane targets. `rustup` profiles, installed toolchains, targets, and components. `rcrs` CLI options, dialects, tutorial arguments, and paths. |
-| Next | `gh`, `brew`, `cargo`, and common file commands. Add platform package managers and commands such as `docker`, `kubectl`, and `npm` as their common workflows are tested. |
+| Unix utilities | Platform-aware options and common operand values for 20 file, text, and disk utilities. See the [variant rules](../../src/completion/catalog/README.md#unix-utility-variants). |
+| Next | `gh`, `brew`, and `cargo`. Add platform package managers and commands such as `docker`, `kubectl`, and `npm` as their common workflows are tested. |
 
 Use pinned upstream fixtures for representative cases. Test a fresh config,
 user overrides, missing optional commands, provider timeout and cancellation,
@@ -49,6 +50,8 @@ Track completed workflows rather than counting files in the library.
 | tmux socket names and paths | An explicit `-L` or `-S` is carried into local target queries. `-S` uses ordinary path fallback. | Add context-specific path filters and configurable roots for a socket-only source like Zsh's `_path_files` and socket directory lookup. |
 | rustup option values and argument state | The catalog recognizes selected value-taking options, a quoted `'--profile=…'` word, and separate option/value arguments. An unquoted `=` is rc syntax. | A shared option schema could record aliases, arity, repeatability, and mutual exclusions like Zsh's `_arguments`. A catalog helper could scan the decoded arguments and expose subcommand and operand positions, avoiding a new scanner in each port. |
 | Delegation inside a command argument | The catalog ends rustup-specific suggestions after the toolchain in `rustup run TOOLCHAIN COMMAND`. The `rcrs -c` command string is an ordinary argument. | Let a provider request command completion for a rebased context and, for embedded source strings, map edits back through the outer word's quoting. This would also support the nested commands accepted by tmux. |
+| Unix utility variants | The catalog checks the selected executable's version when completing flags. Unknown implementations start with common flags. | Cache probe results by executable identity if repeated completion becomes slow. BusyBox applets and releases whose option sets differ within the same implementation would benefit from capability-specific detection. |
+| Unix operand sources | `find -type` has described values and file operands use regular filename fallback. | Zsh also supplies filesystem types, users, groups, permission modes, and directory-only roots. Reusable candidate sources and directory filtering would support `find`, `chmod`, `chown`, and directory-only utility arguments. |
 | Contexts that accept only specific values | A missing tmux server, missing rustup, and unmatched candidates use the existing file fallback. | Give providers an explicit way to suppress fallback in closed contexts, as Fish completions do with `--no-files`. Preserve fallback for real path operands and failed providers that request it. |
 
 ## Implementation and acceptance
