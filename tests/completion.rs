@@ -77,6 +77,45 @@ fn static_command_and_dynamic_variable_fallback() {
 }
 
 #[test]
+fn separates_short_and_long_options_unless_mixed_completion_is_enabled() {
+    let env = Environment::default();
+    let mut registry = Registry::default();
+    registry
+        .command(&["static", "demo", "--", "-a", "-b", "--all", "--brief"].map(OsString::from))
+        .unwrap();
+    let choices = |registry: &Registry, line: &str| {
+        registry
+            .complete(line, line.len(), &env)
+            .unwrap()
+            .choices
+            .into_iter()
+            .map(|choice| choice.display)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(choices(&registry, "demo -"), ["-a", "-b"]);
+    assert_eq!(choices(&registry, "demo --"), ["--all", "--brief"]);
+    assert!(
+        choices(&registry, "git -")
+            .iter()
+            .all(|option| !option.starts_with("--"))
+    );
+    assert!(choices(&registry, "git --").contains(&"--help".into()));
+
+    registry
+        .command(&["option-prefix", "mixed"].map(OsString::from))
+        .unwrap();
+    assert_eq!(
+        choices(&registry, "demo -"),
+        ["--all", "--brief", "-a", "-b"]
+    );
+    registry
+        .command(&["option-prefix", "strict"].map(OsString::from))
+        .unwrap();
+    assert_eq!(choices(&registry, "demo -"), ["-a", "-b"]);
+}
+
+#[test]
 fn composes_prefixes_and_accepts_a_custom_subcommand_definition() {
     let env = Environment::default();
     let mut registry = Registry::default();

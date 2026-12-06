@@ -344,7 +344,7 @@ printf '%s\n' 'find (GNU findutils) 4.10.0'
     expect(&registry, &env, "ls --sor", "--sort ");
 
     env.functions.push("gls".into());
-    assert!(choices(&registry, "gls --sor", &env).is_empty());
+    expect(&registry, &env, "gls --sor", "--sort ");
 }
 
 #[test]

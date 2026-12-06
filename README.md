@@ -153,6 +153,11 @@ The interactive `complete` builtin registers static values and trusted
 executable, Bash, or Zsh providers. User registrations take precedence for
 matching candidates. Try `complete static mytool -- start stop status`.
 
+By default, `-<Tab>` shows single-dash options and `--<Tab>` shows double-dash
+options. Run `complete option-prefix mixed` or put it in your rcrs config to
+show both after a single dash. `complete option-prefix strict` restores the
+default.
+
 ## Structured data
 
 Use ordinary `=` assignment, parentheses for lists, and double braces for

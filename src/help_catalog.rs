@@ -210,10 +210,15 @@ const SESSION: &[Doc] = &[
             "bind list all |> emit json",
         ],
     ),
-    doc(
+    example(
         "complete",
-        "complete KIND COMMAND [ARG ...]",
-        "Register command completion rules.",
+        "complete SUBCOMMAND [ARG ...]",
+        "Register providers or configure option completion.",
+        &[
+            "complete static mytool -- start stop status",
+            "complete option-prefix strict",
+            "complete option-prefix mixed",
+        ],
     ),
     doc(
         "editor",

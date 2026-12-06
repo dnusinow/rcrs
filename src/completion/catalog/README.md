@@ -34,7 +34,9 @@ with the adapted data.
 The [rcrs variant selector](unix.rc) receives `$comp_utility` as the definition
 name, `$comp_command` as the actual command token, and `$comp_os` as the host OS.
 It resolves the executable with `comp-command-path` and uses a bounded version
-probe for option contexts. A recognized GNU executable gets GNU rules even on
+probe for option contexts. A same-named rc function does not prevent detection
+of the executable on the search path. The probe runs the executable directly.
+A recognized GNU executable gets GNU rules even on
 macOS. Stock macOS and FreeBSD binaries use their system rules. Unrecognized or
 missing executables get common flags. GNU-prefixed names and explicit paths
 use the same definitions. The bundled completion does not invoke Zsh.

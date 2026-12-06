@@ -394,6 +394,7 @@ fn visible(value: &str) -> String {
 pub struct Registry {
     providers: BTreeMap<Vec<String>, Vec<Candidate>>,
     external: BTreeMap<Vec<String>, Provider>,
+    mixed_option_prefixes: bool,
 }
 
 impl Registry {
@@ -415,13 +416,21 @@ impl Registry {
             .insert(command.into_iter().map(Into::into).collect(), provider);
     }
 
-    /// Configure a trusted provider. The words before "--" are its command path.
+    /// Configure completion behavior or register a trusted provider.
     pub fn command(&mut self, args: &[OsString]) -> Result<(), String> {
         let [kind, args @ ..] = args else {
             return Err(
-                "usage: complete static|external|bash|zsh COMMAND [...] -- DATA [...]".into(),
+                "usage: complete option-prefix strict|mixed, or complete static|external|bash|zsh COMMAND [...] -- DATA [...]".into(),
             );
         };
+        if kind == "option-prefix" {
+            self.mixed_option_prefixes = match args {
+                [mode] if mode == "strict" => false,
+                [mode] if mode == "mixed" => true,
+                _ => return Err("usage: complete option-prefix strict|mixed".into()),
+            };
+            return Ok(());
+        }
         let boundary = args
             .iter()
             .position(|word| word == "--")
@@ -548,12 +557,12 @@ impl Registry {
                     && let Some(provider) = self.external.get(&key[..len])
                     && let Ok(candidates) = provider.candidates(source, &ctx, env)
                 {
-                    collect(candidates, &ctx, &mut matches);
+                    self.collect(candidates, &ctx, &mut matches);
                 }
                 if matches.is_empty()
                     && let Some(candidates) = self.providers.get(&key[..len])
                 {
-                    collect(candidates.iter().cloned(), &ctx, &mut matches);
+                    self.collect(candidates.iter().cloned(), &ctx, &mut matches);
                 }
                 if !matches.is_empty() {
                     break;
@@ -565,7 +574,7 @@ impl Registry {
                 dialect: env.dialect,
                 rc_compat: env.rc_compat,
             };
-            collect(
+            self.collect(
                 crate::analysis::static_completions(&ctx, options, &[])
                     .into_iter()
                     .map(|item| Candidate {
@@ -579,7 +588,7 @@ impl Registry {
         let mut fallback = true;
         if matches.is_empty() && ctx.position == Position::Argument {
             let output = catalog::candidates(&ctx, env, home_path, allow_dynamic);
-            collect(output.candidates, &ctx, &mut matches);
+            self.collect(output.candidates, &ctx, &mut matches);
             fallback = output.fallback;
         }
         if matches.is_empty() && fallback {
@@ -588,7 +597,7 @@ impl Registry {
                 Position::Command if !ctx.prefix.contains('/') => commands(env),
                 _ => paths(&ctx, env, home_path),
             };
-            collect(candidates, &ctx, &mut matches);
+            self.collect(candidates, &ctx, &mut matches);
         }
         if matches.is_empty() {
             return None;
@@ -603,6 +612,23 @@ impl Registry {
                 .map(|item| item.choice(append_space, ctx.position, home_path))
                 .collect(),
         })
+    }
+    fn collect(
+        &self,
+        candidates: impl IntoIterator<Item = Candidate>,
+        ctx: &Context,
+        output: &mut BTreeMap<String, Candidate>,
+    ) {
+        let single_dash =
+            !self.mixed_option_prefixes && ctx.position == Position::Argument && ctx.prefix == "-";
+        for candidate in candidates {
+            if candidate.value.starts_with(&ctx.prefix)
+                && !(single_dash && candidate.value.starts_with("--"))
+                && !candidate.value.contains('\0')
+            {
+                output.entry(candidate.value.clone()).or_insert(candidate);
+            }
+        }
     }
 }
 
@@ -653,18 +679,6 @@ fn common_prefix<'a>(
     (prefix.len() > existing.len()).then(|| quote_candidate(prefix, position, home_path))
 }
 
-fn collect(
-    candidates: impl IntoIterator<Item = Candidate>,
-    ctx: &Context,
-    output: &mut BTreeMap<String, Candidate>,
-) {
-    for candidate in candidates {
-        if candidate.value.starts_with(&ctx.prefix) && !candidate.value.contains('\0') {
-            output.entry(candidate.value.clone()).or_insert(candidate);
-        }
-    }
-}
-
 fn names<'a>(words: impl IntoIterator<Item = &'a OsString>) -> Vec<Candidate> {
     words
         .into_iter()
@@ -681,14 +695,7 @@ fn executable_path(program: &str, env: &Environment) -> Option<PathBuf> {
         let path = env.cwd.join(program);
         return executable(&path).then_some(path);
     }
-    if env
-        .functions
-        .iter()
-        .chain(&env.builtins)
-        .any(|name| name == program)
-    {
-        return None;
-    }
+    // Resolve the executable directly, including when an rc function wraps it.
     env.path
         .iter()
         .map(|dir| env.cwd.join(dir).join(program))

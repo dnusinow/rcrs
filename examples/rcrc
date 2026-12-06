@@ -66,6 +66,9 @@
 # registrations are empty by default. Use complete static for word lists,
 # complete external for an executable, or complete bash and complete zsh
 # for trusted providers from those shells. Run help complete for usage.
+# A single dash offers short options by default. Use mixed to show long options
+# alongside short ones after a single dash.
+# complete option-prefix strict
 
 # Shell variables and execution
 
