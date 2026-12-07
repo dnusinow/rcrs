@@ -70,7 +70,58 @@
 # alongside short ones after a single dash.
 # complete option-prefix strict
 
+# Strict matching (the default) offers only candidates that start with the
+# typed text. With smart matching, when nothing does, rcrs also tries a
+# case-insensitive prefix and then the text anywhere in the candidate. Choosing
+# a looser match replaces the typed text. Candidates that a provider filters
+# itself, such as file names, still match by exact prefix.
+# complete matching strict
+
+# Directory-change hook
+#
+# In terminal sessions, rcrs runs the function rcrs_chpwd with the new directory
+# as $1 before the first prompt, and before a command you submit whenever the
+# directory differs from the last run. It covers cd, pushd, popd, the directory
+# picker, and Alt-Left and Alt-Right. The command's status is preserved. Hook
+# output goes to the terminal, so keep the function quiet and fast. Uncomment
+# the pieces you use.
+#
+# zoxide: record visited directories, and jump with z.
+# fn rcrs_chpwd { zoxide add -- $1 }
+# fn z {
+#     if (~ $#* 0) cd
+#     if not {
+#         if (~ $#* 1 && /bin/test -d $1) cd $1
+#         if not {
+#             nl='
+# '
+#             dir=()
+#             ifs=$nl { dir=`{zoxide query --exclude `{/bin/pwd} -- $*} }
+#             if (! ~ $#dir 0) cd $dir
+#         }
+#     }
+# }
+#
+# direnv: apply .envrc changes. direnv export json lists variables to set,
+# with null for those to unset. jq turns it into rc assignments, and a doubled
+# apostrophe is a literal one inside rc single quotes. Call direnv-sync from
+# rcrs_chpwd, and run it by hand after editing an .envrc.
+# fn direnv-sync {
+#     nl='
+# '
+#     lines=()
+#     ifs=$nl {
+#         lines=`{direnv export json | jq -r 'to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | if .value == null then .key + "=()" else .key + "=''" + (.value | gsub("''"; "''''")) + "''" end'}
+#     }
+#     for (line in $lines) eval $line
+# }
+# fn rcrs_chpwd { zoxide add -- $1; direnv-sync }
+
 # Shell variables and execution
+
+# Set to 1 to change into a directory when you type its name alone, as in
+# `src` or `..`, and no command by that name exists. Only terminal sessions.
+# rcrs_autocd=0
 
 # Command search list. Inherits PATH when path is unset. This fallback is
 # used when neither is supplied. Assign path to update child processes' PATH.

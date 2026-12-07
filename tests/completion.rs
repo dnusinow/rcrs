@@ -391,3 +391,44 @@ fn completion_context_identifies_the_command_in_a_condition() {
     let ctx = context(source, 10, Environment::default().dialect).unwrap();
     assert_eq!(ctx.command.as_deref(), Some("cd"));
 }
+
+#[test]
+fn smart_matching_falls_back_to_case_folded_prefix_then_substring() {
+    let env = Environment::default();
+    let mut registry = Registry::default();
+    registry
+        .command(&["static", "demo", "--", "Alpha", "beta-gamma", "betamax"].map(OsString::from))
+        .unwrap();
+    let complete = |registry: &Registry, line: &str| -> Option<Vec<String>> {
+        registry.complete(line, line.len(), &env).map(|result| {
+            result
+                .choices
+                .into_iter()
+                .map(|choice| choice.display)
+                .collect()
+        })
+    };
+    assert_eq!(complete(&registry, "demo alp"), None);
+    assert_eq!(complete(&registry, "demo gam"), None);
+
+    registry
+        .command(&["matching", "smart"].map(OsString::from))
+        .unwrap();
+    assert_eq!(complete(&registry, "demo alp"), Some(vec!["Alpha".into()]));
+    assert_eq!(
+        complete(&registry, "demo gam"),
+        Some(vec!["beta-gamma".into()])
+    );
+    // An exact prefix match wins over looser matches, and shares its prefix.
+    let result = registry.complete("demo bet", 8, &env).unwrap();
+    assert_eq!(result.common.as_deref(), Some("beta"));
+    assert_eq!(result.choices.len(), 2);
+    // A looser match never offers a common prefix that would erase typed text.
+    registry
+        .command(&["static", "other", "--", "xFOO-bar", "yfoo-baz"].map(OsString::from))
+        .unwrap();
+    assert_eq!(
+        registry.complete("other foo", 9, &env).unwrap().common,
+        None
+    );
+}

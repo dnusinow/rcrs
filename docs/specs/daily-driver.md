@@ -58,8 +58,10 @@ navigation and editor features, including home paths and the directory stack.
 
 - Add a file and directory picker that inserts an rc-quoted path into
   the buffer. Reuse the filtering and navigation interaction from history.
-- Add directory-change hooks for directory jumping and project environment
-  tools, including zoxide and direnv.
+- Directory-change hook: run `rcrs_chpwd NEW_DIR` before the first prompt
+  and before each prompt after the directory changed, preserving `$status`.
+  The sample rcrc shows zoxide and direnv recipes. A hook that runs on every
+  prompt, so direnv notices `.envrc` edits, is still open.
 - Add [command bindings and searchable help](keymaps.md). Let rc functions
   invoke named editor actions and let bound commands use ordinary shell
   job control. Follow with editing the current draft in an external editor.
