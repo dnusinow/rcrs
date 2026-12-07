@@ -76,7 +76,11 @@ impl Shell {
                 .lookup(b"rcrs_autocd")
                 .is_some_and(|value| value == [b"1"])
             && Path::new(OsStr::from_bytes(command)).is_dir()
-            && !self.paths(command).iter().any(|path| path.is_file())
+            && !self.paths(command).iter().any(|path| {
+                use std::os::unix::fs::PermissionsExt;
+                path.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            })
     }
 
     pub fn navigate_directory_trail(&mut self, older: bool) -> bool {
