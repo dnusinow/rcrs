@@ -1470,6 +1470,35 @@ fn directory_hook_runs_once_after_each_change() {
 }
 
 #[test]
+fn autocd_changes_into_a_lone_directory_word_only_when_enabled() {
+    let parent = std::env::temp_dir().join(format!("rcrs-autocd-{}", std::process::id()));
+    let dir = parent.join("target-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let parent = parent.canonicalize().unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let start = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let shown = dir.display().to_string();
+    with_keys_prompt(
+        |tty, received| {
+            for command in [
+                format!("{shown}\r"),
+                "/bin/pwd\r".to_owned(),
+                "rcrs_autocd=1\r".to_owned(),
+                format!("{shown}\r"),
+                "/bin/pwd\r".to_owned(),
+                "..\r".to_owned(),
+                "/bin/pwd\r".to_owned(),
+            ] {
+                tty.write_all(command.as_bytes()).unwrap();
+                wait_for_keys_prompt(tty, received);
+            }
+        },
+        &format!("{}\n{}\n{}\n", start.display(), shown, parent.display()),
+    );
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
+#[test]
 fn replay_submits_an_edited_recall_and_loads_the_next_entry_without_running_it() {
     with_keys_prompt(
         |tty, received| {

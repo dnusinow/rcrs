@@ -112,6 +112,10 @@
 
 # Shell variables and execution
 
+# Set to 1 to change into a directory when you type its name alone, as in
+# `src` or `..`, and no command by that name exists. Only terminal sessions.
+# rcrs_autocd=0
+
 # Command search list. Inherits PATH when path is unset. This fallback is
 # used when neither is supplied. Assign path to update child processes' PATH.
 # path=(/bin /usr/bin)

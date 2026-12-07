@@ -1690,6 +1690,9 @@ impl Shell {
             }
             Err(error) => return Err(error),
         }
+        if args.is_empty() && self.autocd_directory(command) {
+            return self.cd(std::slice::from_ref(command));
+        }
         if self.jobs.is_some() {
             let words = std::iter::once(command)
                 .chain(args)

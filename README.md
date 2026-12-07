@@ -29,6 +29,7 @@ Define `fn rcrs_chpwd { ... }` to run code when the directory changes. It
 receives the new directory as `$1` before the first prompt and after each
 command that changed it. The [sample rcrc](examples/rcrc) has recipes for
 zoxide's `z` and for direnv.
+Set `rcrs_autocd=1` to change into a directory by typing its name alone.
 
 ## Learn rcrs
 

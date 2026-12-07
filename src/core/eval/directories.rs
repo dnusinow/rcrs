@@ -67,6 +67,18 @@ impl Shell {
         result.map(|_| ())
     }
 
+    /// A lone word names a directory and no command, with `rcrs_autocd=1` in a
+    /// terminal session of default rcrs.
+    pub(super) fn autocd_directory(&self, command: &[u8]) -> bool {
+        self.jobs.is_some()
+            && self.structured_data()
+            && self
+                .lookup(b"rcrs_autocd")
+                .is_some_and(|value| value == [b"1"])
+            && Path::new(OsStr::from_bytes(command)).is_dir()
+            && !self.paths(command).iter().any(|path| path.is_file())
+    }
+
     pub fn navigate_directory_trail(&mut self, older: bool) -> bool {
         self.directory_trail
             .as_mut()
