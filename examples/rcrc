@@ -70,6 +70,13 @@
 # alongside short ones after a single dash.
 # complete option-prefix strict
 
+# Strict matching (the default) offers only candidates that start with the
+# typed text. With smart matching, when nothing does, rcrs also tries a
+# case-insensitive prefix and then the text anywhere in the candidate. Choosing
+# a looser match replaces the typed text. Candidates that a provider filters
+# itself, such as file names, still match by exact prefix.
+# complete matching strict
+
 # Directory-change hook
 #
 # In terminal sessions, rcrs runs the function rcrs_chpwd with the new directory
