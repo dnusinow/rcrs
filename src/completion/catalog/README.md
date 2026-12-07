@@ -1,6 +1,6 @@
 # Bundled completion catalog
 
-The bundled definitions include [Git](git.rc), [SSH and SCP](ssh.rc),
+The bundled definitions include [Flaws](flaws.rc), [Git](git.rc), [SSH and SCP](ssh.rc),
 [tmux](tmux.rc), [rustup](rustup.rc), [rcrs](rcrs.rc),
 [Unix utilities](unix.rc), and
 [static command entries](static.rc). They run in an isolated rcrs evaluator

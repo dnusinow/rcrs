@@ -1,0 +1,89 @@
+# Flaws instance management and access completion.
+fn flaws-global-options {
+    comp-item --aws-access-key-id options 'Use an AWS access key' space
+    comp-item --aws-secret-access-key options 'Use an AWS secret key' space
+    comp-item --aws-session-token options 'Use an AWS session token' space
+    comp-item --aws-profile options 'Use an AWS CLI profile' space
+    comp-item --auth-type options 'Choose the AWS authentication type' space
+}
+
+fn flaws-instance-options {
+    comp-item -f options 'Force a unique state change' space
+    comp-item -i options 'Match an exact instance id' space
+    comp-item --instance-id options 'Match an exact instance id' space
+    comp-item -a options 'Include instances owned by other users' space
+    comp-item -e options 'Include every EC2 instance' space
+}
+
+subcommand=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+    }
+    if not {
+        switch ($arg) {
+        case -p -i --instance-id --aws-access-key-id --aws-secret-access-key \
+            --aws-session-token --aws-profile --auth-type
+            pending=yes
+        case -*
+        case *
+            if (~ $subcommand '') subcommand=$arg
+        }
+    }
+}
+
+if (~ $pending yes) exit 0
+
+if (~ $subcommand '') {
+    if (~ $comp_prefix -*) {
+        comp-item -p options 'Select a Flaws profile' space
+        flaws-global-options
+    }
+    if not {
+        comp-item instance subcommands 'Create an EC2 instance' space
+        comp-item list subcommands 'List instances' space
+        comp-item select subcommands 'Select a deployment config' space
+        comp-item configure subcommands 'Configure Flaws' space
+        comp-item add_config subcommands 'Add a deployment config' space
+        comp-item migrate subcommands 'Migrate a legacy config' space
+        comp-item start subcommands 'Start a stopped instance' space
+        comp-item stop subcommands 'Stop a running instance' space
+        comp-item hibernate subcommands 'Hibernate a running instance' space
+        comp-item terminate subcommands 'Terminate an instance' space
+        comp-item ssh subcommands 'Connect to an instance' space
+        comp-item scp subcommands 'Copy files to or from an instance' space
+        comp-item web subcommands 'Open a web tunnel' space
+    }
+    exit 0
+}
+
+switch ($subcommand) {
+case start stop hibernate terminate ssh web
+    flaws-instance-options
+    flaws-global-options
+case scp
+    comp-item -a options 'Include instances owned by other users' space
+    comp-item -e options 'Include every EC2 instance' space
+    flaws-global-options
+case list
+    comp-item -a options 'Include instances owned by other users' space
+    comp-item -e options 'Include every EC2 instance' space
+    comp-item -j options 'Format output as JSON' space
+    comp-item --json options 'Format output as JSON' space
+}
+
+if (~ $comp_prefix -*) exit 0
+
+switch ($subcommand) {
+case start
+    for (name in words{comp-flaws stopped})
+        comp-item $name instances 'Stopped Flaws instance' space
+case stop hibernate ssh web
+    for (name in words{comp-flaws running})
+        comp-item $name instances 'Running Flaws instance' space
+case terminate scp
+    for (name in words{comp-flaws any})
+        comp-item $name instances 'Flaws instance' space
+}
+exit 0

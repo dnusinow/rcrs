@@ -267,6 +267,30 @@ esac
 }
 
 #[test]
+fn completes_flaws_instances_from_json_inventory() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "flaws",
+        r#"
+test "$*" = 'list --json' || exit 1
+printf '%s\n' '[{"name":"work-running","state":"running"},{"name":"work-stopped","state":"stopped"},{"name":"work-running","state":"running"}]'
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "flaws start work-st", "work-stopped ");
+    expect(&registry, &env, "flaws stop work-run", "work-running ");
+    expect(&registry, &env, "flaws ssh work-run", "work-running ");
+    expect(&registry, &env, "flaws terminate work-", "work-running ");
+    expect(&registry, &env, "flaws terminate work-", "work-stopped ");
+    expect(&registry, &env, "flaws web work-run", "work-running ");
+    assert!(choices(&registry, "flaws start work-run", &env).is_empty());
+    assert!(choices(&registry, "flaws stop work-st", &env).is_empty());
+}
+
+#[test]
 fn completes_rcrs_cli_options_and_operands() {
     let temp = Temp::new();
     let env = temp.env();

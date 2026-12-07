@@ -6,11 +6,13 @@ use super::{Candidate, Context, Environment, Position, Suffix, paths, provider};
 use crate::core::{Dialect, Shell};
 use crate::data::{Value, operations::as_value};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::process::Command;
 use std::rc::Rc;
 
 const GIT: &[u8] = include_bytes!("catalog/git.rc");
+const FLAWS: &[u8] = include_bytes!("catalog/flaws.rc");
 const SSH: &[u8] = include_bytes!("catalog/ssh.rc");
 const RCRS: &[u8] = include_bytes!("catalog/rcrs.rc");
 const TMUX: &[u8] = include_bytes!("catalog/tmux.rc");
@@ -23,6 +25,7 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
         return None;
     }
     match ctx.command.as_deref()? {
+        "flaws" => Some(FLAWS),
         "git" => Some(GIT),
         "rcrs" => Some(RCRS),
         "tmux" => Some(TMUX),
@@ -49,7 +52,7 @@ fn unix_utility(command: &str) -> Option<&str> {
 pub(super) fn is_dynamic(ctx: &Context) -> bool {
     ctx.position == Position::Argument
         && ctx.command.as_deref().is_some_and(|command| {
-            matches!(command, "git" | "ssh" | "scp" | "tmux" | "rustup")
+            matches!(command, "flaws" | "git" | "ssh" | "scp" | "tmux" | "rustup")
                 || (unix_utility(command).is_some()
                     && (ctx.prefix.starts_with('-')
                         || ctx
@@ -205,6 +208,7 @@ pub(super) fn candidates(
             ("comp-ssh-config", [] | [_]) => {
                 vector(ssh_config::host_patterns(&env, words.first().copied()))
             }
+            ("comp-flaws", [state]) => vector(flaws_instances(&env, state)),
             ("comp-drop-prefix", [prefix, text]) => {
                 Value::String(text.strip_prefix(prefix).unwrap_or(text).into())
             }
@@ -254,4 +258,58 @@ fn vector(values: impl IntoIterator<Item = impl Into<String>>) -> Value {
             .map(|word| Value::String(word.into()))
             .collect(),
     )
+}
+
+fn flaws_instances(env: &Environment, state: &str) -> Vec<String> {
+    let mut command = Command::new("flaws");
+    let Ok(path) = std::env::join_paths(&env.path) else {
+        return Vec::new();
+    };
+    command.env("PATH", path).args(["list", "--json"]);
+    let Ok(output) = provider::exchange(&mut command, &[], env) else {
+        return Vec::new();
+    };
+    let Ok(value) = crate::data::parse("json", &output) else {
+        return Vec::new();
+    };
+    let instances = match value {
+        Value::Vector(instances) => instances,
+        Value::Dict(mut fields) => {
+            let Some(index) = fields
+                .iter()
+                .position(|(key, value)| key == "instances" && matches!(value, Value::Vector(_)))
+            else {
+                return Vec::new();
+            };
+            let (_, Value::Vector(instances)) = fields.remove(index) else {
+                unreachable!();
+            };
+            instances
+        }
+        _ => return Vec::new(),
+    };
+    let mut names = BTreeSet::new();
+    for instance in instances {
+        let Value::Dict(fields) = instance else {
+            continue;
+        };
+        let name = fields.iter().find_map(|(key, value)| {
+            (key == "name").then(|| match value {
+                Value::String(name) => Some(name.clone()),
+                _ => None,
+            })?
+        });
+        let instance_state = fields.iter().find_map(|(key, value)| {
+            (key == "state").then(|| match value {
+                Value::String(state) => Some(state.as_str()),
+                _ => None,
+            })?
+        });
+        if let (Some(name), Some(instance_state)) = (name, instance_state)
+            && (state == "any" || state == instance_state)
+        {
+            names.insert(name);
+        }
+    }
+    names.into_iter().collect()
 }
