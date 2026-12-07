@@ -322,6 +322,10 @@ impl Session {
             };
             match outcome {
                 Outcome::Submitted(source) => {
+                    // Navigation inside the editor may have changed directories.
+                    if let Err(error) = shell.run_directory_hook() {
+                        eprintln!("rcrs: rcrs_chpwd: {error}");
+                    }
                     let mark_command = semantic_prompt && !source.trim().is_empty();
                     if mark_command {
                         terminal.command_start(&mut io::stderr().lock())?;

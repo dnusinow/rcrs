@@ -1470,6 +1470,29 @@ fn directory_hook_runs_once_after_each_change() {
 }
 
 #[test]
+fn directory_hook_runs_before_a_command_after_navigating_in_the_editor() {
+    let dir = std::env::temp_dir().join(format!("rcrs-chpwd-nav-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let start = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let shown = dir.display().to_string();
+    with_keys_prompt(
+        |tty, received| {
+            for command in [
+                "fn rcrs_chpwd { echo hook $1 }\r".to_owned(),
+                format!("cd {shown}\r"),
+                "\x1b[1;3D/bin/echo typed\r".to_owned(),
+            ] {
+                tty.write_all(command.as_bytes()).unwrap();
+                wait_for_keys_prompt(tty, received);
+            }
+        },
+        &format!("hook {shown}\nhook {}\ntyped\n", start.display()),
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn autocd_changes_into_a_lone_directory_word_only_when_enabled() {
     let parent = std::env::temp_dir().join(format!("rcrs-autocd-{}", std::process::id()));
     let dir = parent.join("target-dir");

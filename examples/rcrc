@@ -72,12 +72,12 @@
 
 # Directory-change hook
 #
-# When the working directory differs from the one at the previous prompt, and
-# before the first prompt, rcrs runs the function rcrs_chpwd with the new
-# directory as $1. It covers cd, pushd, popd, the directory picker, and
-# Alt-Left and Alt-Right. The command's status is preserved. Hook output goes
-# to the terminal, so keep the function quiet and fast. Uncomment the pieces
-# you use.
+# In terminal sessions, rcrs runs the function rcrs_chpwd with the new directory
+# as $1 before the first prompt, and before a command you submit whenever the
+# directory differs from the last run. It covers cd, pushd, popd, the directory
+# picker, and Alt-Left and Alt-Right. The command's status is preserved. Hook
+# output goes to the terminal, so keep the function quiet and fast. Uncomment
+# the pieces you use.
 #
 # zoxide: record visited directories, and jump with z.
 # fn rcrs_chpwd { zoxide add -- $1 }

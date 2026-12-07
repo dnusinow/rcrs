@@ -26,8 +26,9 @@ to change directories and save your current location, `popd` to return,
 and `dirs` to print the directory stack. In an empty interactive prompt,
 Alt-Left and Alt-Right walk the history of visited directories.
 Define `fn rcrs_chpwd { ... }` to run code when the directory changes. It
-receives the new directory as `$1` before the first prompt and after each
-command that changed it. The [sample rcrc](examples/rcrc) has recipes for
+receives the new directory as `$1` before the first prompt and before the
+next command or prompt after the directory changed. It runs in terminal
+sessions, not in `rcrs -p -i`. The [sample rcrc](examples/rcrc) has recipes for
 zoxide's `z` and for direnv.
 Set `rcrs_autocd=1` to change into a directory by typing its name alone.
 
