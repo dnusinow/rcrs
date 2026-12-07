@@ -297,6 +297,9 @@ impl Session {
             if let Err(error) = shell.run_prompt_hook() {
                 eprintln!("rcrs: {error}");
             }
+            if let Err(error) = shell.run_directory_hook() {
+                eprintln!("rcrs: rcrs_chpwd: {error}");
+            }
             if let Err(error) = history.refresh() {
                 eprintln!("rcrs: history: {error}");
             }

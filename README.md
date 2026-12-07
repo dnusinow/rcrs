@@ -25,6 +25,10 @@ and exports the colon-separated `PATH` to child processes. Use `pushd DIR`
 to change directories and save your current location, `popd` to return,
 and `dirs` to print the directory stack. In an empty interactive prompt,
 Alt-Left and Alt-Right walk the history of visited directories.
+Define `fn rcrs_chpwd { ... }` to run code when the directory changes. It
+receives the new directory as `$1` before the first prompt and after each
+command that changed it. The [sample rcrc](examples/rcrc) has recipes for
+zoxide's `z` and for direnv.
 
 ## Learn rcrs
 

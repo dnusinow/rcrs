@@ -108,6 +108,7 @@ pub struct Shell {
     data_pipe_stage: bool,
     directory_stack: Vec<PathBuf>,
     directory_trail: Option<directories::DirectoryTrail>,
+    hook_directory: Option<PathBuf>,
 }
 
 impl Shell {
@@ -209,6 +210,7 @@ impl Shell {
             data_pipe_stage: false,
             directory_stack: Vec::new(),
             directory_trail: None,
+            hook_directory: None,
         };
         shell.update_status(vec![Outcome::Exit(0)]);
         shell

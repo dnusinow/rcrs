@@ -48,6 +48,25 @@ impl Shell {
         }
     }
 
+    /// Run `rcrs_chpwd NEW` when the working directory differs from the last
+    /// prompt, and once at the first prompt. The command status is preserved.
+    pub fn run_directory_hook(&mut self) -> Result<(), Error> {
+        let Ok(current) = env::current_dir() else {
+            return Ok(());
+        };
+        if !self.structured_data() || self.hook_directory.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        self.hook_directory = Some(current.clone());
+        let status = self.status;
+        let words = self.variable(b"status").unwrap_or_default();
+        let result = self.run_function(b"rcrs_chpwd", &[current.into_os_string()]);
+        self.restore_status(status, words);
+        // A hook that changes directory does not trigger itself again.
+        self.hook_directory = env::current_dir().ok();
+        result.map(|_| ())
+    }
+
     pub fn navigate_directory_trail(&mut self, older: bool) -> bool {
         self.directory_trail
             .as_mut()

@@ -1446,6 +1446,30 @@ fn with_keys_prompt(run: impl FnOnce(&mut File, &mut Vec<u8>), expected_stdout: 
 }
 
 #[test]
+fn directory_hook_runs_once_after_each_change() {
+    let dir = std::env::temp_dir().join(format!("rcrs-chpwd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let shown = dir.display().to_string();
+    with_keys_prompt(
+        |tty, received| {
+            for command in [
+                "fn rcrs_chpwd { echo hook $1; false }\r".to_owned(),
+                format!("cd {shown}\r"),
+                format!("cd {shown}\r"),
+                "cd /rcrs-no-such-directory\r".to_owned(),
+                "echo after-failure\r".to_owned(),
+            ] {
+                tty.write_all(command.as_bytes()).unwrap();
+                wait_for_keys_prompt(tty, received);
+            }
+        },
+        &format!("hook {shown}\nafter-failure\n"),
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn replay_submits_an_edited_recall_and_loads_the_next_entry_without_running_it() {
     with_keys_prompt(
         |tty, received| {
