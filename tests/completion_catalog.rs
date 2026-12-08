@@ -710,3 +710,115 @@ fn unix_zsh_port_exposes_apple_ls_extensions() {
     expect(&registry, &env, "ls -D '%F", "%F ");
     assert!(choices(&registry, "ls -U -c", &env).is_empty());
 }
+
+#[test]
+fn completes_perl_awk_and_jq_script_and_option_operands() {
+    let temp = Temp::new();
+    install_fixture(&temp, "gawk", "printf '%s\\n' 'GNU Awk 5.3.1'");
+    for file in [
+        "report.pl",
+        "report.csv",
+        "rules.awk",
+        "filter.jq",
+        "data file.json",
+    ] {
+        fs::write(temp.0.join(file), "").unwrap();
+    }
+    fs::create_dir(temp.0.join("local library")).unwrap();
+    fs::write(temp.0.join("local file"), "").unwrap();
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    for (line, candidate) in [
+        ("perl -", "-M "),
+        ("perl rep", "report.pl "),
+        ("perl -I 'local l", "'local library'/"),
+        ("perl -e 'print 1' rep", "report.csv "),
+        ("awk -f ru", "rules.awk "),
+        ("awk -f rules.awk rep", "report.csv "),
+        ("gawk '--lint=fa", "'--lint=fatal' "),
+        ("gawk --inc", "--include "),
+        ("jq --sort", "--sort-keys "),
+        ("jq --indent ", "4 "),
+        ("jq --from-file fi", "filter.jq "),
+        ("jq --slurpfile items 'data f", "'data file.json' "),
+        ("jq --arg value null . 'data f", "'data file.json' "),
+    ] {
+        expect(&registry, &env, line, candidate);
+    }
+    for line in [
+        "perl repor", // only the script is offered as Perl's first operand
+        "perl -I 'local f",
+        "awk --inc",
+        "jq --arg value 'data f",
+        "jq --args . 'data f",
+        "jq -f filter.jq --args 'data f",
+        "jq -ffi",
+    ] {
+        let result = choices(&registry, line, &env);
+        assert!(
+            !result.iter().any(|choice| {
+                choice.contains(".csv")
+                    || choice.contains("local file")
+                    || choice.contains("--include")
+                    || choice.contains("data file")
+                    || choice.contains("filter.jq")
+            }),
+            "{line:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn completes_xattr_operations_and_keeps_attribute_operands_out_of_path_completion() {
+    let temp = Temp::new();
+    let env = Environment {
+        cwd: temp.0.clone(),
+        ..Environment::default()
+    };
+    let registry = Registry::default();
+    fs::write(temp.0.join("document.txt"), "").unwrap();
+
+    expect(&registry, &env, "xattr -", "-p ");
+    expect(&registry, &env, "xattr --", "--help ");
+    expect(&registry, &env, "xattr -p -", "-r ");
+    expect(&registry, &env, "xattr -w -", "-x ");
+    assert!(choices(&registry, "xattr -w -- -", &env).is_empty());
+    assert!(choices(&registry, "xattr -w doc", &env).is_empty());
+    assert!(choices(&registry, "xattr -w example.flag doc", &env).is_empty());
+    expect(
+        &registry,
+        &env,
+        "xattr -w example.flag value doc",
+        "document.txt ",
+    );
+    expect(
+        &registry,
+        &env,
+        "xattr -rs -p example.flag doc",
+        "document.txt ",
+    );
+    expect(
+        &registry,
+        &env,
+        "xattr -p -r example.flag doc",
+        "document.txt ",
+    );
+    expect(
+        &registry,
+        &env,
+        "xattr -w -x example.flag value doc",
+        "document.txt ",
+    );
+    expect(&registry, &env, "xattr -c -", "-s ");
+    for disallowed in ["-d ", "-p ", "-w ", "-l ", "-x "] {
+        assert!(
+            !choices(&registry, "xattr -c -", &env)
+                .iter()
+                .any(|value| value == disallowed),
+            "{disallowed:?} conflicts with -c"
+        );
+    }
+    assert!(choices(&registry, "xattr document.txt -", &env).is_empty());
+    assert!(!registry.needs_worker("xattr -p ", "xattr -p ".len(), &env));
+}
