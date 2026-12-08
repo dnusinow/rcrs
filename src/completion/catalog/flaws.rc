@@ -83,7 +83,12 @@ case stop hibernate ssh web
     for (name in words{comp-flaws running})
         comp-item $name instances 'Running Flaws instance' space
 case terminate scp
-    for (name in words{comp-flaws any})
-        comp-item $name instances 'Flaws instance' space
+    if (~ $subcommand scp && ~ $comp_prefix *:*) exit 0
+    for (name in words{comp-flaws any}) {
+        if (~ $subcommand scp)
+            comp-item $name^: instances 'Flaws instance' none
+        if not
+            comp-item $name instances 'Flaws instance' space
+    }
 }
 exit 0

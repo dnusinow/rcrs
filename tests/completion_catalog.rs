@@ -288,6 +288,134 @@ printf '%s\n' '[{"name":"work-running","state":"running"},{"name":"work-stopped"
     expect(&registry, &env, "flaws web work-run", "work-running ");
     assert!(choices(&registry, "flaws start work-run", &env).is_empty());
     assert!(choices(&registry, "flaws stop work-st", &env).is_empty());
+    expect(&registry, &env, "flaws scp work-run", "work-running:");
+}
+
+#[test]
+fn completes_dynamic_github_operands() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "gh",
+        r#"
+case "$*" in
+    'repo list --limit 100 --json nameWithOwner') printf '%s\n' '[{"nameWithOwner":"acme/rcrs"}]' ;;
+    'pr list --limit 100 --json number') printf '%s\n' '[{"number":101}]' ;;
+    'issue list --limit 100 --json number') printf '%s\n' '[{"number":23}]' ;;
+    'run list --limit 100 --json databaseId') printf '%s\n' '[{"databaseId":42}]' ;;
+    'workflow list --limit 100 --json name') printf '%s\n' '[{"name":"ci.yml"}]' ;;
+    'release list --limit 100 --json tagName') printf '%s\n' '[{"tagName":"v1.2.3"}]' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "gh pr che", "checkout ");
+    expect(&registry, &env, "gh pr checkout ", "101 ");
+    expect(&registry, &env, "gh issue view ", "23 ");
+    expect(&registry, &env, "gh repo clone acme/", "acme/rcrs ");
+    expect(&registry, &env, "gh run view ", "42 ");
+    expect(&registry, &env, "gh workflow run ci", "ci.yml ");
+    expect(&registry, &env, "gh release view v", "v1.2.3 ");
+}
+
+#[test]
+fn completes_dynamic_terraform_operands() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "terraform",
+        r#"
+case "$*" in
+    'workspace list') printf '%s\n' '* default' '  staging' ;;
+    'state list') printf '%s\n' 'module.app.aws_instance.web[0]' ;;
+    'output -json') printf '%s\n' '{"url":"https://example.test","count":1}' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "terraform workspace se", "select ");
+    expect(&registry, &env, "terraform workspace select st", "staging ");
+    expect(
+        &registry,
+        &env,
+        "terraform state show module.",
+        "'module.app.aws_instance.web[0]' ",
+    );
+    expect(&registry, &env, "terraform output u", "url ");
+}
+
+#[test]
+fn completes_dynamic_docker_objects_and_compose_services() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "docker",
+        r#"
+case "$*" in
+    'context ls --format {{.Name}}') printf '%s\n' desktop work ;;
+    'ps -a --format {{.Names}}') printf '%s\n' api worker ;;
+    'images --format {{.Repository}}:{{.Tag}}') printf '%s\n' acme/api:latest ;;
+    'volume ls --format {{.Name}}') printf '%s\n' cache ;;
+    'network ls --format {{.Name}}') printf '%s\n' backend ;;
+    'compose config --services') printf '%s\n' api web ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "docker context us", "use ");
+    expect(&registry, &env, "docker context use wo", "work ");
+    expect(&registry, &env, "docker run acme/", "acme/api:latest ");
+    expect(&registry, &env, "docker stop w", "worker ");
+    expect(&registry, &env, "docker compose up w", "web ");
+    expect(&registry, &env, "docker volume rm c", "cache ");
+    expect(&registry, &env, "docker network rm b", "backend ");
+}
+
+#[test]
+fn completes_dynamic_cargo_and_homebrew_operands() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "cargo",
+        r#"
+test "$*" = 'metadata --no-deps --format-version 1' || exit 1
+printf '%s\n' '{"packages":[{"name":"app","targets":[{"name":"rcrs"}]}]}'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "brew",
+        r#"
+case "$*" in
+    'list --formula') printf '%s\n' ripgrep ;;
+    'list --cask') printf '%s\n' ghostty ;;
+    'services list --json') printf '%s\n' '[{"name":"postgresql@16"}]' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "cargo build -p a", "app ");
+    expect(&registry, &env, "cargo run --bin rc", "rcrs ");
+    expect(&registry, &env, "brew install rip", "ripgrep ");
+    expect(&registry, &env, "brew install --cask gho", "ghostty ");
+    expect(
+        &registry,
+        &env,
+        "brew services start post",
+        "'postgresql@16' ",
+    );
 }
 
 #[test]

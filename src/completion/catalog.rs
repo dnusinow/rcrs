@@ -13,6 +13,11 @@ use std::rc::Rc;
 
 const GIT: &[u8] = include_bytes!("catalog/git.rc");
 const FLAWS: &[u8] = include_bytes!("catalog/flaws.rc");
+const GH: &[u8] = include_bytes!("catalog/gh.rc");
+const TERRAFORM: &[u8] = include_bytes!("catalog/terraform.rc");
+const DOCKER: &[u8] = include_bytes!("catalog/docker.rc");
+const CARGO: &[u8] = include_bytes!("catalog/cargo.rc");
+const BREW: &[u8] = include_bytes!("catalog/brew.rc");
 const SSH: &[u8] = include_bytes!("catalog/ssh.rc");
 const RCRS: &[u8] = include_bytes!("catalog/rcrs.rc");
 const TMUX: &[u8] = include_bytes!("catalog/tmux.rc");
@@ -26,12 +31,17 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
     }
     match ctx.command.as_deref()? {
         "flaws" => Some(FLAWS),
+        "gh" => Some(GH),
+        "terraform" => Some(TERRAFORM),
+        "docker" => Some(DOCKER),
+        "cargo" => Some(CARGO),
+        "brew" => Some(BREW),
         "git" => Some(GIT),
         "rcrs" => Some(RCRS),
         "tmux" => Some(TMUX),
         "rustup" => Some(RUSTUP),
         "ssh" | "scp" => Some(SSH),
-        "cargo" | "gh" | "brew" | "docker" | "kubectl" | "npm" | "apt" | "dnf" => Some(STATIC),
+        "kubectl" | "npm" | "apt" | "dnf" => Some(STATIC),
         command => unix_utility(command).map(|_| UNIX),
     }
 }
@@ -52,13 +62,25 @@ fn unix_utility(command: &str) -> Option<&str> {
 pub(super) fn is_dynamic(ctx: &Context) -> bool {
     ctx.position == Position::Argument
         && ctx.command.as_deref().is_some_and(|command| {
-            matches!(command, "flaws" | "git" | "ssh" | "scp" | "tmux" | "rustup")
-                || (unix_utility(command).is_some()
-                    && (ctx.prefix.starts_with('-')
-                        || ctx
-                            .arguments
-                            .iter()
-                            .any(|argument| argument.starts_with('-'))))
+            matches!(
+                command,
+                "brew"
+                    | "cargo"
+                    | "docker"
+                    | "flaws"
+                    | "gh"
+                    | "git"
+                    | "scp"
+                    | "ssh"
+                    | "terraform"
+                    | "tmux"
+                    | "rustup"
+            ) || (unix_utility(command).is_some()
+                && (ctx.prefix.starts_with('-')
+                    || ctx
+                        .arguments
+                        .iter()
+                        .any(|argument| argument.starts_with('-'))))
         })
 }
 
@@ -209,6 +231,11 @@ pub(super) fn candidates(
                 vector(ssh_config::host_patterns(&env, words.first().copied()))
             }
             ("comp-flaws", [state]) => vector(flaws_instances(&env, state)),
+            ("comp-trim", [text]) => Value::String(text.trim().into()),
+            ("comp-json-field", [field, program, args @ ..]) => {
+                vector(json_field(&env, field, program, args))
+            }
+            ("comp-json-keys", [program, args @ ..]) => vector(json_keys(&env, program, args)),
             ("comp-drop-prefix", [prefix, text]) => {
                 Value::String(text.strip_prefix(prefix).unwrap_or(text).into())
             }
@@ -312,4 +339,57 @@ fn flaws_instances(env: &Environment, state: &str) -> Vec<String> {
         }
     }
     names.into_iter().collect()
+}
+
+fn command_output(env: &Environment, program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = Command::new(program);
+    let path = std::env::join_paths(&env.path).ok()?;
+    command.env("PATH", path).args(args);
+    provider::exchange(&mut command, &[], env).ok()
+}
+
+fn json_field(env: &Environment, field: &str, program: &str, args: &[&str]) -> Vec<String> {
+    let Some(output) = command_output(env, program, args) else {
+        return Vec::new();
+    };
+    let Ok(value) = crate::data::parse("json", &output) else {
+        return Vec::new();
+    };
+    let path: Vec<_> = field.split('.').collect();
+    let mut values = Vec::new();
+    collect_json_field(&value, &path, &mut values);
+    values.sort();
+    values.dedup();
+    values
+}
+
+fn collect_json_field(value: &Value, path: &[&str], output: &mut Vec<String>) {
+    if let Value::Vector(values) = value {
+        for value in values {
+            collect_json_field(value, path, output);
+        }
+        return;
+    }
+    if let Some((field, rest)) = path.split_first() {
+        if let Value::Dict(fields) = value
+            && let Some((_, value)) = fields.iter().find(|(key, _)| key == field)
+        {
+            collect_json_field(value, rest, output);
+        }
+        return;
+    }
+    match value {
+        Value::String(value) | Value::Number(value) => output.push(value.clone()),
+        _ => {}
+    }
+}
+
+fn json_keys(env: &Environment, program: &str, args: &[&str]) -> Vec<String> {
+    let Some(output) = command_output(env, program, args) else {
+        return Vec::new();
+    };
+    let Ok(Value::Dict(fields)) = crate::data::parse("json", &output) else {
+        return Vec::new();
+    };
+    fields.into_iter().map(|(key, _)| key).collect()
 }

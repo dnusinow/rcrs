@@ -1,0 +1,115 @@
+# Docker completion using local contexts, objects and Compose services.
+fn docker-options {
+    comp-item -c options 'Select a Docker context' space
+    comp-item --context options 'Select a Docker context' space
+    comp-item -H options 'Connect to a Docker daemon' space
+    comp-item --host options 'Connect to a Docker daemon' space
+    comp-item -D options 'Enable debug logging' space
+    comp-item --debug options 'Enable debug logging' space
+}
+
+fn docker-contexts {
+    for (context in words{comp-run line docker context ls --format '{{.Name}}'})
+        comp-item $context contexts 'Docker context' space
+}
+
+fn docker-containers {
+    for (container in words{comp-run line docker ps -a --format '{{.Names}}'})
+        comp-item $container containers 'Docker container' space
+}
+
+fn docker-images {
+    for (image in words{comp-run line docker images --format '{{.Repository}}:{{.Tag}}'})
+        comp-item $image images 'Docker image' space
+}
+
+fn docker-volumes {
+    for (volume in words{comp-run line docker volume ls --format '{{.Name}}'})
+        comp-item $volume volumes 'Docker volume' space
+}
+
+fn docker-networks {
+    for (network in words{comp-run line docker network ls --format '{{.Name}}'})
+        comp-item $network networks 'Docker network' space
+}
+
+fn docker-services {
+    for (service in words{comp-run line docker compose config --services})
+        comp-item $service services 'Compose service' space
+}
+
+command=''
+subcommand=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+    }
+    if not {
+        switch ($arg) {
+        case -c --context -H --host -f --file -p --project-name --profile --env-file \
+            --parallel --project-directory --ansi --progress
+            pending=yes
+        case -*
+        case +*
+        case *
+            if (~ $command '') command=$arg
+            if not if (~ $subcommand '' && ~ $command compose context image container volume network)
+                subcommand=$arg
+        }
+    }
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) docker-options
+    if not comp-group commands attach build bake commit compose config container cp create diff events \
+        exec export history image images info inspect kill login logout logs network pause \
+        plugin port ps pull push rename restart rm rmi run save search start stats stop system tag top \
+        version volume wait
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    docker-options
+    exit 0
+}
+
+switch ($command^':'^$subcommand) {
+case context:
+    comp-group commands create export import inspect ls rm show update use
+case image:
+    comp-group commands build history import inspect load ls prune pull push rm save tag
+case container:
+    comp-group commands attach commit cp create diff exec export inspect kill logs ls pause port \
+        prune rename restart rm run start stats stop top unpause update wait
+case volume:
+    comp-group commands create inspect ls prune rm update
+case network:
+    comp-group commands connect create disconnect inspect ls prune rm
+case compose:
+    comp-group commands build config cp create down events exec images kill logs ls pause port pull \
+        push restart rm run scale start stats stop top up version volumes wait watch
+case context:use context:rm context:inspect
+    docker-contexts
+case image:history image:inspect image:push image:rm image:save image:tag image:pull
+    docker-images
+case container:attach container:commit container:diff container:exec container:export container:inspect \
+    container:kill container:logs container:pause container:port container:rename container:restart \
+    container:rm container:start container:stats container:stop container:top container:unpause \
+    container:update container:wait
+    docker-containers
+case compose:attach compose:exec compose:kill compose:logs compose:pause compose:port compose:restart \
+    compose:run compose:scale compose:start compose:stats compose:stop compose:top compose:up
+    docker-services
+case volume:inspect volume:rm
+    docker-volumes
+case network:connect network:disconnect network:inspect network:rm
+    docker-networks
+case run: create: pull:
+    if (~ $#comp_args 1)
+    docker-images
+case start: stop: restart: kill: rm: logs: exec: inspect: attach: port: top: stats: wait:
+    if (~ $#comp_args 1)
+    docker-containers
+}
+exit 0

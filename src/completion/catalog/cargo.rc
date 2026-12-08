@@ -1,0 +1,60 @@
+# Cargo completion for workspace-local package and target names.
+fn cargo-options {
+    comp-group options --color --config --frozen --help --locked --offline --version -q -v
+}
+
+fn cargo-packages {
+    for (package in words{comp-json-field packages.name cargo metadata --no-deps --format-version 1})
+        comp-item $package packages 'Workspace package' space
+}
+
+fn cargo-targets {
+    for (target in words{comp-json-field packages.targets.name cargo metadata --no-deps --format-version 1})
+        comp-item $target targets 'Workspace target' space
+}
+
+command=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+    }
+    if not switch ($arg) {
+    case -p --package --bin
+        pending=yes
+    case +* -*
+    case *
+        if (~ $command '') command=$arg
+    }
+}
+
+if (~ $pending yes) {
+    switch ($command) {
+    case build check clippy doc run test
+        for (arg in $comp_args) if (~ $arg -p --package) {
+            cargo-packages
+            exit 0
+        }
+        for (arg in $comp_args) if (~ $arg --bin) {
+            cargo-targets
+            exit 0
+        }
+    }
+    exit 0
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) cargo-options
+    if not comp-group commands add build check clean clippy doc fetch fix fmt init install metadata new \
+        publish remove run search test tree uninstall update
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    cargo-options
+    comp-group options --all-features --bin --features --manifest-path --no-default-features --package \
+        --release --target --workspace -F -p
+    exit 0
+}
+
+exit 0

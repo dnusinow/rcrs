@@ -1,0 +1,111 @@
+# GitHub CLI completion with bounded local-repository queries.
+fn gh-options {
+    comp-item --help options 'Show command help' space
+    comp-item --version options 'Print the GitHub CLI version' space
+    comp-item -R options 'Select another repository' space
+    comp-item --repo options 'Select another repository' space
+}
+
+fn gh-repos {
+    for (repo in words{comp-json-field nameWithOwner gh repo list --limit 100 --json nameWithOwner})
+        comp-item $repo repositories 'Repository' space
+}
+
+fn gh-prs {
+    for (number in words{comp-json-field number gh pr list --limit 100 --json number})
+        comp-item $number pull-requests 'Open pull request' space
+}
+
+fn gh-issues {
+    for (number in words{comp-json-field number gh issue list --limit 100 --json number})
+        comp-item $number issues 'Open issue' space
+}
+
+fn gh-runs {
+    for (number in words{comp-json-field databaseId gh run list --limit 100 --json databaseId})
+        comp-item $number workflow-runs 'Workflow run' space
+}
+
+fn gh-workflows {
+    for (name in words{comp-json-field name gh workflow list --limit 100 --json name})
+        comp-item $name workflows 'Workflow' space
+}
+
+fn gh-releases {
+    for (tag in words{comp-json-field tagName gh release list --limit 100 --json tagName})
+        comp-item $tag releases 'Release tag' space
+}
+
+command=''
+subcommand=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+    }
+    if not switch ($arg) {
+    case -R --repo
+        pending=yes
+    case -*
+    case *
+        if (~ $command '') command=$arg
+        if not if (~ $subcommand '' && ~ $command pr issue repo run workflow release auth)
+            subcommand=$arg
+    }
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) gh-options
+    if not comp-group commands api auth browse codespace discussion gist issue org pr project \
+        release repo run search workflow status
+    exit 0
+}
+
+if (~ $subcommand '') {
+    if (~ $comp_prefix -*) gh-options
+    if not switch ($command) {
+    case pr
+        comp-group commands checkout checks close comment create diff edit list lock merge ready \
+            reopen revert review status unlock update-branch view
+    case issue
+        comp-group commands close comment create delete edit develop list lock pin reopen status \
+            transfer unlock unpin view
+    case repo
+        comp-group commands archive clone create delete edit fork list rename set-default sync view
+    case run
+        comp-group commands cancel delete download list rerun view watch
+    case workflow
+        comp-group commands disable enable list run view
+    case release
+        comp-group commands create delete delete-asset download edit list upload verify verify-asset view
+    case auth
+        comp-group commands login logout refresh status switch token
+    case *
+        comp-group commands
+    }
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    gh-options
+    exit 0
+}
+
+switch ($command^':'^$subcommand) {
+case pr:checkout pr:checks pr:close pr:comment pr:diff pr:edit pr:lock pr:merge pr:ready pr:reopen \
+    pr:revert pr:review pr:unlock pr:update-branch pr:view
+    gh-prs
+case issue:close issue:comment issue:delete issue:develop issue:edit issue:lock issue:pin \
+    issue:reopen issue:transfer issue:unlock issue:unpin issue:view
+    gh-issues
+case repo:clone
+    gh-repos
+case run:cancel run:delete run:download run:rerun run:view run:watch
+    gh-runs
+case workflow:disable workflow:enable workflow:run workflow:view
+    gh-workflows
+case release:delete release:delete-asset release:download release:edit release:upload \
+    release:verify-asset release:view
+    gh-releases
+}
+exit 0

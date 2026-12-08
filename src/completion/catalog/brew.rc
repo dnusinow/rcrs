@@ -1,0 +1,55 @@
+# Homebrew completion from locally installed formulae, casks and services.
+fn brew-options {
+    comp-item --help options 'Show command help' space
+    comp-item --version options 'Print the Homebrew version' space
+}
+
+kind=formula
+for (arg in $comp_args) {
+    switch ($arg) {
+    case --cask
+        kind=cask
+    case --formula
+        kind=formula
+    }
+}
+
+fn brew-packages {
+    if (~ $kind cask) {
+        for (package in words{comp-run line brew list --cask})
+            comp-item $package packages 'Installed Homebrew cask' space
+    }
+    if not {
+        for (package in words{comp-run line brew list --formula})
+            comp-item $package packages 'Installed Homebrew formula' space
+    }
+}
+
+command=''
+if (! ~ $#comp_args 0) if (! ~ $comp_args(1) -*) command=$comp_args(1)
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) brew-options
+    if not comp-group commands autoremove cleanup config create deps doctor edit fetch formulae info install \
+        list outdated services search tap uninstall unlink update upgrade
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    brew-options
+    if (~ $command install) comp-group options --cask --debug --dry-run --formula --verbose
+    exit 0
+}
+
+switch ($command) {
+case install uninstall info upgrade reinstall link unlink deps
+    brew-packages
+case services
+    comp-group commands cleanup info list restart run start stop
+    if (~ $#comp_args 1) exit 0
+    if (~ $comp_args(2) list info restart run start stop) {
+        for (service in words{comp-json-field name brew services list --json})
+            comp-item $service services 'Homebrew service' space
+    }
+}
+exit 0
