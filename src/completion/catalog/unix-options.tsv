@@ -1045,3 +1045,16 @@ portable	-j	flag		--join-output -r --raw-output		Write raw strings without a tra
 portable	-n	flag		--null-input		Run the filter without reading input
 portable	-r	flag		--raw-output -j --join-output		Write string values without JSON quoting
 portable	-s	flag		--slurp		Collect input JSON values into one array
+
+[xattr]
+portable	--help	flag		-h -c -d -l -p -r -s -v -w -x		Show usage
+portable	-c	flag		-d -l -p -w -x		Remove all extended attributes
+portable	-d	flag		-c -l -p -w -x		Remove the named extended attribute
+portable	-h	flag		--help -c -d -l -p -r -s -v -w -x		Show usage
+portable	-l	flag		-c -d -w		Show names and values in long format
+portable	-p	flag		-c -d -w		Print the value of the named extended attribute
+portable	-r	flag				Process directories recursively
+portable	-s	flag				Operate on the symbolic link itself
+portable	-v	flag		-w		Print file names even for a single file
+portable	-w	flag		-c -d -l -p -v		Set the named extended attribute to the supplied value
+portable	-x	flag		-c -d		Use hexadecimal input and output for values

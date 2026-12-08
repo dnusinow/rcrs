@@ -250,6 +250,7 @@ pub(super) fn complete(
     let mut seen = BTreeSet::new();
     let mut pending = None::<std::str::Split<'_, char>>;
     let mut operand_count = 0;
+    let options_before_operands = matches!(utility, "perl" | "xattr");
     let mut end_options = false;
     let mut args = ctx.arguments.iter();
     while let Some(word) = args.next() {
@@ -260,7 +261,7 @@ pub(super) fn complete(
             end_options = true;
             continue;
         }
-        let matched = if end_options || (utility == "perl" && operand_count > 0) {
+        let matched = if end_options || (options_before_operands && operand_count > 0) {
             Vec::new()
         } else {
             option_word(utility, word, &specs)
@@ -297,7 +298,19 @@ pub(super) fn complete(
     if let Some(action) = pending.and_then(|mut actions| actions.next()) {
         return contextual(argument_candidates(action, ctx, env, home_path));
     }
-    if utility == "perl" && operand_count > 0 {
+    if utility == "xattr" {
+        let literal_operands = if seen.contains("-w") {
+            2
+        } else {
+            usize::from(seen.contains("-d") || seen.contains("-p"))
+        };
+        if operand_count < literal_operands
+            && (end_options || operand_count > 0 || !ctx.prefix.starts_with('-'))
+        {
+            return contextual(Vec::new());
+        }
+    }
+    if options_before_operands && operand_count > 0 {
         return Output::default();
     }
     let jq_filter_file = utility == "jq" && (seen.contains("-f") || seen.contains("--from-file"));

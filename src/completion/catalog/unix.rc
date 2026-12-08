@@ -30,6 +30,6 @@ fn unix-variant {
 }
 
 variant=portable
-if (! ~ $comp_utility perl jq) unix-variant
+if (! ~ $comp_utility perl jq xattr) unix-variant
 comp-unix-options $comp_utility $variant
 exit 0

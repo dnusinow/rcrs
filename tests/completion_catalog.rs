@@ -663,3 +663,57 @@ fn completes_perl_awk_and_jq_script_and_option_operands() {
         );
     }
 }
+
+#[test]
+fn completes_xattr_operations_and_keeps_attribute_operands_out_of_path_completion() {
+    let temp = Temp::new();
+    let env = Environment {
+        cwd: temp.0.clone(),
+        ..Environment::default()
+    };
+    let registry = Registry::default();
+    fs::write(temp.0.join("document.txt"), "").unwrap();
+
+    expect(&registry, &env, "xattr -", "-p ");
+    expect(&registry, &env, "xattr --", "--help ");
+    expect(&registry, &env, "xattr -p -", "-r ");
+    expect(&registry, &env, "xattr -w -", "-x ");
+    assert!(choices(&registry, "xattr -w -- -", &env).is_empty());
+    assert!(choices(&registry, "xattr -w doc", &env).is_empty());
+    assert!(choices(&registry, "xattr -w example.flag doc", &env).is_empty());
+    expect(
+        &registry,
+        &env,
+        "xattr -w example.flag value doc",
+        "document.txt ",
+    );
+    expect(
+        &registry,
+        &env,
+        "xattr -rs -p example.flag doc",
+        "document.txt ",
+    );
+    expect(
+        &registry,
+        &env,
+        "xattr -p -r example.flag doc",
+        "document.txt ",
+    );
+    expect(
+        &registry,
+        &env,
+        "xattr -w -x example.flag value doc",
+        "document.txt ",
+    );
+    expect(&registry, &env, "xattr -c -", "-s ");
+    for disallowed in ["-d ", "-p ", "-w ", "-l ", "-x "] {
+        assert!(
+            !choices(&registry, "xattr -c -", &env)
+                .iter()
+                .any(|value| value == disallowed),
+            "{disallowed:?} conflicts with -c"
+        );
+    }
+    assert!(choices(&registry, "xattr document.txt -", &env).is_empty());
+    assert!(!registry.needs_worker("xattr -p ", "xattr -p ".len(), &env));
+}

@@ -56,7 +56,7 @@ fn unix_utility(command: &str) -> Option<&str> {
     match name {
         "ls" | "cp" | "mv" | "rm" | "mkdir" | "cat" | "grep" | "find" | "sed" | "sort" | "head"
         | "tail" | "wc" | "du" | "df" | "chmod" | "ln" | "touch" | "cut" | "uniq" | "perl"
-        | "awk" | "jq" => Some(name),
+        | "awk" | "jq" | "xattr" => Some(name),
         _ => None,
     }
 }
@@ -77,7 +77,8 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
                     | "terraform"
                     | "tmux"
                     | "rustup"
-            ) || (unix_utility(command).is_some_and(|utility| !matches!(utility, "perl" | "jq"))
+            ) || (unix_utility(command)
+                .is_some_and(|utility| !matches!(utility, "perl" | "jq" | "xattr"))
                 && (ctx.prefix.starts_with('-')
                     || ctx
                         .arguments
