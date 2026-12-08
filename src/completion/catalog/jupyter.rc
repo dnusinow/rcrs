@@ -1,0 +1,69 @@
+# Jupyter namespace and notebook-stack completion.
+fn jupyter-options {
+    comp-item -h options 'Show help' space
+    comp-item --config-dir options 'Show the Jupyter config directory' space
+    comp-item --data-dir options 'Show the Jupyter data directory' space
+    comp-item --runtime-dir options 'Show the Jupyter runtime directory' space
+    comp-item --paths options 'Show Jupyter search paths' space
+    comp-item --json options 'Print paths as JSON' space
+}
+
+fn jupyter-kernels {
+    for (kernel in words{comp-json-keys-at kernelspecs jupyter kernelspec list --json})
+        comp-item $kernel kernels 'Installed Jupyter kernel' space
+}
+
+command=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --config-dir --data-dir --runtime-dir --paths --json
+    case -h
+    case -*
+    case *
+        if (~ $command '') command=$arg
+    }
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) jupyter-options
+    if not comp-group commands console execute kernelspec lab labextension nbclassic nbconvert \
+        notebook qtconsole run server troubleshoot trust
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    jupyter-options
+    switch ($command) {
+    case console
+        comp-group options --existing --kernel --no-browser --generate-config
+    case lab notebook nbclassic server
+        comp-group options --allow-root --debug --generate-config --no-browser --no-mathjax \
+            --port --ServerApp.allow_remote_access --ServerApp.root_dir --ip
+    case nbconvert
+        comp-group options --clear-output --execute --inplace --output --output-dir --stdin \
+            --to --template --writer
+    case kernelspec
+        comp-group options --user --replace --sys-prefix --prefix --name
+    case *
+        comp-group options --help --version
+    }
+    exit 0
+}
+
+if (~ $comp_args(1) kernelspec && ! ~ $#comp_args 1) {
+    jupyter-kernels
+    exit 0
+}
+
+switch ($command) {
+case kernelspec
+    comp-group commands install list remove uninstall
+case console
+    if (~ $comp_prefix '') jupyter-kernels
+}
+exit 0

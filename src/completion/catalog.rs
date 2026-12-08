@@ -18,6 +18,18 @@ const TERRAFORM: &[u8] = include_bytes!("catalog/terraform.rc");
 const DOCKER: &[u8] = include_bytes!("catalog/docker.rc");
 const CARGO: &[u8] = include_bytes!("catalog/cargo.rc");
 const BREW: &[u8] = include_bytes!("catalog/brew.rc");
+const PYTHON: &[u8] = include_bytes!("catalog/python.rc");
+const UV: &[u8] = include_bytes!("catalog/uv.rc");
+const IPYTHON: &[u8] = include_bytes!("catalog/ipython.rc");
+const PIP: &[u8] = include_bytes!("catalog/pip.rc");
+const JUPYTER: &[u8] = include_bytes!("catalog/jupyter.rc");
+const PYTEST: &[u8] = include_bytes!("catalog/pytest.rc");
+const POETRY: &[u8] = include_bytes!("catalog/poetry.rc");
+const PIPX: &[u8] = include_bytes!("catalog/pipx.rc");
+const CONDA: &[u8] = include_bytes!("catalog/conda.rc");
+const PYENV: &[u8] = include_bytes!("catalog/pyenv.rc");
+const RUFF: &[u8] = include_bytes!("catalog/ruff.rc");
+const PRE_COMMIT: &[u8] = include_bytes!("catalog/pre-commit.rc");
 const SSH: &[u8] = include_bytes!("catalog/ssh.rc");
 const RCRS: &[u8] = include_bytes!("catalog/rcrs.rc");
 const TMUX: &[u8] = include_bytes!("catalog/tmux.rc");
@@ -36,6 +48,18 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
         "docker" => Some(DOCKER),
         "cargo" => Some(CARGO),
         "brew" => Some(BREW),
+        "python" | "python3" => Some(PYTHON),
+        "uv" | "uvx" => Some(UV),
+        "ipython" | "ipython3" => Some(IPYTHON),
+        "pip" | "pip3" => Some(PIP),
+        "jupyter" => Some(JUPYTER),
+        "pytest" | "py.test" => Some(PYTEST),
+        "poetry" => Some(POETRY),
+        "pipx" => Some(PIPX),
+        "conda" | "mamba" | "micromamba" => Some(CONDA),
+        "pyenv" => Some(PYENV),
+        "ruff" => Some(RUFF),
+        "pre-commit" => Some(PRE_COMMIT),
         "git" => Some(GIT),
         "rcrs" => Some(RCRS),
         "tmux" => Some(TMUX),
@@ -75,6 +99,21 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
                     | "terraform"
                     | "tmux"
                     | "rustup"
+                    | "conda"
+                    | "mamba"
+                    | "micromamba"
+                    | "ipython"
+                    | "ipython3"
+                    | "jupyter"
+                    | "pip"
+                    | "pip3"
+                    | "pipx"
+                    | "poetry"
+                    | "py.test"
+                    | "pytest"
+                    | "pyenv"
+                    | "uv"
+                    | "uvx"
             ) || (unix_utility(command).is_some()
                 && (ctx.prefix.starts_with('-')
                     || ctx
@@ -232,12 +271,21 @@ pub(super) fn candidates(
             }
             ("comp-flaws", [state]) => vector(flaws_instances(&env, state)),
             ("comp-trim", [text]) => Value::String(text.trim().into()),
+            ("comp-first-field", [text]) => {
+                Value::String(text.split_whitespace().next().unwrap_or_default().into())
+            }
             ("comp-json-field", [field, program, args @ ..]) => {
                 vector(json_field(&env, field, program, args))
             }
             ("comp-json-keys", [program, args @ ..]) => vector(json_keys(&env, program, args)),
+            ("comp-json-keys-at", [field, program, args @ ..]) => {
+                vector(json_keys_at(&env, field, program, args))
+            }
             ("comp-drop-prefix", [prefix, text]) => {
                 Value::String(text.strip_prefix(prefix).unwrap_or(text).into())
+            }
+            ("comp-drop-suffix", [suffix, text]) => {
+                Value::String(text.strip_suffix(suffix).unwrap_or(text).into())
             }
             ("comp-split-first", [separator, text]) => vector(
                 text.split_once(separator)
@@ -392,4 +440,27 @@ fn json_keys(env: &Environment, program: &str, args: &[&str]) -> Vec<String> {
         return Vec::new();
     };
     fields.into_iter().map(|(key, _)| key).collect()
+}
+
+fn json_keys_at(env: &Environment, field: &str, program: &str, args: &[&str]) -> Vec<String> {
+    let Some(output) = command_output(env, program, args) else {
+        return Vec::new();
+    };
+    let Ok(value) = crate::data::parse("json", &output) else {
+        return Vec::new();
+    };
+    let mut current = &value;
+    for segment in field.split('.') {
+        let Value::Dict(fields) = current else {
+            return Vec::new();
+        };
+        let Some((_, value)) = fields.iter().find(|(key, _)| key == segment) else {
+            return Vec::new();
+        };
+        current = value;
+    }
+    let Value::Dict(fields) = current else {
+        return Vec::new();
+    };
+    fields.iter().map(|(key, _)| key.clone()).collect()
 }

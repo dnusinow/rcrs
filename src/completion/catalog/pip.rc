@@ -1,0 +1,82 @@
+# pip command, option and installed-package completion.
+fn pip-options {
+    comp-item -h options 'Show help' space
+    comp-item -q options 'Decrease output' space
+    comp-item -v options 'Increase output' space
+    comp-item -V options 'Show the pip version' space
+    comp-item --debug options 'Propagate unhandled exceptions' space
+    comp-item --help options 'Show help' space
+    comp-item --isolated options 'Ignore environment variables and config' space
+    comp-item --no-input options 'Disable prompting' space
+    comp-item --no-cache-dir options 'Disable the cache' space
+    comp-item --python options 'Use a specific Python interpreter' space
+    comp-item --require-virtualenv options 'Require a virtual environment' space
+    comp-item --cache-dir options 'Store cached files here' space
+    comp-item --log options 'Write a verbose log' space
+    comp-item --proxy options 'Use a proxy' space
+    comp-item --retries options 'Maximum connection attempts' space
+    comp-item --timeout options 'Socket timeout' space
+    comp-item --trusted-host options 'Trust a host' space
+    comp-item --cert options 'CA certificate bundle' space
+    comp-item --client-cert options 'Client certificate' space
+    comp-item --use-feature options 'Enable a feature' space
+    comp-item --use-deprecated options 'Enable a deprecated feature' space
+}
+
+fn pip-packages {
+    for (package in words{comp-json-field name $comp_command list '--format=json'})
+        comp-item $package packages 'Installed Python package' space
+}
+
+command=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case -r -c -t --requirement --constraint --target --platform --python-version \
+        --implementation --abi --root --prefix --src --upgrade-strategy --index-url \
+        --extra-index-url -f --find-links --log --python --proxy --retries --timeout \
+        --exists-action --trusted-host --cert --client-cert --cache-dir --use-feature \
+        --use-deprecated --progress-bar --report --group --config-settings --global-option \
+        --no-binary --only-binary
+        pending=yes
+    case -*
+    case *
+        if (~ $command '') command=$arg
+    }
+}
+
+if (~ $pending yes) exit 0
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) pip-options
+    if not comp-group commands cache check completion config debug download freeze hash help \
+        index inspect install list lock search show uninstall wheel
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    pip-options
+    switch ($command) {
+    case install
+        comp-group options --break-system-packages --compile --dry-run --editable --ignore-installed \
+            --no-build-isolation --no-deps --no-index --no-input --pre --progress-bar --require-hashes \
+            --target --upgrade --upgrade-strategy --user -e -I -r -U
+    case list
+        comp-group options --editable --format --local --outdated --path --pre --user --uptodate
+    case freeze
+        comp-group options --all --exclude-editable --local --user
+    case show
+        comp-group options --files
+    }
+    exit 0
+}
+
+switch ($command) {
+case show uninstall check
+    pip-packages
+}
+exit 0

@@ -2,7 +2,10 @@
 
 The bundled definitions include [Flaws](flaws.rc), [GitHub CLI](gh.rc),
 [Terraform](terraform.rc), [Docker](docker.rc), [Cargo](cargo.rc),
-[Homebrew](brew.rc), [SSH and SCP](ssh.rc), [tmux](tmux.rc),
+[Homebrew](brew.rc), [Python](python.rc), [uv](uv.rc), [IPython](ipython.rc),
+[pip](pip.rc), [Jupyter](jupyter.rc), [pytest](pytest.rc), [Poetry](poetry.rc),
+[pipx](pipx.rc), [Conda and Mamba](conda.rc), [pyenv](pyenv.rc), [Ruff](ruff.rc),
+[pre-commit](pre-commit.rc), [SSH and SCP](ssh.rc), [tmux](tmux.rc),
 [rustup](rustup.rc), [rcrs](rcrs.rc),
 [Unix utilities](unix.rc), and
 [static command entries](static.rc). They run in an isolated rcrs evaluator
@@ -22,8 +25,11 @@ process runs in the request's working directory and uses its command search
 path. `comp-paths` offers local path completions. `comp-ssh-config` reads
 OpenSSH `Host` operands and expands `Include` files. `comp-json-field` extracts
 values from bounded JSON command output, while `comp-json-keys` completes the
-keys of a top-level JSON object. The command definitions decide which operands
-are safe to query and how they appear in candidates.
+keys of a top-level JSON object. `comp-json-keys-at` does the same for a nested
+object. `comp-first-field` projects a name from a line-oriented provider result.
+The command definitions decide which operands are safe to query and how they
+appear in candidates. `comp-drop-prefix` and `comp-drop-suffix` normalize
+provider labels without invoking shell tools.
 
 ## Unix utility variants
 
@@ -73,6 +79,17 @@ catalog and native command/path sources.
 | Docker | [CLI reference](https://docs.docker.com/reference/cli/docker/) | Docker CLI documentation; the catalog uses local context, object, and Compose queries. |
 | Cargo | [Command reference](https://doc.rust-lang.org/cargo/commands/) | Rust project licensing; metadata queries are local to the current workspace. |
 | Homebrew | [Manpage](https://docs.brew.sh/Manpage) | Homebrew project licensing; formula, cask, and service queries are local. |
+| Python and pip | [Python command-line](https://docs.python.org/3/using/cmdline.html), [pip completion](https://pip.pypa.io/en/stable/user_guide/#command-completion) | Python PSF License, pip MIT; pip package queries are local. |
+| uv | [uv shell completion](https://docs.astral.sh/uv/getting-started/installation/#shell-autocompletion), [uv CLI](https://docs.astral.sh/uv/reference/cli/) | Astral MIT/Apache-2.0; the port follows uv's generated command tree. |
+| IPython | [IPython command line](https://ipython.readthedocs.io/en/stable/interactive/tutorial.html), [IPython options](https://ipython.readthedocs.io/en/stable/config/options/index.html) | BSD-3-Clause |
+| Jupyter | [Jupyter command](https://docs.jupyter.org/en/stable/use/jupyter-command.html), [Notebook](https://jupyter-notebook.readthedocs.io/en/stable/config.html), [JupyterLab](https://jupyterlab.readthedocs.io/en/stable/user/directories.html) | Jupyter project BSD-3-Clause; kernelspec queries are local. |
+| pytest | [Command-line reference](https://docs.pytest.org/en/stable/reference/reference.html), [Bash completion](https://pytest.org/en/8.1.x/how-to/bash-completion.html) | MIT; marker discovery is local and bounded. |
+| Poetry | [Shell completion](https://python-poetry.org/docs/_index/#oh-my-zsh), [CLI](https://python-poetry.org/docs/cli/) | MIT |
+| pipx | [CLI reference](https://pipx.pypa.io/stable/docs/), [source](https://github.com/pypa/pipx) | MIT |
+| Conda and Mamba | [Conda commands](https://docs.conda.io/projects/conda/en/latest/commands.html), [Mamba](https://mamba.readthedocs.io/en/latest/user_guide/mamba.html) | BSD-3-Clause / BSD-3-Clause |
+| pyenv | [Command reference](https://github.com/pyenv/pyenv/blob/master/COMMANDS.md) | MIT |
+| Ruff | [CLI and shell completion](https://docs.astral.sh/ruff/configuration/#shell-autocompletion) | MIT/Apache-2.0 |
+| pre-commit | [CLI](https://pre-commit.com/#pre-commit) | MIT |
 | Static CLI entries | [kubectl](https://kubernetes.io/docs/reference/kubectl/), [npm CLI](https://docs.npmjs.com/cli/commands/) | Command names and option spellings; these remain static until tested dynamic workflows are added. |
 
 The integration tests exercise local refs, remotes, working tree paths, SSH
@@ -81,7 +98,9 @@ tmux session names on a selected socket, qualified window and pane targets,
 rustup's installed toolchains and removal operands, Flaws instance states,
 GitHub CLI records, Terraform workspaces and outputs, Docker objects and
 Compose services, Cargo metadata, Homebrew packages and services, and rcrs
-dialect, tutorial, and file arguments. Dynamic definitions use bounded local
-queries and preserve ordinary fallback when their provider cannot answer.
+dialect, tutorial, and file arguments. Python-stack fixtures cover package,
+environment, kernel, marker, and version queries. Dynamic definitions use
+bounded local queries and preserve ordinary fallback when their provider cannot
+answer.
 See the [completion porting notes](../../../docs/specs/completion.md#porting-notes)
 for gaps exposed by these workflows.

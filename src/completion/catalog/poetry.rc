@@ -1,0 +1,94 @@
+# Poetry project, environment and package completion.
+fn poetry-options {
+    comp-item -q options 'Do not output any message' space
+    comp-item -v options 'Increase verbosity' space
+    comp-item --ansi options 'Force ANSI output' space
+    comp-item --directory options 'Change to this directory' space
+    comp-item --no-ansi options 'Disable ANSI output' space
+    comp-item --no-cache options 'Disable Poetry cache' space
+    comp-item --project options 'Specify the project directory' space
+    comp-item --quiet options 'Do not output any message' space
+    comp-item --version options 'Show the Poetry version' space
+    comp-item --help options 'Show help' space
+}
+
+fn poetry-environments {
+    for (line in words{comp-run line poetry env list --full-path}) {
+        name=words{comp-first-field $line}
+        if (! ~ $name '') comp-item $name environments 'Poetry environment' space
+    }
+}
+
+fn poetry-packages {
+    for (line in words{comp-run line poetry show --only main --no-ansi}) {
+        name=words{comp-first-field $line}
+        if (! ~ $name '') comp-item $name packages 'Poetry package' space
+    }
+}
+
+command=''
+subcommand=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --directory --project --python --without --with --only --sync --extras \
+        --group --format --output --optional
+        pending=yes
+    case -*
+    case *
+        if (~ $command '') command=$arg
+        if not if (~ $subcommand '' && ~ $command env cache config source self)
+            subcommand=$arg
+    }
+}
+
+if (~ $pending yes) exit 0
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) poetry-options
+    if not comp-group commands add build cache check config debug env export help init install \
+        lock new publish remove run self show source sync update version
+    exit 0
+}
+
+if (~ $subcommand '' && ~ $command remove show) {
+    if (~ $comp_prefix -*) poetry-options
+    if not poetry-packages
+    exit 0
+}
+
+if (~ $subcommand '') {
+    if (~ $comp_prefix -*) poetry-options
+    if not switch ($command) {
+    case cache
+        comp-group commands clear list
+    case config
+        comp-group commands get list migrate set unset
+    case env
+        comp-group commands activate info list remove use
+    case self
+        comp-group commands add install lock remove show update
+    case source
+        comp-group commands add remove show
+    case *
+        comp-group commands
+    }
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    poetry-options
+    exit 0
+}
+
+switch ($command^':'^$subcommand) {
+case env:activate env:info env:remove env:use
+    poetry-environments
+case remove show
+    poetry-packages
+}
+exit 0

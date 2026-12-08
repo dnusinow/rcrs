@@ -1,0 +1,41 @@
+# Ruff linter and formatter command completion.
+fn ruff-options {
+    comp-item -h options 'Show help' space
+    comp-item -V options 'Show the Ruff version' space
+    comp-item -v options 'Enable verbose output' space
+    comp-item -q options 'Suppress diagnostics' space
+    comp-item -s options 'Disable logging' space
+    comp-item --config options 'Use a configuration file or setting' space
+    comp-item --isolated options 'Ignore configuration files' space
+    comp-item --color options 'Control color output' space
+}
+
+command=''
+for (arg in $comp_args) if (! ~ $arg -*) {
+    if (~ $command '') command=$arg
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) ruff-options
+    if not comp-group commands analyze check clean config format help linter rule server version
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    ruff-options
+    switch ($command) {
+    case check
+        comp-group options --add-noqa --extend-select --fix --fix-only --ignore --output-file \
+            --output-format --preview --select --show-files --show-fixes --show-settings \
+            --statistics --target-version --unsafe-fixes --watch --extension
+    case format
+        comp-group options --check --diff --extension --line-length --output-format --preview \
+            --range --target-version
+    case rule
+        comp-group options --all --output-format --statistics
+    case config
+        comp-group options --output-format --preview
+    }
+    exit 0
+}
+exit 0

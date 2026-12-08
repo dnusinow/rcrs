@@ -1,0 +1,58 @@
+# pipx command and installed application completion.
+fn pipx-options {
+    comp-item --verbose options 'Enable verbose output' space
+    comp-item --quiet options 'Suppress output' space
+    comp-item --global options 'Use the global pipx home' space
+    comp-item --verbose options 'Enable verbose output' space
+    comp-item --suffix options 'Add a suffix to injected apps' space
+    comp-item --python options 'Use a specific Python interpreter' space
+    comp-item --pip-args options 'Pass arguments to pip' space
+    comp-item --include-deps options 'Expose dependency apps' space
+    comp-item --force options 'Force the operation' space
+    comp-item --system-site-packages options 'Allow system site packages' space
+    comp-item -h options 'Show help' space
+    comp-item --help options 'Show help' space
+}
+
+fn pipx-packages {
+    for (line in words{comp-run line pipx list --short}) {
+        name=words{comp-first-field $line}
+        if (! ~ $name '') comp-item $name applications 'Installed pipx application' space
+    }
+}
+
+command=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --python --pip-args --suffix --index-url --editable
+        pending=yes
+    case -*
+    case *
+        if (~ $command '') command=$arg
+    }
+}
+
+if (~ $pending yes) exit 0
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) pipx-options
+    if not comp-group commands ensurepath environment inject install list reinstall run runpip \
+        uninstall upgrade upgrade-all upgrade-shared
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    pipx-options
+    exit 0
+}
+
+switch ($command) {
+case inject install reinstall run runpip uninstall upgrade
+    pipx-packages
+}
+exit 0
