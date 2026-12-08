@@ -1,0 +1,71 @@
+# Terraform completion for local workspaces, state addresses and outputs.
+fn terraform-options {
+    comp-item '-chdir=' options 'Run Terraform from another directory' none
+    comp-item -help options 'Show help' space
+    comp-item -version options 'Print the Terraform version' space
+}
+
+fn terraform-workspaces {
+    for (workspace in words{comp-run line terraform workspace list}) {
+        workspace=words{comp-trim $workspace}
+        workspace=words{comp-drop-prefix '* ' $workspace}
+        comp-item $workspace workspaces 'Terraform workspace' space
+    }
+}
+
+fn terraform-state-addresses {
+    for (address in words{comp-run line terraform state list})
+        comp-item $address resources 'Terraform state address' space
+}
+
+command=''
+subcommand=''
+for (arg in $comp_args) {
+    if (~ $arg '-chdir='*) continue
+    if (~ $arg -*) continue
+    if (~ $command '') command=$arg
+    if not if (~ $subcommand '') subcommand=$arg
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) terraform-options
+    if not comp-group commands apply console destroy fmt force-unlock get graph import init login logout metadata \
+        modules output plan providers query refresh show state taint test untaint validate version workspace
+    exit 0
+}
+
+if (~ $comp_args(1) output) {
+    if (~ $comp_prefix -*) {
+        terraform-options
+        exit 0
+    }
+    for (name in words{comp-json-keys terraform output -json})
+        comp-item $name outputs 'Terraform output' space
+    exit 0
+}
+
+if (~ $subcommand '') {
+    if (~ $comp_prefix -*) terraform-options
+    if not switch ($command) {
+    case workspace
+        comp-group commands delete list new select show
+    case state
+        comp-group commands identities list mv pull push replace-provider rm show
+    case *
+        comp-group commands
+    }
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    terraform-options
+    exit 0
+}
+
+switch ($command^':'^$subcommand) {
+case workspace:delete workspace:select
+    terraform-workspaces
+case state:mv state:rm state:show
+    terraform-state-addresses
+}
+exit 0

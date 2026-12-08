@@ -48,6 +48,37 @@ impl Shell {
         }
     }
 
+    /// Run `rcrs_chpwd NEW` when the working directory differs from the last
+    /// prompt, and once at the first prompt. The command status is preserved.
+    pub fn run_directory_hook(&mut self) -> Result<(), Error> {
+        let Ok(current) = env::current_dir() else {
+            return Ok(());
+        };
+        if !self.structured_data() || self.hook_directory.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        self.hook_directory = Some(current.clone());
+        let status = self.status;
+        let words = self.variable(b"status").unwrap_or_default();
+        let result = self.run_function(b"rcrs_chpwd", &[current.into_os_string()]);
+        self.restore_status(status, words);
+        // A hook that changes directory does not trigger itself again.
+        self.hook_directory = env::current_dir().ok();
+        result.map(|_| ())
+    }
+
+    /// A lone word names a directory and no command, with `rcrs_autocd=1` in a
+    /// terminal session of default rcrs.
+    pub(super) fn autocd_directory(&self, command: &[u8]) -> bool {
+        self.jobs.is_some()
+            && self.structured_data()
+            && self
+                .lookup(b"rcrs_autocd")
+                .is_some_and(|value| value == [b"1"])
+            && Path::new(OsStr::from_bytes(command)).is_dir()
+            && self.command_paths(command).next().is_none()
+    }
+
     pub fn navigate_directory_trail(&mut self, older: bool) -> bool {
         self.directory_trail
             .as_mut()

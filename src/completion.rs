@@ -395,6 +395,7 @@ pub struct Registry {
     providers: BTreeMap<Vec<String>, Vec<Candidate>>,
     external: BTreeMap<Vec<String>, Provider>,
     mixed_option_prefixes: bool,
+    smart_matching: bool,
 }
 
 impl Registry {
@@ -420,9 +421,17 @@ impl Registry {
     pub fn command(&mut self, args: &[OsString]) -> Result<(), String> {
         let [kind, args @ ..] = args else {
             return Err(
-                "usage: complete option-prefix strict|mixed, or complete static|external|bash|zsh COMMAND [...] -- DATA [...]".into(),
+                "usage: complete option-prefix strict|mixed, complete matching strict|smart, or complete static|external|bash|zsh COMMAND [...] -- DATA [...]".into(),
             );
         };
+        if kind == "matching" {
+            self.smart_matching = match args {
+                [mode] if mode == "strict" => false,
+                [mode] if mode == "smart" => true,
+                _ => return Err("usage: complete matching strict|smart".into()),
+            };
+            return Ok(());
+        }
         if kind == "option-prefix" {
             self.mixed_option_prefixes = match args {
                 [mode] if mode == "strict" => false,
@@ -603,7 +612,11 @@ impl Registry {
             return None;
         }
         let append_space = ctx.replace.end == source.len();
-        let common = common_prefix(matches.keys(), &ctx.prefix, ctx.position, home_path);
+        let common = matches
+            .keys()
+            .all(|name| name.starts_with(&ctx.prefix))
+            .then(|| common_prefix(matches.keys(), &ctx.prefix, ctx.position, home_path))
+            .flatten();
         Some(Completion {
             replace: ctx.replace,
             common,
@@ -621,11 +634,29 @@ impl Registry {
     ) {
         let single_dash =
             !self.mixed_option_prefixes && ctx.position == Position::Argument && ctx.prefix == "-";
+        // Smart matching falls back to a case-insensitive prefix, then to the
+        // typed text anywhere in the candidate, when nothing matches exactly.
+        let smart = self.smart_matching && !ctx.prefix.is_empty() && !ctx.prefix.starts_with('-');
+        let typed = ctx.prefix.to_lowercase();
+        let (mut folded, mut inside) = (Vec::new(), Vec::new());
         for candidate in candidates {
-            if candidate.value.starts_with(&ctx.prefix)
-                && !(single_dash && candidate.value.starts_with("--"))
-                && !candidate.value.contains('\0')
+            if (single_dash && candidate.value.starts_with("--")) || candidate.value.contains('\0')
             {
+                continue;
+            }
+            if candidate.value.starts_with(&ctx.prefix) {
+                output.entry(candidate.value.clone()).or_insert(candidate);
+            } else if smart {
+                let value = candidate.value.to_lowercase();
+                if value.starts_with(&typed) {
+                    folded.push(candidate);
+                } else if value.contains(&typed) {
+                    inside.push(candidate);
+                }
+            }
+        }
+        if output.is_empty() {
+            for candidate in if folded.is_empty() { inside } else { folded } {
                 output.entry(candidate.value.clone()).or_insert(candidate);
             }
         }
