@@ -1,0 +1,10 @@
+# Source this file in the shell that should change directory.
+fn workroot {
+    # Git writes one line. Split only at newlines and keep both bindings local.
+    ifs='
+' root=() {
+        root=`{git rev-parse --show-toplevel}
+        if (! ~ $bqstatus '' || ! ~ $#root 1) return 1
+        cd $root
+    }
+}

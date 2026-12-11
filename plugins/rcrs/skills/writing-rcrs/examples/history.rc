@@ -1,0 +1,8 @@
+# rcrs history.rc 'release notes.md'     # add '%an %s' for authors
+if (! ~ $#* 1 2) {
+    echo 'usage: rcrs history.rc FILE [FORMAT]' >[1=2]
+    exit 2
+}
+fmt='%s'
+if (~ $#* 2) fmt=$2
+git --literal-pathspecs log -5 '--format='^$fmt -- $1

@@ -1,0 +1,19 @@
+# rcrs changed.rc --preview < report.json
+# rcrs changed.rc /path/to/tool < report.json
+if (! ~ $#* 1) {
+    echo 'usage: rcrs changed.rc TOOL|--preview' >[1=2]
+    exit 2
+}
+
+fn deliver {
+    # $1 is the requested action. The data pipe supplies the paths as $2.
+    if (~ $1 --preview) {
+        emit json $2
+        return
+    }
+    if (data test 'empty?' $2) return 0
+    # Replace this standalone script with the external tool, even for a name like deliver.
+    exec $1 $2
+}
+
+read json - |> filter lam{ get changed $1 } |> map lam{ get path $1 } |> deliver $1
