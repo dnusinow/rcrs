@@ -310,7 +310,7 @@ pub(super) fn exchange(
     env: &Environment,
 ) -> io::Result<Vec<u8>> {
     check_cancellation()?;
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + env.provider_timeout.unwrap_or(DEADLINE);
     let child = command
         .current_dir(&env.cwd)
         .stdin(Stdio::piped())

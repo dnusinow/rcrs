@@ -986,6 +986,7 @@ impl Hooks for EditSession<'_> {
             builtins,
             dialect: self.shell.dialect(),
             rc_compat: !self.shell.structured_data(),
+            provider_timeout: None,
         };
         let registry = self.session.completions.borrow();
         if registry.needs_worker(source, cursor, &environment)

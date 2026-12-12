@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 static CATALOG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -28,6 +29,9 @@ impl Temp {
             path: std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                 .map(PathBuf::into_os_string)
                 .collect(),
+            // On macOS, first-launch scanning of freshly written fixtures can
+            // outlast the interactive deadline.
+            provider_timeout: Some(Duration::from_secs(5)),
             ..Environment::default()
         }
     }

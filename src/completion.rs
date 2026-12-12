@@ -12,6 +12,7 @@ use std::fs;
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::core::{
     Dialect,
@@ -29,6 +30,9 @@ pub struct Environment {
     pub builtins: Vec<OsString>,
     pub dialect: Dialect,
     pub rc_compat: bool,
+    /// Override the deadline per provider subprocess for this request.
+    /// With no override, the deadline is 125 ms.
+    pub provider_timeout: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
