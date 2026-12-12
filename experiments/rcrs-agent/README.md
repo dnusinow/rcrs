@@ -33,13 +33,14 @@ Only test code you have reviewed.
 - **History** creates six commits and a decoy whose name matches the glob.
   Expect exactly the last five changes, newest first, and a clean worktree.
 - **Jump** sources the definition in each test shell and checks its stdout,
-  success or failure, and the directory the next command sees. Cases include
-  a nested directory, the root itself, a non-repository and a Git stand-in
-  that reports a missing directory.
+  stderr on success, status, and the directory the next command sees. Cases include
+  a nested directory, the root itself and a non-repository. A Git stand-in
+  reports a missing directory on success or a real directory on failure.
 - **Changed files** records actual argument arrays, including duplicates,
   an empty string, a dash, a star and a newline. It checks invocation count,
-  unsuccessful tools, malformed JSON, an absent path, empty input arrays
-  and preview output. Inputs are small enough for one process invocation.
+  unsuccessful tools, malformed JSON, missing or mistyped fields, NUL bytes
+  even in skipped paths, empty input arrays and preview output. Valid paths
+  are strings without NUL and fit in one process invocation.
 
 To score a different jump function, put only its definition in a file.
 The test uses the same probe in both languages. Add `--print` for the edit.
@@ -74,3 +75,6 @@ an agent exactly this task. Try a new variation before generalizing.
 | Human predictions and differences from actual behavior | |
 | Where the reader hesitated during the edit | |
 | What to change in the guide, tests, or language | |
+
+When you've made your predictions, compare them with the
+[first trial and its saved answers](results.md).

@@ -1,0 +1,12 @@
+{
+  "name": "rcrs-local",
+  "interface": { "displayName": "rcrs" },
+  "plugins": [
+    {
+      "name": "rcrs",
+      "source": { "source": "local", "path": "./plugins/rcrs" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

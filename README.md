@@ -201,6 +201,11 @@ syntax, use `cargo run -- --check FILE`.
 
 ## Editor and agent integration
 
+The [rcrs agent plugin](plugins/rcrs/README.md) helps Codex write and
+review one-liners, interactive functions, and standalone scripts. Try the
+[shell helper experiments](experiments/rcrs-agent/README.md) to compare
+how Bash and rcrs handle filenames, shell state, and failures.
+
 Use `rcrs --analyze FILE` to get JSON diagnostics and symbols with byte
 ranges. Use `rcrs --analyze -` to read source from stdin. Both commands
 accept the same dialect and compatibility flags as `--check`.

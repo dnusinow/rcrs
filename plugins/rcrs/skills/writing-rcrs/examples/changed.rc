@@ -5,6 +5,16 @@ if (! ~ $#* 1) {
     exit 2
 }
 
+fn selected {
+    if (! get path $1 |> data test 'string?') {
+        echo 'expected a string path on every record' >[1=2]
+        return 2
+    }
+    checked_path=words{get path $1} {
+        get changed $1
+    }
+}
+
 fn deliver {
     # $1 is the requested action. The data pipe supplies the paths as $2.
     if (~ $1 --preview) {
@@ -16,4 +26,4 @@ fn deliver {
     exec $1 $2
 }
 
-read json - |> filter lam{ get changed $1 } |> map lam{ get path $1 } |> deliver $1
+read json - |> filter $selected |> map lam{ get path $1 } |> deliver $1

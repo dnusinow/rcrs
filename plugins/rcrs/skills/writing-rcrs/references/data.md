@@ -1,0 +1,90 @@
+# Values and Unix commands
+
+A call can write bytes, set a success or failure status, and return a
+structured value. Decide which result the next step needs.
+
+- **Unix filter** — `producer | filter-command` connects stdout to stdin.
+- **Value** — `read json - |> get files` passes the value as the **last** argument.
+- **JSON bytes** — finish with `|> emit json`. Group the chain in braces
+  before a byte pipe.
+- **Arguments** — `words{get files $cfg}` projects a scalar or flat list of scalars.
+- **Condition** — `if (data test 'has?' files $cfg) …` tests a boolean via status.
+
+## Follow a small example
+
+```rc
+cfg={{files ('read me' 'literal*')}}
+printf '<%s>\n' words{get files $cfg}
+get files $cfg |> count |> emit json
+```
+
+The first command after the assignment passes two literal arguments.
+The next writes the JSON number `2`. A dictionary has alternating keys
+and values. A list is one value when passed to an rcrs function. A flat
+string list expands to individual arguments at an external command.
+
+```rc
+cat settings.json | { read json - |> get (server ports) |> emit json }
+```
+
+Use `read json settings.json` directly when a file is the source.
+`read FORMAT -` consumes stdin. `parse FORMAT TEXT` takes a text argument.
+`emit` defaults to native rcrs data. Select `emit json` for JSON consumers.
+`encode json VALUE` returns a string instead of printing it.
+
+## Compose functions
+
+```rc
+fn active { get enabled $1 }
+fn display_name { get name $1 }
+read json - |> filter $active |> map $display_name |> emit json
+```
+
+For input `[{"enabled":true,"name":"North Coast"}]` this prints
+`["North Coast"]`. The inline equivalent of the filter is
+`filter lam{ get enabled $1 }`, which requires a boolean from each call.
+The map stage uses `map lam{ get name $1 }` to collect the names.
+Named functions forward the value of their final command. Use `yield VALUE`
+for an explicit early result and `return STATUS` for shell status.
+
+A stage with written arguments receives the incoming value after them.
+In [changed.rc](../examples/changed.rc), `deliver $1` receives the caller's
+tool name as its first argument and a single list of paths as its second.
+`selected` checks every path before returning the record's `changed` flag.
+It first requires a string because `words{…}` can also convert numbers.
+Binding `checked_path` with `words{…}` then rejects a NUL byte, which
+Unix arguments cannot contain. This runs even for skipped rows so preview
+and execution reject the same bad records. `filter` checks the boolean.
+
+Run this example as a script. `exec` replaces its process with the tool.
+An empty selection skips the call. The tool gets exactly the paths, with
+no extra `--`. If it parses options, use a trusted wrapper that supplies
+its end-of-options marker before the paths. A single argument like `-n`
+can still be an option.
+
+## Common mistakes
+
+- **Unconsumed structured value.** The prompt can display a final value.
+  A script needs a consumer such as `emit json`, `words{…}`, or another
+  data stage. `data discard COMMAND …` intentionally ignores a result.
+  Static checks alone won't catch this. Even `help get` needs a consumer
+  when used with `rcrs -c`.
+- **Unexpected command lookup.** `cfg=read json file` temporarily assigns
+  `read` to `cfg` and runs `json file`. Pipe into a function and use its
+  `$1` to work with the value more than once. Backquotes capture bytes.
+- **Null list in concatenation.** A function named `record-path` can be
+  called by name, but `$record-path` reads `$record` plus a suffix. Use
+  `$'record-path'` or name the callback `record_path`.
+- **Wrong selection.** `get (items 1 name) $cfg` starts at the first item.
+  Dots in a string are literal. `get key fallback $cfg` supplies a default
+  for an absent key. A present JSON null remains null.
+- **Numbers become strings.** Ordinary shell words such as `80` are strings.
+  Decode JSON or use `to-number` for a numeric value. Use `words{…}` for
+  scalar arguments. Select fields or serialize a dictionary before passing
+  it to a byte-oriented program.
+- **Lost errors.** A failed data stage stops the chain. A successful stage
+  can return `false` or `null`. `data test` maps true, false and an operation
+  error to statuses 0, 1 and 2 respectively.
+
+For signatures, use `help get |> get usage |> emit json`. For examples,
+use `help syntax data-pipe |> get examples |> emit json`.

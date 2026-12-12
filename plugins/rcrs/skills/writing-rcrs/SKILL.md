@@ -1,0 +1,55 @@
+---
+name: writing-rcrs
+description: Use when writing, porting, reviewing, or debugging rcrs commands, .rc scripts for rcrs, rcrc settings, or interactive functions. Also use for shell helpers when the user has chosen rcrs. Excludes unrelated Bash scripts and Rust interpreter development.
+---
+
+# Write rcrs people can use at the prompt
+
+Start with the command the user would type. Choose the smallest form that
+preserves the intended arguments, state changes, and failure behavior.
+
+- **One command.** Keep the Unix tool doing the work. For the last five
+  commits touching one literal path, this is enough in rcrs.
+
+  ```rc
+  git --literal-pathspecs log -5 '--format=%s' -- 'release notes.md'
+  ```
+
+  Change `%s` to `%an %s` to add the author. See [history.rc](examples/history.rc)
+  if the path and format need to be parameters.
+- **Function.** Use this when the caller must change directory or keep
+  state. Show how to load and call it in the current shell. See
+  [jump.rc](examples/jump.rc) for scoped scratch variables and checking
+  a failed substitution before `cd`. A child script cannot move its parent.
+- **Script.** Use a file for a separate process with a clear input and exit
+  status. [changed.rc](examples/changed.rc) shares one selection between
+  a JSON preview and a single external invocation. Inspect the preview
+  and check how the tool treats paths starting with `-`. Run this example
+  as a script because `exec` replaces the process.
+
+## Check the details that change behavior
+
+Default to native Plan9Port rcrs. Honor existing interpreter and portability
+requirements. Check the shebang and launch flags before adapting classic
+rc. A request for a shell helper doesn't imply permission to change startup
+files or the login shell.
+
+- [Words and shell state](references/shell.md) covers quoting, lists, control
+  flow, substitution, redirection, status, and classic rc differences.
+- [Values and Unix commands](references/data.md) covers `|` versus `|>`,
+  callbacks, JSON, and projecting values to arguments.
+
+Use the target executable for checks. From an ordinary host shell, run
+`rcrs --check file.rc` for parsing and `rcrs --analyze file.rc` for JSON
+diagnostics. Look up actual signatures with
+`rcrs -c 'help get |> emit json'`. If the executable is unavailable,
+say which checks remain unverified.
+
+For safe examples, run real inputs in a scratch directory. Check the exact
+arguments, stdout, stderr, and status. Include a failure or an awkward name.
+Observe a function's effects from the **same shell**. Use a harmless recorder
+for risky commands. Never source unknown code to check syntax.
+
+Give the copyable command first. For a reusable helper, show one useful
+edit and say what you tested. In review, lead with a concrete failing input
+and its consequence.

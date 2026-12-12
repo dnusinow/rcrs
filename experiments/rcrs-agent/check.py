@@ -11,11 +11,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(*args, cwd, stdin="", success=True, env=None):
+def run(*args, cwd, stdin="", success=True, env=None, quiet=False):
     result = subprocess.run(args, cwd=cwd, input=stdin, capture_output=True,
                             text=True, timeout=10, env=env)
     if (result.returncode == 0) != success:
         raise AssertionError(f"{args}: exit {result.returncode}, stderr {result.stderr!r}")
+    if quiet:
+        expect(result.stderr, "", "unexpected diagnostic")
     return result.stdout
 
 
@@ -26,16 +28,17 @@ def expect(got, want, case):
 
 def history(shell, script, repo):
     name = "-reader's notes*.txt"
-    for i in range(1, 7):
-        (repo / name).write_text(str(i))
+    for number in range(1, 7):
+        (repo / name).write_text(str(number))
         run("git", "add", "--", name, cwd=repo)
-        run("git", "commit", "-qm", f"change {i}", cwd=repo)
+        run("git", "commit", "-qm", f"change {number}", cwd=repo)
     (repo / name.replace("*", "X")).touch()
     run("git", "add", "-A", cwd=repo)
     run("git", "commit", "-qm", "decoy", cwd=repo)
     for extra, prefix in [([], ""), (["%an %s"], "Reader ")]:
         output = run(shell, script, name, *extra, cwd=repo)
-        expect(output, "".join(f"{prefix}change {i}\n" for i in range(6, 1, -1)), "log")
+        subjects = [f"{prefix}change {number}\n" for number in range(6, 1, -1)]
+        expect(output, "".join(subjects), "log")
     run(shell, script, cwd=repo, success=False)
     expect(run("git", "status", "--porcelain", cwd=repo), "", "history side effects")
     print("PASS history and author edit")
@@ -51,23 +54,26 @@ def jump(shell, script, repo, show):
     fake = outer / "fake"
     fake.mkdir()
     git = fake / "git"
-    git.write_text("#!/bin/sh\necho \"$HOME/missing\"\n")
+    git.write_text('#!/bin/sh\necho "$GIT_OUTPUT"\nexit "$GIT_STATUS"\n')
     git.chmod(0o755)
     for label, start, dest, succeeds in [
         ("nested", nested, repo, True),
         ("already at root", repo, repo, True),
         ("outside", outside, outside, False),
         ("failed cd", nested, nested, False),
+        ("failed git with output", nested, nested, False),
     ]:
         shutil.copyfile(script, start / "candidate")
         env = os.environ.copy()
-        if label == "failed cd":
+        if label in ("failed cd", "failed git with output"):
             env["PATH"] = str(fake) + os.pathsep + env["PATH"]
+            env["GIT_OUTPUT"] = str(outer / "missing" if label == "failed cd" else repo)
+            env["GIT_STATUS"] = "0" if label == "failed cd" else "1"
         probe = """. ./candidate || exit 2
 workroot && echo ok || echo fail
 /bin/pwd
 """
-        output = run(shell, "-c", probe, cwd=start, env=env)
+        output = run(shell, "-c", probe, cwd=start, env=env, quiet=succeeds)
         printed = f"{dest}\n" if succeeds and show else ""
         status = "ok" if succeeds else "fail"
         expect(output, f"{printed}{status}\n{dest}\n", label)
@@ -89,9 +95,18 @@ sys.exit(int(os.getenv('TOOL_STATUS', '0')))
     skip = {"path": "skip", "changed": False}
     rows.insert(2, skip)
     data = json.dumps(rows)
-    for source, valid in [("[]", True), (json.dumps([skip]), True),
-                          ("[{", False), ('[{"changed":true}]', False)]:
-        run(shell, script, tool, cwd=folder, stdin=source, success=valid)
+    bad_rows = [{"path": "bad\0name", "changed": False},
+                {"path": "bad\0name", "changed": True},
+                {"changed": False}, {"changed": True, "path": 7},
+                {"path": "skip", "changed": "false"}, {"path": "skip"}]
+    invalid = ["[{", "{}"] + [json.dumps([rows[0], row]) for row in bad_rows]
+    for source in invalid:
+        for action in (tool, "--preview"):
+            output = run(shell, script, action, cwd=folder, stdin=source, success=False)
+            expect(output, "", "unexpected output on bad input")
+            expect(log.exists(), False, f"unexpected call for {source}")
+    for source in ("[]", json.dumps([skip])):
+        run(shell, script, tool, cwd=folder, stdin=source)
         expect(log.exists(), False, f"unexpected call for {source}")
     for source, expected in [(data, paths), ("[]", [])]:
         preview = run(shell, script, "--preview", cwd=folder, stdin=source)

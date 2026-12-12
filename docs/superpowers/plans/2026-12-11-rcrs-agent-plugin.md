@@ -39,15 +39,17 @@
 
 **Files:** `.agents/plugins/marketplace.json`, `plugins/rcrs/{plugin.json,README.md}`, `plugins/rcrs/skills/writing-rcrs/{SKILL.md,references/*.md}`, top-level `README.md`.
 
-- [ ] Use an isolated temporary Codex home to check for `rcrs@rcrs-local`. Confirm the absent package cannot be discovered before adding the manifests.
-- [ ] Write the short decision guide and focused references from the design. Cover native and classic modes, scope, arguments, data flow, failures, and safe verification. Link package-relative examples. Check language claims with local help and runnable probes.
-- [ ] Add the portable manifest and repository marketplace entry. Document installation, invocation, troubleshooting, and a link to the experiments. Add a compatibility manifest only if the tested CLI requires it.
-- [ ] With temporary HOME and CODEX_HOME, run `codex plugin marketplace add`, `codex plugin add rcrs@rcrs-local`, and `codex plugin list --json`. Verify installed files and rerun the driver against the installed package via `--plugin DIR`. Commit the package and docs.
+- [x] Use an isolated temporary Codex home to check for `rcrs@rcrs-local`. Confirm the absent package cannot be discovered before adding the manifests.
+- [x] Write the short decision guide and focused references from the design. Cover native and classic modes, scope, arguments, data flow, failures, and safe verification. Link package-relative examples. Check language claims with local help and runnable probes.
+- [x] Add the portable manifest and repository marketplace entry. Document installation, invocation, troubleshooting, and a link to the experiments. Add a compatibility manifest only if the tested CLI requires it.
+- [x] With temporary HOME and CODEX_HOME, run `codex plugin marketplace add`, `codex plugin add rcrs@rcrs-local`, and `codex plugin list --json`. Verify installed files and rerun the driver against the installed package via `--plugin DIR`.
+- [ ] Commit the package and docs.
 
 ## Task 3. Test the guidance and record the comparison
 
 **Files:** `experiments/rcrs-agent/results.md` and any focused corrections to the previous tasks.
 
-- [ ] Run the same jump trial and follow-up with a fresh agent using the installed skill. Keep model, runtime, external tools, and rcrs language documentation access consistent.
-- [ ] Run all submitted functions through the candidate interface above. Record first attempts, edits, repairs, host details, and limits. Include a blank human review exercise and reserve conclusions about human effort.
-- [ ] Review the full change, fix material issues, rerun the package checks and relevant Cargo tests, and commit the results separately. Verify the final commit scope and report remaining limitations.
+- [x] Run the same jump trial and follow-up with a fresh agent using the installed skill. Keep model, runtime, external tools, and rcrs language documentation access consistent.
+- [x] Run all submitted functions through the candidate interface above. Record first attempts, edits, repairs, host details, and limits. Include a blank human review exercise and reserve conclusions about human effort.
+- [x] Review the full change, fix material issues, rerun the package checks and relevant Cargo tests, and report remaining limitations.
+- [ ] Commit the results separately and verify the final commit scope.
