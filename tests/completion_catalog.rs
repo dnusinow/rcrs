@@ -717,3 +717,78 @@ fn completes_xattr_operations_and_keeps_attribute_operands_out_of_path_completio
     assert!(choices(&registry, "xattr document.txt -", &env).is_empty());
     assert!(!registry.needs_worker("xattr -p ", "xattr -p ".len(), &env));
 }
+
+#[test]
+fn completes_installed_manuals_and_respects_section_and_manpath() {
+    let temp = Temp::new();
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    install_fixture(&temp, "man", "printf 'man 2.13.1\\n'\n");
+    install_fixture(&temp, "manpath", "printf 'manuals\\n'\n");
+    for (dir, files) in [
+        ("manuals/man1", &["widget.1.gz"][..]),
+        ("manuals/man3", &["widget_api.3.xz", "widget.3"][..]),
+        ("alternate/man8", &["widget_admin.8"][..]),
+    ] {
+        fs::create_dir_all(temp.0.join(dir)).unwrap();
+        for file in files {
+            fs::write(temp.0.join(dir).join(file), "").unwrap();
+        }
+    }
+    let registry = Registry::default();
+    expect(&registry, &env, "man --whe", "--where ");
+    expect(&registry, &env, "man wi", "widget ");
+    expect(&registry, &env, "man -s 1,", "1,3 ");
+    expect(&registry, &env, "man 3 wi", "widget_api ");
+    assert_eq!(choices(&registry, "man 1 wi", &env), ["widget "]);
+    assert_eq!(
+        choices(&registry, "man '--sections=1' wi", &env),
+        ["widget "]
+    );
+    assert_eq!(choices(&registry, "man -s1 wi", &env), ["widget "]);
+    assert_eq!(
+        choices(&registry, "man -M alternate wi", &env),
+        ["widget_admin "]
+    );
+    expect(&registry, &env, "man '--sections=3' wi", "widget_api ");
+    expect(&registry, &env, "man wid", "widget ");
+    assert!(registry.needs_worker("man wi", "man wi".len(), &env));
+}
+
+#[test]
+fn completes_pager_options_startup_commands_and_file_operands() {
+    let temp = Temp::new();
+    let env = temp.env();
+    for file in ["settings", "report.txt", "-report.txt", "+report.txt"] {
+        fs::write(temp.0.join(file), "").unwrap();
+    }
+    let registry = Registry::default();
+    expect(&registry, &env, "less --quit-if", "--quit-if-one-screen ");
+    expect(
+        &registry,
+        &env,
+        "less '--lesskey-src=se",
+        "'--lesskey-src=settings' ",
+    );
+    expect(&registry, &env, "less -k se", "settings ");
+    assert!(choices(&registry, "less -p re", &env).is_empty());
+    expect(&registry, &env, "less +", "+G ");
+    expect(&registry, &env, "less +G re", "report.txt ");
+    expect(&registry, &env, "less -- -re", "-report.txt ");
+    expect(&registry, &env, "less -- +re", "+report.txt ");
+    expect(&registry, &env, "most -", "-w ");
+    expect(&registry, &env, "most +", "+s ");
+    expect(&registry, &env, "most +/needle re", "report.txt ");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn completes_native_macos_manual_options_and_topics() {
+    let temp = Temp::new();
+    let mut env = temp.env();
+    env.path = vec!["/usr/bin".into(), "/bin".into()];
+    let registry = Registry::default();
+    expect(&registry, &env, "/usr/bin/man -", "-o ");
+    expect(&registry, &env, "/usr/bin/man -S 1 pri", "printf ");
+    assert!(!choices(&registry, "/usr/bin/man --", &env).contains(&"--where ".to_owned()));
+}

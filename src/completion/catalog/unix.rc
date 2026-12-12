@@ -11,6 +11,8 @@ fn unix-variant {
                 switch ($line) {
                 case *'GNU Awk '* *'(GNU coreutils)'* *'(GNU findutils)'* *'(GNU grep)'* *'(GNU sed)'*
                     variant=gnu
+                case 'man '[0-9]* 'man-db '*
+                    if (~ $comp_utility man) variant=man-db
                 case *'BSD grep'*
                     variant=bsd
                 }
@@ -30,6 +32,6 @@ fn unix-variant {
 }
 
 variant=portable
-if (! ~ $comp_utility perl jq xattr) unix-variant
+if (! ~ $comp_utility perl jq xattr less most) unix-variant
 comp-unix-options $comp_utility $variant
 exit 0

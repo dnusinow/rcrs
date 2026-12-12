@@ -57,6 +57,14 @@ For `perl`, try `perl -I <Tab>` for include directories. For `awk`, try
 for JSON input files. The second operand of this option has a different
 completion source from the first.
 
+For `man`, complete installed topics with `man pri<Tab>` or narrow them
+by section with `man 3 pri<Tab>`. The catalog uses `manpath` or an explicit
+`-M` and labels each topic with its available sections. macOS `man` uses
+`-S` for section lists, and Linux `man-db` also accepts `-s` and
+`--sections`. For `less` and `most`, complete filenames, described options,
+and startup commands with `less +<Tab>` or `most +<Tab>`. Options such as
+`less -k` complete the file operand.
+
 The port covers the option specifications and selected operand actions. Zsh
 completion styles, arbitrary functions embedded in option specs, and its full
 sed expression grammar are outside the translated subset. Account names come
@@ -74,6 +82,7 @@ catalog and native command/path sources.
 | rcrs | [CLI parser](../../main.rs), [tutorial options](../../tutorial/options.rs) | rcrs |
 | Unix utilities | [Zsh 5.9 Unix command definitions](https://github.com/zsh-users/zsh/tree/zsh-5.9/Completion/Unix/Command), [Zsh variant selection](https://github.com/zsh-users/zsh/blob/zsh-5.9/Completion/Base/Utility/_pick_variant), and the installed macOS manual pages | [Zsh](ZSH-LICENSE) |
 | Perl, Awk, and jq | Zsh 5.9 [`_perl`](https://github.com/zsh-users/zsh/blob/zsh-5.9/Completion/Unix/Command/_perl), [`_awk`](https://github.com/zsh-users/zsh/blob/zsh-5.9/Completion/Unix/Command/_awk), and [`_jq`](https://github.com/zsh-users/zsh/blob/zsh-5.9/Completion/Unix/Command/_jq) | [Zsh](ZSH-LICENSE) |
+| Manual and pager options | Installed macOS `man(1)`, `less(1)`, and `most(1)` manuals, and the [man-db manual](https://manpages.debian.org/bookworm/man-db/man.1.en.html) | Option names and behavior |
 | GitHub CLI | [Command manual](https://cli.github.com/manual/gh), [JSON output fields](https://cli.github.com/manual/gh_help_reference) | GitHub CLI's own distribution; the catalog limits local list queries to 100 records. |
 | Terraform | [Command reference](https://developer.hashicorp.com/terraform/cli/commands) | HashiCorp BSL; the catalog only invokes local workspace, state, and output queries. |
 | Docker | [CLI reference](https://docs.docker.com/reference/cli/docker/) | Docker CLI documentation; the catalog uses local context, object, and Compose queries. |

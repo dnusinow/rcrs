@@ -1,4 +1,5 @@
 //! Host interface for the bundled rcrs completion scripts.
+mod manuals;
 mod ssh_config;
 mod unix_options;
 
@@ -48,6 +49,9 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
 
 fn unix_utility(command: &str) -> Option<&str> {
     let name = command.rsplit('/').next()?;
+    if matches!(name, "man" | "less" | "most") {
+        return Some(name);
+    }
     let name = if name == "nawk" { "awk" } else { name };
     let name = name
         .strip_prefix('g')
@@ -77,9 +81,10 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
                     | "terraform"
                     | "tmux"
                     | "rustup"
-            ) || (unix_utility(command)
-                .is_some_and(|utility| !matches!(utility, "perl" | "jq" | "xattr"))
-                && (ctx.prefix.starts_with('-')
+            ) || unix_utility(command) == Some("man")
+                || (unix_utility(command).is_some_and(|utility| {
+                    !matches!(utility, "perl" | "jq" | "xattr" | "less" | "most")
+                }) && (ctx.prefix.starts_with('-')
                     || ctx
                         .arguments
                         .iter()

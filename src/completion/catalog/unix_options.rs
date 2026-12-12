@@ -1,5 +1,5 @@
 //! Native interpretation of the option and argument data ported from Zsh.
-use super::{Output, candidates};
+use super::{Output, candidates, manuals};
 use crate::completion::{Candidate, Context, Environment, Suffix, commands, paths};
 use std::collections::BTreeSet;
 use std::fs;
@@ -82,7 +82,7 @@ fn argument_candidates(
                         .any(|extension| candidate.value.ends_with(extension))
             })
             .collect(),
-        "@directories" => paths(ctx, env, home_path)
+        "@directories" | "@manual-path" => paths(ctx, env, home_path)
             .into_iter()
             .filter(|candidate| candidate.suffix == Suffix::Slash)
             .collect(),
@@ -176,7 +176,8 @@ fn argument_candidates(
                 "file systems",
             )
         }
-        "@command" => commands(env),
+        "@command" | "@pager" => commands(env),
+        "@manual-sections" => manuals::sections(&ctx.prefix),
         "@value" | "" => Vec::new(),
         _ if action.starts_with("@comma ") => {
             let (head, _) = ctx
@@ -250,15 +251,20 @@ pub(super) fn complete(
     let mut seen = BTreeSet::new();
     let mut pending = None::<std::str::Split<'_, char>>;
     let mut operand_count = 0;
-    let options_before_operands = matches!(utility, "perl" | "xattr");
+    let mut manual = manuals::Search::default();
+    let options_before_operands = matches!(utility, "perl" | "xattr" | "less");
     let mut end_options = false;
     let mut args = ctx.arguments.iter();
     while let Some(word) = args.next() {
-        if pending.as_mut().and_then(Iterator::next).is_some() {
+        if let Some(action) = pending.as_mut().and_then(Iterator::next) {
+            manual.option(action, word);
             continue;
         }
         if word == "--" && !end_options {
             end_options = true;
+            continue;
+        }
+        if !end_options && matches!(utility, "less" | "most") && word.starts_with('+') {
             continue;
         }
         let matched = if end_options || (options_before_operands && operand_count > 0) {
@@ -268,6 +274,9 @@ pub(super) fn complete(
         };
         if matched.is_empty() {
             operand_count += 1;
+            if utility == "man" {
+                manual.operand(word);
+            }
         }
         for (spec, attached) in matched {
             seen.insert(spec.name);
@@ -287,8 +296,10 @@ pub(super) fn complete(
                 }
             } else if matches!(spec.arity, "required" | "separate") {
                 let mut actions = spec.action.split('|');
-                if attached.is_some() {
-                    actions.next();
+                if let Some(value) = attached
+                    && let Some(action) = actions.next()
+                {
+                    manual.option(action, value);
                 }
                 pending = Some(actions);
             }
@@ -321,6 +332,32 @@ pub(super) fn complete(
         return contextual(Vec::new());
     }
     if !end_options {
+        if ctx.prefix.starts_with('+') && matches!(utility, "less" | "most") {
+            let commands: &[(&str, &str, Suffix)] = if utility == "less" {
+                &[
+                    ("+g", "Start at the first line", Suffix::Space),
+                    ("+G", "Start at the end", Suffix::Space),
+                    ("+F", "Follow appended data", Suffix::Space),
+                    ("+/", "Start at a search match", Suffix::None),
+                ]
+            } else {
+                &[
+                    ("+/", "Start at a search match", Suffix::None),
+                    ("+s", "Enable secure mode", Suffix::Space),
+                    ("+u", "Force UTF-8 mode", Suffix::Space),
+                    ("+d", "Enable interactive file deletion", Suffix::Space),
+                ]
+            };
+            return contextual(
+                commands
+                    .iter()
+                    .map(|(word, description, suffix)| Candidate {
+                        suffix: *suffix,
+                        ..described(word, "startup commands", description)
+                    })
+                    .collect(),
+            );
+        }
         let active = option_word(utility, &ctx.prefix, &specs);
         for (spec, attached) in &active {
             if spec.arity != "flag"
@@ -382,6 +419,22 @@ pub(super) fn complete(
                 .collect();
             return contextual(result);
         }
+    }
+
+    if utility == "man" {
+        if ["-k", "-K", "--apropos", "--global-apropos"]
+            .iter()
+            .any(|flag| seen.contains(flag))
+        {
+            return contextual(Vec::new());
+        }
+        return manual.complete(
+            ctx,
+            env,
+            home_path,
+            allow_dynamic,
+            seen.contains("-l") || seen.contains("--local-file"),
+        );
     }
 
     let inline_program = match utility {

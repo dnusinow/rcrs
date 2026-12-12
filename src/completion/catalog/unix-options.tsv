@@ -1058,3 +1058,185 @@ portable	-s	flag				Operate on the symbolic link itself
 portable	-v	flag		-w		Print file names even for a single file
 portable	-w	flag		-c -d -l -p -v		Set the named extended attribute to the supplied value
 portable	-x	flag		-c -d		Use hexadecimal input and output for values
+
+[man]
+portable,macos,man-db	-a	flag				Display all matching manuals
+portable,macos,man-db	-f	flag				Show a one-line description
+portable,macos,man-db	-k	flag				Search manual descriptions
+portable,macos,man-db	-M	required			@manual-path	Use a different manual search path
+portable,macos,man-db	-w	flag				Print the manual file location
+macos,man-db	-d	flag				Print debugging information
+macos,man-db	-P	required			@pager	Choose an output pager
+macos,man-db	-p	required			@value	Choose roff preprocessors
+macos,man-db	-S	required			@manual-sections	Search selected sections
+macos,man-db	-t	flag				Format for printing
+macos	-h	flag				Show usage
+macos	-m	required			@value	Search manuals for an architecture
+macos	-o	flag				Use non-localized manuals
+man-db	-C	required			@paths	Use an alternate configuration file
+man-db	-e	required			@value	Search for a manual sub-extension
+man-db	-E	required			@value	Set output encoding
+man-db	-i	flag				Search case-insensitively
+man-db	-I	flag				Search case-sensitively
+man-db	-K	flag				Search the text of all manuals
+man-db	-l	flag				Open local manual files
+man-db	-L	required			@value	Use a different locale
+man-db	-m	required			@value	Search manuals for another system
+man-db	-s	required		-S --sections	@manual-sections	Search selected sections
+man-db	-V	flag				Show version
+man-db	-W	flag				Print the formatted manual location
+man-db	--all	flag				Display all matching manuals
+man-db	--apropos	flag				Search manual descriptions
+man-db	--config-file	required			@paths	Use an alternate configuration file
+man-db	--debug	flag				Print debugging information
+man-db	--encoding	required			@value	Set output encoding
+man-db	--extension	required			@value	Search for a manual sub-extension
+man-db	--global-apropos	flag				Search the text of all manuals
+man-db	--help	flag				Show usage
+man-db	--ignore-case	flag				Search case-insensitively
+man-db	--local-file	flag				Open local manual files
+man-db	--locale	required			@value	Use a different locale
+man-db	--manpath	required			@manual-path	Use a different manual search path
+man-db	--match-case	flag				Search case-sensitively
+man-db	--names-only	flag				Match page names only
+man-db	--no-hyphenation	flag				Do not hyphenate output
+man-db	--no-justification	flag				Do not justify output
+man-db	--pager	required			@pager	Choose an output pager
+man-db	--preprocessor	required			@value	Choose roff preprocessors
+man-db	--regex	flag				Match regular expressions
+man-db	--sections	required		-S -s	@manual-sections	Search selected sections
+man-db	--systems	required			@value	Search manuals for another system
+man-db	--troff	flag				Format for printing
+man-db	--usage	flag				Print a short usage message
+man-db	--version	flag				Show version
+man-db	--whatis	flag				Show a one-line description
+man-db	--where	flag				Print the manual file location
+man-db	--where-cat	flag				Print the formatted manual location
+man-db	--wildcard	flag				Match shell-style patterns
+
+[less]
+portable	-?	flag		--help		Show help
+portable	--help	flag		-?		Show help
+portable	-a	flag		--search-skip-screen		Skip the current screen when searching
+portable	--search-skip-screen	flag		-a		Skip the current screen when searching
+portable	-A	flag		--SEARCH-SKIP-SCREEN		Start searches just past the target line
+portable	--SEARCH-SKIP-SCREEN	flag		-A		Start searches just past the target line
+portable	-b	required		--buffers	@value	Set buffer size in kilobytes
+portable	--buffers	required		-b	@value	Set buffer size in kilobytes
+portable	-B	flag		--auto-buffers		Disable automatic buffers for pipes
+portable	--auto-buffers	flag		-B		Disable automatic buffers for pipes
+portable	-c	flag		--clear-screen		Repaint from the top of the screen
+portable	--clear-screen	flag		-c		Repaint from the top of the screen
+portable	-d	flag		--dumb		Suppress dumb terminal warnings
+portable	--dumb	flag		-d		Suppress dumb terminal warnings
+portable	-D	required		--color	@value	Set screen colors
+portable	--color	required		-D	@value	Set screen colors
+portable	-e	flag		--quit-at-eof -E --QUIT-AT-EOF		Quit on the second end of file
+portable	--quit-at-eof	flag		-e		Quit on the second end of file
+portable	-E	flag		--QUIT-AT-EOF -e --quit-at-eof		Quit at the first end of file
+portable	--QUIT-AT-EOF	flag		-E		Quit at the first end of file
+portable	-f	flag		--force		Open non-regular files
+portable	--force	flag		-f		Open non-regular files
+portable	-F	flag		--quit-if-one-screen		Quit when content fits on one screen
+portable	--quit-if-one-screen	flag		-F		Quit when content fits on one screen
+portable	-g	flag		--hilite-search -G --HILITE-SEARCH		Highlight only the last search match
+portable	--hilite-search	flag		-g		Highlight only the last search match
+portable	-G	flag		--HILITE-SEARCH -g --hilite-search		Disable search highlighting
+portable	--HILITE-SEARCH	flag		-G		Disable search highlighting
+portable	-h	required		--max-back-scroll	@value	Set the backward scroll limit
+portable	--max-back-scroll	required		-h	@value	Set the backward scroll limit
+portable	-i	flag		--ignore-case -I --IGNORE-CASE		Ignore case for lowercase search patterns
+portable	--ignore-case	flag		-i		Ignore case for lowercase search patterns
+portable	-I	flag		--IGNORE-CASE -i --ignore-case		Ignore case for all searches
+portable	--IGNORE-CASE	flag		-I		Ignore case for all searches
+portable	-j	required		--jump-target	@value	Set the target line's screen position
+portable	--jump-target	required		-j	@value	Set the target line's screen position
+portable	-J	flag		--status-column		Show a status column
+portable	--status-column	flag		-J		Show a status column
+portable	-k	required		--lesskey-file	@paths	Use a compiled lesskey file
+portable	--lesskey-file	required		-k	@paths	Use a compiled lesskey file
+portable	-K	flag		--quit-on-intr		Quit on Ctrl-C
+portable	--quit-on-intr	flag		-K		Quit on Ctrl-C
+portable	-L	flag		--no-lessopen		Ignore LESSOPEN
+portable	--no-lessopen	flag		-L		Ignore LESSOPEN
+portable	-m	flag		--long-prompt		Use a more verbose prompt
+portable	--long-prompt	flag		-m		Use a more verbose prompt
+portable	-M	flag		--LONG-PROMPT		Use the most verbose prompt
+portable	--LONG-PROMPT	flag		-M		Use the most verbose prompt
+portable	-n	flag		--line-numbers		Omit line numbers in prompts
+portable	--line-numbers	flag		-n		Omit line numbers in prompts
+portable	-N	flag		--LINE-NUMBERS		Display line numbers
+portable	--LINE-NUMBERS	flag		-N		Display line numbers
+portable	-o	required		--log-file	@paths	Save piped input to a log file
+portable	--log-file	required		-o	@paths	Save piped input to a log file
+portable	-O	required		--LOG-FILE	@paths	Overwrite the input log file
+portable	--LOG-FILE	required		-O	@paths	Overwrite the input log file
+portable	-p	required		--pattern	@value	Start at a search pattern
+portable	--pattern	required		-p	@value	Start at a search pattern
+portable	-P	required		--prompt	@value	Set the prompt
+portable	--prompt	required		-P	@value	Set the prompt
+portable	-q	flag		--quiet --silent		Ring the bell only at file boundaries
+portable	--quiet	flag		-q --silent		Ring the bell only at file boundaries
+portable	--silent	flag		-q --quiet		Ring the bell only at file boundaries
+portable	-Q	flag		--QUIET --SILENT		Disable the terminal bell
+portable	--QUIET	flag		-Q --SILENT		Disable the terminal bell
+portable	--SILENT	flag		-Q --QUIET		Disable the terminal bell
+portable	-r	flag		--raw-control-chars -R --RAW-CONTROL-CHARS		Display raw control characters
+portable	--raw-control-chars	flag		-r		Display raw control characters
+portable	-R	flag		--RAW-CONTROL-CHARS -r --raw-control-chars		Preserve supported ANSI escape sequences
+portable	--RAW-CONTROL-CHARS	flag		-R		Preserve supported ANSI escape sequences
+portable	-s	flag		--squeeze-blank-lines		Collapse consecutive blank lines
+portable	--squeeze-blank-lines	flag		-s		Collapse consecutive blank lines
+portable	-S	flag		--chop-long-lines		Chop long lines instead of wrapping
+portable	--chop-long-lines	flag		-S		Chop long lines instead of wrapping
+portable	-t	required		--tag	@value	Jump to a tag
+portable	--tag	required		-t	@value	Jump to a tag
+portable	-T	required		--tag-file	@paths	Use an alternate tags file
+portable	--tag-file	required		-T	@paths	Use an alternate tags file
+portable	-u	flag		--underline-special		Treat backspaces and carriage returns as printable
+portable	--underline-special	flag		-u		Treat backspaces and carriage returns as printable
+portable	-U	flag		--UNDERLINE-SPECIAL		Treat tabs as control characters too
+portable	--UNDERLINE-SPECIAL	flag		-U		Treat tabs as control characters too
+portable	-V	flag		--version		Show version
+portable	--version	flag		-V		Show version
+portable	-w	flag		--hilite-unread		Highlight the first line after a forward screen
+portable	--hilite-unread	flag		-w		Highlight the first line after a forward screen
+portable	-W	flag		--HILITE-UNREAD		Highlight the first line after any forward movement
+portable	--HILITE-UNREAD	flag		-W		Highlight the first line after any forward movement
+portable	-x	required		--tabs	@value	Set tab stops
+portable	--tabs	required		-x	@value	Set tab stops
+portable	-X	flag		--no-init		Skip terminal initialization sequences
+portable	--no-init	flag		-X		Skip terminal initialization sequences
+portable	-y	required		--max-forw-scroll	@value	Set the forward scroll limit
+portable	--max-forw-scroll	required		-y	@value	Set the forward scroll limit
+portable	-z	required		--window	@value	Set the scrolling window size
+portable	--window	required		-z	@value	Set the scrolling window size
+portable	-~	flag		--tilde		Hide tildes after end of file
+portable	--tilde	flag		-~		Hide tildes after end of file
+portable	-#	required		--shift	@value	Set the horizontal scroll amount
+portable	--shift	required		-#	@value	Set the horizontal scroll amount
+portable	--exit-follow-on-close	flag				Stop following when the pipe closes
+portable	--file-size	flag				Determine file size automatically
+portable	--follow-name	flag				Follow replacement files by name
+portable	--incsearch	flag				Search while typing
+portable	--lesskey-src	required			@paths	Use a lesskey source file
+portable	--line-num-width	required			@value	Set the line-number column width
+portable	--mouse	flag				Enable mouse support
+portable	--no-keypad	flag				Skip terminal keypad initialization
+portable	--use-backslash	flag				Use backslash escapes in option values
+portable	--wheel-lines	required			@value	Set lines scrolled per mouse wheel step
+
+[most]
+portable	-b	flag				Show binary data in hexadecimal
+portable	-C	flag				Disable colors
+portable	-c	flag				Make searches case-sensitive
+portable	-d	flag				Hide wrapped-line markers
+portable	-k	flag				Disable automatic binary mode
+portable	-M	flag				Disable memory mapping
+portable	-r	flag				Use regular expression searches
+portable	-s	flag				Collapse consecutive blank lines
+portable	-t	flag				Show tabs as control characters
+portable	-u	flag				Disable UTF-8 mode
+portable	-v	flag				Display control characters
+portable	-w	flag				Wrap long lines
+portable	-z	flag				Disable automatic decompression
