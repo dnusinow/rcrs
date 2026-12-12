@@ -1,0 +1,17 @@
+{
+  "name": "rcrs-explainer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "8.2.0",
+    "@astrojs/starlight": "0.43.2",
+    "astro": "7.5.0",
+    "starlight-codeblocks": "1.5.0",
+    "starlight-links-validator": "0.27.2"
+  }
+}

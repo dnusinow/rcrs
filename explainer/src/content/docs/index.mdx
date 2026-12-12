@@ -1,0 +1,52 @@
+---
+title: Inside rcrs
+description: Follow a command from keystroke to execution and see where custom menus and prompts could fit.
+template: splash
+hero:
+  title: Inside rcrs
+  tagline: Follow a command from keystroke to execution. Then find the seams where new menus and prompts could fit.
+  actions:
+    - text: Follow a command
+      link: /syntax/
+      icon: right-arrow
+    - text: Open the browser lab
+      link: /lab/
+      variant: secondary
+---
+
+import ShellMap from '../../components/ShellMap.astro';
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<ShellMap />
+
+## Choose a reading path
+
+<CardGrid>
+  <Card title="How commands run">
+    Start with the [lexer and parser](/syntax/), follow the AST through [evaluation and processes](/runtime/), then trace [structured values](/data/) through commands.
+  </Card>
+  <Card title="How the terminal feels">
+    Follow a keystroke through the [session and line editor](/interactive/), then see how [completion, help, and the tutorial](/completion/) feed it.
+  </Card>
+  <Card title="Where to extend rcrs">
+    Trace the boundaries around [pluggable menus and Starship](/extensions/) and see how the [language server and editor clients](/integrations/) already use separate interfaces.
+  </Card>
+  <Card title="Try the language">
+    Use the [browser lab](/lab/) to inspect the data structures behind small rc examples.
+  </Card>
+</CardGrid>
+
+## One repository, three entry points
+
+`src/main.rs` selects a path early. A terminal session creates a `Shell` and a `Session`. Batch mode sends commands into the core without the terminal editor. Analysis and language-server modes use the parser and shared analysis library to read source without executing it. [CLI entry point](https://github.com/dnusinow/rcrs/blob/main/src/main.rs)
+
+| When you want to change… | Begin in… |
+| --- | --- |
+| The shape or meaning of an expression | `src/core/syntax.rs`, then `src/core/eval.rs` |
+| Job ownership, pipes, or external programs | `src/jobs.rs` and `src/core/process.rs` |
+| Key dispatch, buffer edits, or screen repaint | `src/session.rs` and `src/editor/` |
+| Candidate generation or matching | `src/completion.rs` and `src/completion/` |
+| A prompt, theme, or picker | `src/session/` and `src/themes/` |
+| Diagnostics, hover, or editor completions | `src/analysis.rs` and `src/lsp.rs` |
+
+[Markdown index for this guide](/llms.txt)

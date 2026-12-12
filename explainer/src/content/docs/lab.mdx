@@ -1,0 +1,45 @@
+---
+title: Browser shell lab
+description: Trace real rcrs tokens and command trees in WebAssembly, then run small scripts in a classroom shell.
+---
+
+import BrowserLab from '../../components/BrowserLab.astro';
+
+The lab runs the rcrs lexer and parser in WebAssembly. Inspect any script to see which bytes became tokens and how the parser grouped them. Run a smaller set of scripts to see how assignments and word expansion affect command arguments.
+
+<BrowserLab />
+
+## Three experiments
+
+1. Start with **Lists and variables**. Run the classroom shell and read the output `paint:red paint:blue`. The list expands to two words and the single `paint:` prefix applies to each. Change `$colors` to `$"colors` and run again. Joining makes one word, so the prefix applies once.
+2. Select **Pipe and redirection** and inspect the syntax. The lexer has separate pipe and redirection tokens. In the tree, the `Pipe` node connects two commands and the redirection belongs to the command on the right.
+3. Select **Structured pipe** and inspect the syntax. With **Structured syntax** enabled, `|>` becomes one `DataPipe` token and a `DataPipe` node. Turn it off and inspect again to see how the lexer reads the same characters in ordinary rc mode.
+
+Token ranges use zero-based UTF-8 byte offsets, with the end excluded. The command tree is an outline of the Rust parser's AST. The lab uses the editor analysis entry point, which bounds nesting and operator chains. Each word node shows its original spelling, while the tokens panel shows the distinctions the lexer made before parsing. Try **Incomplete quote** to see how an unfinished construct is reported.
+
+## The browser boundary
+
+```text
+Script text → UTF-8 bytes → Wasm
+                              ├─ real lexer → tokens and byte ranges
+                              ├─ real parser → command tree or diagnostic
+                              └─ classroom evaluator → output
+                                              ↓
+                                  worker returns JSON to the page
+```
+
+The Wasm crate imports [`src/core/syntax.rs`](https://github.com/dnusinow/rcrs/blob/main/src/core/syntax.rs) directly. The classroom evaluator interprets a small subset of that real tree: standalone assignments, word lists, literals, variable lookup, count, join, concatenation, and a local `echo`. Each run starts with empty variables and limits the size of expansions and output. Use **Inspect syntax** for pipelines, control flow, redirects, substitutions, or structured data.
+
+The attempt to compile the native crate for `wasm32-unknown-unknown` hit Unix dependencies in process execution, completion providers, and job control. In particular, the evaluator uses OS file descriptors, child processes, and signals, and the interactive session expects a terminal. A fuller port would need a host layer for those operations. The lab runs in a browser worker and uses no native shell processes. [Native evaluator](https://github.com/dnusinow/rcrs/blob/main/src/core/eval.rs) · [Process layer](https://github.com/dnusinow/rcrs/blob/main/src/core/process.rs)
+
+## Rebuild the module
+
+From the rcrs repository root, install the Rust target, build the module, and run the smoke checks. The build copies the module into the site's public assets.
+
+```sh
+rustup target add wasm32-unknown-unknown
+./explainer/lab/build.sh
+node explainer/lab/smoke.mjs
+```
+
+Continue with [syntax and parsing](/syntax/) or [native evaluation](/runtime/).

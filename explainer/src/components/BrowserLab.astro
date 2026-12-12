@@ -1,0 +1,250 @@
+---
+const workerUrl = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/lab/worker.mjs`;
+const examples = [
+  { label: 'Lists and variables', source: 'colors=(red blue)\necho colors:^$#colors\necho paint:^$colors', structured: false },
+  { label: 'Pipe and redirection', source: "echo 'red blue' | cat > colors.txt", structured: false },
+  { label: 'Structured pipe', source: 'emit 42 |> count', structured: true },
+  { label: 'Incomplete quote', source: "echo 'hello", structured: false },
+];
+---
+
+<rcrs-browser-lab data-worker={workerUrl}>
+  <form>
+    <fieldset>
+      <legend>Trace an rc script</legend>
+      <div class="lab-controls">
+        <label>
+          Examples
+          <select name="example">
+            {examples.map(({ label, source, structured }) => (
+              <option value={source} data-structured={String(structured)}>{label}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Dialect
+          <select name="dialect">
+            <option value="0">Plan9Port</option>
+            <option value="1">Rakitzis</option>
+          </select>
+        </label>
+        <label class="lab-check">
+          <input type="checkbox" name="structured" />
+          Structured syntax
+        </label>
+      </div>
+      <label class="lab-editor">
+        Script
+        <textarea name="source" rows="5" spellcheck="false" maxlength="8192">{examples[0].source}</textarea>
+      </label>
+      <div class="lab-controls">
+        <button type="submit" value="parse">Inspect syntax</button>
+        <button type="submit" value="execute">Run classroom shell</button>
+      </div>
+    </fieldset>
+  </form>
+
+  <p role="status" class="lab-status"></p>
+  <section hidden>
+    <h3>Classroom output</h3>
+    <pre data-output></pre>
+  </section>
+  <section hidden>
+    <h3>Command tree</h3>
+    <pre data-tree></pre>
+  </section>
+  <section hidden>
+    <h3>Lexer tokens</h3>
+    <pre data-tokens></pre>
+  </section>
+  <noscript>The browser lab needs JavaScript to load the Rust WebAssembly module.</noscript>
+</rcrs-browser-lab>
+
+<script>
+  type Report = {
+    diagnostic?: string;
+    span?: [number, number];
+    incomplete?: boolean;
+    output?: string;
+    executionError?: string;
+    tokens?: string;
+    tree?: string;
+  };
+
+  class BrowserLab extends HTMLElement {
+    connectedCallback() {
+      const form = this.querySelector('form')!;
+      const controls = form.querySelector('fieldset')!;
+      const example = form.querySelector<HTMLSelectElement>('[name=example]')!;
+      const dialect = form.querySelector<HTMLSelectElement>('[name=dialect]')!;
+      const structured = form.querySelector<HTMLInputElement>('[name=structured]')!;
+      const source = form.querySelector<HTMLTextAreaElement>('[name=source]')!;
+      const status = this.querySelector<HTMLElement>('[role=status]')!;
+      const regions = {
+        output: this.querySelector<HTMLElement>('[data-output]')!,
+        tree: this.querySelector<HTMLElement>('[data-tree]')!,
+        tokens: this.querySelector<HTMLElement>('[data-tokens]')!,
+      };
+      let worker: Worker | undefined;
+
+      example.addEventListener('change', () => {
+        source.value = example.value;
+        structured.checked = example.selectedOptions[0].dataset.structured === 'true';
+      });
+
+      const show = (name: keyof typeof regions, text?: string) => {
+        const region = regions[name];
+        region.textContent = text ?? '';
+        region.parentElement!.hidden = text === undefined;
+      };
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const execute = (event.submitter as HTMLButtonElement | null)?.value === 'execute';
+        const options = Number(dialect.value) | (structured.checked ? 2 : 0) | (execute ? 4 : 0);
+        controls.disabled = true;
+        status.textContent = execute ? 'Running script…' : 'Inspecting syntax…';
+        for (const name of ['output', 'tree', 'tokens'] as const) show(name);
+
+        try {
+          worker ??= new Worker(this.dataset.worker!, { type: 'module' });
+          const activeWorker = worker;
+          const report = await new Promise<Report>((resolve, reject) => {
+            const listeners = new AbortController();
+            const finish = (callback: () => void) => {
+              clearTimeout(timeout);
+              listeners.abort();
+              callback();
+            };
+            const timeout = window.setTimeout(() => {
+              finish(() => reject(new Error('The lab timed out. Try a shorter script.')));
+            }, 8000);
+            activeWorker.addEventListener('message', ({ data }) => {
+              finish(() => data.failure ? reject(new Error(data.failure)) : resolve(data.report));
+            }, { signal: listeners.signal, once: true });
+            activeWorker.addEventListener('error', () => {
+              finish(() => reject(new Error('The browser could not start the lab worker.')));
+            }, { signal: listeners.signal, once: true });
+            activeWorker.postMessage({ source: source.value, options });
+          });
+
+          if (report.diagnostic) {
+            const kind = report.incomplete ? 'Incomplete input' : 'Syntax error';
+            const bytes = report.span ? ` (byte range ${report.span.join('–')})` : '';
+            status.textContent = `${kind}${bytes}. ${report.diagnostic}`;
+          } else {
+            status.textContent = report.executionError ?? (execute ? 'Execution complete.' : 'Parsed successfully.');
+          }
+          show('output', report.output === '' ? '(no output)' : report.output);
+          show('tree', report.tree);
+          show('tokens', report.tokens === '' ? '(no tokens)' : report.tokens);
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : 'The lab could not run.';
+          worker?.terminate();
+          worker = undefined;
+        } finally {
+          controls.disabled = false;
+        }
+      });
+    }
+  }
+
+  if (!customElements.get('rcrs-browser-lab')) customElements.define('rcrs-browser-lab', BrowserLab);
+</script>
+
+<style>
+  rcrs-browser-lab {
+    display: block;
+  }
+
+  fieldset {
+    min-inline-size: 0;
+    padding: 1rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.75rem;
+    background: var(--sl-color-bg-nav);
+  }
+
+  legend, label {
+    font-weight: 600;
+  }
+
+  .lab-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem 1rem;
+    align-items: end;
+    margin-block: 0.5rem 0;
+  }
+
+  .lab-controls > *, .lab-check > input {
+    margin-block: 0;
+  }
+
+  select, textarea, button {
+    display: block;
+    border: 1px solid var(--sl-color-gray-4);
+    border-radius: 0.35rem;
+    background: var(--sl-color-bg);
+    color: var(--sl-color-text);
+    font: inherit;
+  }
+
+  select, button {
+    min-block-size: 2.5rem;
+    padding: 0.25rem 0.65rem;
+  }
+
+  select {
+    max-inline-size: 100%;
+  }
+
+  .lab-check {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.5rem;
+    gap: 0.4rem;
+  }
+
+  .lab-editor {
+    display: block;
+    margin-block: 0.85rem;
+  }
+
+  textarea, pre {
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-sm);
+  }
+
+  textarea {
+    inline-size: 100%;
+    padding: 0.65rem;
+    resize: vertical;
+  }
+
+  button:first-child {
+    background: var(--sl-color-accent);
+    border-color: var(--sl-color-accent);
+    color: var(--sl-color-black);
+  }
+
+  button:disabled {
+    opacity: 0.65;
+  }
+
+  .lab-status {
+    font-weight: 600;
+  }
+
+  .lab-status:empty {
+    display: none;
+  }
+
+  pre {
+    overflow: auto;
+    padding: 0.85rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.45rem;
+    background: var(--sl-color-bg-nav);
+  }
+</style>

@@ -1,0 +1,11 @@
+<figure class="shell-map">
+  <figcaption>From a line of text to a running command</figcaption>
+  <pre aria-label="Example terminal input"><code><span aria-hidden="true">; </span>echo hello | wc -c</code></pre>
+  <ol>
+    <li><a href="/interactive/">Session</a><span>Buffer and submit the line</span></li>
+    <li><a href="/syntax/">Parser</a><span>Build a pipe with two command nodes</span></li>
+    <li><a href="/runtime/">Evaluator</a><span>Expand arguments and connect stdout to stdin</span></li>
+    <li><a href="/runtime/">Processes</a><span>Run each side and collect status</span></li>
+  </ol>
+  <p>Source analysis branches off at the parser and produces diagnostics and symbols.</p>
+</figure>
