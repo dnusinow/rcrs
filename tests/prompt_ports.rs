@@ -6,9 +6,9 @@ use std::process::{Command, Stdio};
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(name: &str) -> Self {
         let directory =
-            std::env::temp_dir().join(format!("rcrs-prompt-ports-{}", std::process::id()));
+            std::env::temp_dir().join(format!("rcrs-prompt-ports-{name}-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
         Self(directory.canonicalize().unwrap())
     }
@@ -49,7 +49,7 @@ fn preview(directory: &Path, dialect: &str, source: &str) -> String {
 
 #[test]
 fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new("bundled");
     let scenario = "
         ifs=':'
         fn git {
@@ -93,4 +93,26 @@ fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
         );
         fs::remove_file(fixture.0.join("lookups")).unwrap();
     }
+}
+
+#[test]
+fn starship_theme_renders_external_prompt_and_falls_back_on_failure() {
+    let fixture = Fixture::new("starship");
+    let renderer = fixture.0.join("starship");
+    fs::write(&renderer, "#!/bin/sh\ncase \"$2\" in\n--right) printf 'right' ;;\n--continuation) printf 'more> ' ;;\n*) printf '\\033[38;2;10;20;30mRust \\033[0m\\nnext> ' ;;\nesac\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&renderer, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = format!(
+        "path=({0} /usr/bin /bin)\ntheme use starship\ntheme preview starship\n",
+        fixture.0.display(),
+    );
+    let output = preview(&fixture.0, "plan9port", &source);
+    assert!(output.contains("primary: Rust \nnext> "), "{output}");
+    assert!(output.contains("right"), "{output}");
+    assert!(output.contains("continuation: more> "), "{output}");
+
+    fs::remove_file(renderer).unwrap();
+    let output = preview(&fixture.0, "plan9port", &source);
+    assert!(output.contains("primary: "), "{output}");
+    assert!(!output.contains("Rust "), "{output}");
 }

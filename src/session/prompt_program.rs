@@ -1,4 +1,4 @@
-use super::Capture;
+use super::{Capture, starship};
 use rcrs::core::Shell;
 use rcrs::data::Value;
 use rcrs::editor::{Prompt, PromptLayout, render_prompt_nodes};
@@ -68,6 +68,7 @@ pub(super) struct Evaluation {
     snapshot: Option<Snapshot>,
     resize_until: Option<Instant>,
     capture: Option<Capture>,
+    external: Option<starship::Render>,
     pub result: Option<PromptResult>,
     pub error: Option<String>,
 }
@@ -82,7 +83,8 @@ pub(super) struct Input<'a> {
 
 impl Evaluation {
     pub fn refresh(&mut self, shell: &mut Shell, theme: &Theme, input: Input<'_>) {
-        if !shell.structured_data() || theme.prompt_function().is_none() {
+        if !theme.uses_starship() && (!shell.structured_data() || theme.prompt_function().is_none())
+        {
             return;
         }
         let next = Snapshot {
@@ -93,6 +95,7 @@ impl Evaluation {
         };
         if self.snapshot != Some(next) {
             self.capture = None;
+            self.external = None;
             self.error = None;
             self.resize_until = self.snapshot.and_then(|previous| {
                 (previous.viewport != next.viewport)
@@ -111,6 +114,11 @@ impl Evaluation {
             self.start(shell, theme, input);
         }
 
+        if let Some(result) = self.external.as_mut().and_then(starship::Render::poll) {
+            self.external = None;
+            self.result = result;
+        }
+
         if let Some(result) = self.capture.as_mut().and_then(Capture::poll_prompt) {
             self.capture = None;
             match result
@@ -127,10 +135,17 @@ impl Evaluation {
     }
 
     pub fn pending(&self) -> bool {
-        self.capture.is_some() || self.resize_until.is_some()
+        self.capture.is_some() || self.external.is_some() || self.resize_until.is_some()
     }
 
     fn start(&mut self, shell: &mut Shell, theme: &Theme, input: Input<'_>) {
+        if theme.uses_starship() {
+            self.external = starship::Render::start(shell, &input);
+            if self.external.is_none() {
+                self.result = None;
+            }
+            return;
+        }
         let request = theme.prompt_function().expect("registered prompt function");
         match Capture::start_prompt(
             shell,

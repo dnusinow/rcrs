@@ -4,6 +4,7 @@ mod completion_worker;
 mod keymap;
 mod picker;
 mod prompt_program;
+mod starship;
 mod terminal_integration;
 mod theme_browser;
 

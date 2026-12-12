@@ -244,9 +244,14 @@ pub struct Theme {
     roles: BTreeMap<String, String>,
     legacy: bool,
     prompt: Option<FunctionRequest>,
+    starship: bool,
 }
 
 impl Theme {
+    pub fn uses_starship(&self) -> bool {
+        self.starship
+    }
+
     pub fn prompt_function(&self) -> Option<&FunctionRequest> {
         self.prompt.as_ref()
     }
@@ -334,7 +339,7 @@ impl Theme {
 mod catalog;
 pub use catalog::BUNDLED_PROMPT_PROGRAMS;
 mod program;
-pub use program::PromptResult;
+pub use program::{PromptResult, external_prompt_nodes};
 mod schema;
 use schema::{apply_edit, apply_records, check_name};
 
@@ -429,6 +434,13 @@ impl ThemeManager {
                         ..Theme::default()
                     },
                 ),
+                (
+                    "starship".into(),
+                    Theme {
+                        starship: true,
+                        ..workbench.clone()
+                    },
+                ),
                 ("workbench".into(), workbench),
             ]),
         }
@@ -461,7 +473,7 @@ impl ThemeManager {
         layout: &crate::data::Value,
     ) -> Result<(), String> {
         let name = check_name(name)?;
-        if matches!(name, "rc" | "workbench") {
+        if matches!(name, "rc" | "workbench" | "starship") {
             return Err(format!("theme {name} is built in"));
         }
         let mut theme = Theme::default();
@@ -521,7 +533,7 @@ impl ThemeManager {
             self.generation = self.generation.wrapping_add(1);
             return Ok(ThemeAction::None);
         }
-        if matches!(name, "rc" | "workbench") {
+        if matches!(name, "rc" | "workbench" | "starship") {
             return Err(format!("theme {name} is built in"));
         }
 

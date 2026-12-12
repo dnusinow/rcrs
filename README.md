@@ -61,6 +61,14 @@ session. Escape clears the filter or closes the picker. The
 Zsh, Bash, and Fish, with source links and porting notes. Run `theme licenses`
 to read the upstream notices.
 
+If [Starship](https://starship.rs/) is installed, try `theme preview starship`
+or choose `theme use starship` for the full Starship prompt. Put
+`theme use starship` in your rcrs config to enable it at startup. The theme
+uses your existing Starship configuration, including project icons and any
+right prompt. Select a Nerd Font in your terminal if the configuration uses
+those icons. rcrs shows its workbench prompt if Starship is unavailable or
+the primary prompt cannot render in time.
+
 Try `theme preview atomic` to see a terminal-width rule with a right-aligned
 clock. For a theme that uses Powerline separators, set
 `rcrs_prompt_glyphs=powerline` if your terminal font includes those glyphs.

@@ -34,7 +34,8 @@ pub(super) fn load() -> Result<BTreeMap<String, Theme>, String> {
                 return Err(format!("{source}: expected a name and a record list"));
             };
             schema::check_name(OsStr::new(name)).map_err(|error| format!("{source}: {error}"))?;
-            if matches!(name.as_str(), "rc" | "workbench") || themes.contains_key(name) {
+            if matches!(name.as_str(), "rc" | "workbench" | "starship") || themes.contains_key(name)
+            {
                 return Err(format!("{source}: duplicate theme {name}"));
             }
             let words = data::operations::project(records)

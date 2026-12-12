@@ -8,6 +8,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 const DEADLINE: Duration = Duration::from_millis(500);
@@ -37,6 +39,19 @@ impl Capture {
                 .unwrap_or(1);
             let _ = io::stdout().flush();
             code
+        })
+    }
+
+    pub fn start_command(
+        shell: &mut Shell,
+        mut command: Command,
+        status: i32,
+        status_words: &[OsString],
+    ) -> io::Result<Self> {
+        Self::spawn(shell, status, status_words, false, |_, write| {
+            drop(write);
+            let _ = command.exec();
+            127
         })
     }
 

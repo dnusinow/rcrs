@@ -128,7 +128,13 @@ fn sequence(color: Color, background: bool, capability: ColorCapability) -> Stri
     match color {
         Color::Default => (base + 9).to_string(),
         Color::Indexed(index) if index < 8 => (base + index).to_string(),
-        Color::Indexed(index) => (base + 60 + index - 8).to_string(),
+        Color::Indexed(index) if index < 16 => (base + 60 + index - 8).to_string(),
+        Color::Indexed(index) if capability == ColorCapability::Ansi16 => sequence(
+            Color::Indexed(nearest(palette(index), 16)),
+            background,
+            capability,
+        ),
+        Color::Indexed(index) => format!("{};5;{index}", base + 8),
         Color::Rgb([r, g, b]) if capability == ColorCapability::TrueColor => {
             format!("{};2;{r};{g};{b}", base + 8)
         }
@@ -140,6 +146,71 @@ fn sequence(color: Color, background: bool, capability: ColorCapability) -> Stri
 }
 
 impl Style {
+    pub(super) fn apply_sgr(&mut self, parameters: &[u8]) {
+        let mut codes = parameters.split(|&byte| byte == b';').map(|code| {
+            if code.is_empty() {
+                Some(0)
+            } else {
+                std::str::from_utf8(code).ok()?.parse::<u8>().ok()
+            }
+        });
+        while let Some(code) = codes.next() {
+            match code {
+                Some(0) => *self = Self::default(),
+                Some(attribute @ (1..=5 | 7..=9)) => {
+                    if !self.attributes.contains(&attribute) {
+                        self.attributes.push(attribute);
+                    }
+                }
+                Some(code @ (22..=25 | 27..=29)) => {
+                    self.attributes.retain(|&attribute| {
+                        attribute != code - 20 && !(code == 22 && attribute == 1)
+                    });
+                }
+                Some(code @ (30..=37 | 90..=97)) => {
+                    self.fg = Some(Color::Indexed(if code < 90 {
+                        code - 30
+                    } else {
+                        code - 82
+                    }));
+                }
+                Some(code @ (40..=47 | 100..=107)) => {
+                    self.bg = Some(Color::Indexed(if code < 100 {
+                        code - 40
+                    } else {
+                        code - 92
+                    }));
+                }
+                Some(39) => self.fg = None,
+                Some(49) => self.bg = None,
+                Some(code @ (38 | 48)) => {
+                    let color = match codes.next().flatten() {
+                        Some(5) => codes.next().flatten().map(Color::Indexed),
+                        Some(2) => {
+                            match (
+                                codes.next().flatten(),
+                                codes.next().flatten(),
+                                codes.next().flatten(),
+                            ) {
+                                (Some(r), Some(g), Some(b)) => Some(Color::Rgb([r, g, b])),
+                                _ => None,
+                            }
+                        }
+                        _ => break,
+                    };
+                    if let Some(color) = color {
+                        if code == 38 {
+                            self.fg = Some(color);
+                        } else {
+                            self.bg = Some(color);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn separator(left: &Self, right: Option<&Self>) -> Self {
         let visible_background = |style: &Self| {
             if style.attributes.contains(&7) {

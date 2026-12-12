@@ -23,6 +23,42 @@ impl PromptResult {
     }
 }
 
+/// Translate terminal colors into layout nodes. Other controls are escaped
+/// like native prompt text, so renderer output cannot move the editor cursor.
+pub fn external_prompt_nodes(mut output: &[u8]) -> Vec<PromptNode> {
+    let mut nodes = Vec::new();
+    let mut style = Style::default();
+    while !output.is_empty() {
+        if let Some(parameters) = output.strip_prefix(b"\x1b[") {
+            let end = parameters
+                .iter()
+                .position(|byte| !byte.is_ascii_digit() && *byte != b';');
+            if let Some(end) = end
+                && parameters[end] == b'm'
+            {
+                style.apply_sgr(&parameters[..end]);
+                output = &parameters[end + 1..];
+                continue;
+            }
+        }
+        if output[0] == b'\n' {
+            nodes.push(PromptNode::LineBreak);
+            output = &output[1..];
+            continue;
+        }
+        let end = output[1..]
+            .iter()
+            .position(|&byte| matches!(byte, b'\x1b' | b'\n'))
+            .map_or(output.len(), |index| index + 1);
+        nodes.push(PromptNode::Text(StyledRun {
+            text: display_text(&output[..end]),
+            style: style.clone(),
+        }));
+        output = &output[end..];
+    }
+    nodes
+}
+
 type Fields = [(String, Value)];
 
 fn field<'a>(fields: &'a Fields, name: &str) -> Option<&'a Value> {

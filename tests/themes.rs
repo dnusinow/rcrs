@@ -14,7 +14,7 @@ fn bundled_themes_validate_and_preserve_custom_overrides() {
     let ThemeAction::List(names) = command(&mut themes, &["list"]).unwrap() else {
         panic!("expected theme names");
     };
-    assert_eq!(names.len(), 52);
+    assert_eq!(names.len(), 53);
     for representative in ["robbyrussell", "bobby", "bobthefish", "tide-lean"] {
         assert!(names.iter().any(|name| name == representative));
     }
@@ -65,7 +65,12 @@ fn browse_lists_registered_themes_and_requires_a_terminal() {
     command(&mut themes, &["define", "custom"]).unwrap();
     assert_eq!(
         command(&mut themes, &["browse"]).unwrap(),
-        ThemeAction::Browse(vec!["custom".into(), "rc".into(), "workbench".into()])
+        ThemeAction::Browse(vec![
+            "custom".into(),
+            "rc".into(),
+            "starship".into(),
+            "workbench".into()
+        ])
     );
     assert!(command(&mut themes, &["browse", "custom"]).is_err());
 
