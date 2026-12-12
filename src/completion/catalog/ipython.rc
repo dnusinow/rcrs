@@ -1,0 +1,57 @@
+# IPython command-line options and profile/kernel subcommands.
+fn ipython-options {
+    comp-item --debug options 'Set the log level to debug' space
+    comp-item --help options 'Show help' space
+    comp-item --help-all options 'Show all configurable options' space
+    comp-item --init options 'Initialize a default profile' space
+    comp-item --ipython-dir options 'Set the IPython directory' space
+    comp-item --log-level options 'Set the log level' space
+    comp-item --profile options 'Use an IPython profile' space
+    comp-item --pylab options 'Preload matplotlib and numpy' space
+    comp-item --quiet options 'Minimize logging output' space
+    comp-item --simple-prompt options 'Use a simple prompt' space
+    comp-item --no-simple-prompt options 'Use the rich prompt' space
+    comp-item --show-config options 'Show configuration' space
+    comp-item --show-config-json options 'Show configuration as JSON' space
+    comp-item -c options 'Execute a command string' space
+    comp-item -m options 'Run a module' space
+    comp-item -i options 'Enter interactive mode after a script' space
+    comp-item -V options 'Print the IPython version' space
+}
+
+command=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --profile --ipython-dir --log-level -c -m
+        pending=yes
+    case -*
+    case *
+        if (~ $command '') command=$arg
+    }
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) ipython-options
+    if not comp-group commands history kernel locate profile
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    ipython-options
+    exit 0
+}
+
+switch ($command) {
+case profile
+    comp-group commands create list locate
+case history
+    comp-group commands clear trim
+case kernel
+    comp-group options --debug --help --ipython-dir --log-level --profile --version
+}
+exit 0

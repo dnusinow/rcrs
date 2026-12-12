@@ -1,0 +1,65 @@
+# pytest options with local marker discovery.
+fn pytest-options {
+    comp-item -c options 'Load a configuration file' space
+    comp-item -k options 'Filter tests by expression' space
+    comp-item -m options 'Run tests matching a marker expression' space
+    comp-item -q options 'Decrease output' space
+    comp-item -v options 'Increase output' space
+    comp-item --collect-only options 'Collect without running tests' space
+    comp-item --confcutdir options 'Only load conftest files below this directory' space
+    comp-item --continue-on-collection-errors options 'Continue after collection errors' space
+    comp-item --cov options 'Measure coverage' space
+    comp-item --deselect options 'Deselect a node by prefix' space
+    comp-item --doctest-modules options 'Search Python modules for doctests' space
+    comp-item --fixtures options 'Show available fixtures' space
+    comp-item --ignore options 'Ignore a path' space
+    comp-item --ignore-glob options 'Ignore matching paths' space
+    comp-item --import-mode options 'Import mode' space
+    comp-item --junitxml options 'Write a JUnit XML report' space
+    comp-item --markers options 'Show registered markers' space
+    comp-item --maxfail options 'Exit after this many failures' space
+    comp-item --override-ini options 'Override an ini option' space
+    comp-item --rootdir options 'Define the root directory' space
+    comp-item --setup-plan options 'Show the setup plan' space
+    comp-item --tb options 'Traceback style' space
+    comp-item --trace-config options 'Show loaded configuration' space
+    comp-item --verbose options 'Increase output' space
+    comp-item --version options 'Show the pytest version' space
+    comp-item --help options 'Show help' space
+}
+
+fn pytest-markers {
+    for (line in words{comp-run line pytest --markers}) {
+        marker=words{comp-first-field $line}
+        marker=words{comp-drop-prefix '@pytest.mark.' $marker}
+        marker=words{comp-drop-suffix ':' $marker}
+        if (! ~ $marker '') comp-item $marker markers 'pytest marker' space
+    }
+}
+
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending marker) {
+        pending=''
+        continue
+    }
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case -m --markers
+        pending=marker
+    case -k -c --confcutdir --deselect --ignore --ignore-glob --import-mode \
+        --junitxml --maxfail --override-ini --rootdir --tb
+        pending=yes
+    case -*
+    }
+}
+
+if (~ $pending marker) {
+    pytest-markers
+    exit 0
+}
+if (~ $comp_prefix -*) pytest-options
+exit 0

@@ -1,0 +1,35 @@
+# pre-commit hook runner and maintenance commands.
+fn pre-commit-options {
+    comp-item -c options 'Use an alternate config file' space
+    comp-item -V options 'Show the pre-commit version' space
+    comp-item -v options 'Verbose output' space
+    comp-item --all-files options 'Run on all files' space
+    comp-item --files options 'Run on specific files' space
+    comp-item --hook-stage options 'Run hooks for a hook stage' space
+    comp-item --show-diff-on-failure options 'Show a diff after failure' space
+    comp-item --verbose options 'Verbose output' space
+    comp-item -h options 'Show help' space
+    comp-item --help options 'Show help' space
+}
+
+command=''
+for (arg in $comp_args) if (! ~ $arg -*) {
+    if (~ $command '') command=$arg
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) pre-commit-options
+    if not comp-group commands autoupdate clean gc help hook-impl init-templatedir install \
+        install-hooks migrate-config run sample-config try-repo uninstall validate-config \
+        validate-manifest
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    pre-commit-options
+    if (~ $command run)
+        comp-group options --all-files --files --hook-stage --from-ref --to-ref --remote-branch \
+            --local-branch --show-diff-on-failure
+    exit 0
+}
+exit 0

@@ -1,0 +1,86 @@
+# Conda and Mamba environment/package completion.
+fn conda-options {
+    comp-item -n options 'Do not display progress bars' space
+    comp-item -q options 'Quiet mode' space
+    comp-item -v options 'Verbose mode' space
+    comp-item --debug options 'Show debug information' space
+    comp-item --json options 'Report JSON output' space
+    comp-item --offline options 'Offline mode' space
+    comp-item --dry-run options 'Only display what would happen' space
+    comp-item --yes options 'Answer yes to all prompts' space
+    comp-item --name options 'Environment name' space
+    comp-item --prefix options 'Environment path' space
+    comp-item --channel options 'Additional channel' space
+    comp-item --override-channels options 'Do not search default channels' space
+    comp-item --file options 'Read package specifications from a file' space
+    comp-item --solver options 'Choose the dependency solver' space
+    comp-item --strict-channel-priority options 'Use strict channel priority' space
+    comp-item -h options 'Show help' space
+    comp-item --help options 'Show help' space
+}
+
+fn conda-environments {
+    for (line in words{comp-run line $comp_command env list}) {
+        environment=words{comp-first-field $line}
+        if (! ~ $environment '' && ! ~ $environment '#')
+            comp-item $environment environments 'Conda environment' space
+    }
+}
+
+command=''
+subcommand=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --name --prefix --channel --file --solver --repodata-fn --subdir --platform
+        pending=yes
+    case -*
+    case *
+        if (~ $command '') command=$arg
+        if not if (~ $subcommand '' && ~ $command env config)
+            subcommand=$arg
+    }
+}
+
+if (~ $pending yes) exit 0
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) conda-options
+    if not comp-group commands activate build clean config create deactivate env export info \
+        init install list notices package remove rename run search update upgrade
+    exit 0
+}
+
+if (~ $subcommand '' && ~ $command activate deactivate remove rename) {
+    if (~ $comp_prefix -*) conda-options
+    if not conda-environments
+    exit 0
+}
+
+if (~ $subcommand '') {
+    if (~ $comp_prefix -*) conda-options
+    if not switch ($command) {
+    case env
+        comp-group commands config create export list remove update
+    case config
+        comp-group commands append --show source --show-sources --validate
+    case *
+        comp-group commands
+    }
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    conda-options
+    exit 0
+}
+
+switch ($command^':'^$subcommand) {
+case activate deactivate remove rename env:remove env:update
+    conda-environments
+}
+exit 0

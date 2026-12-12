@@ -1,0 +1,47 @@
+# pyenv versions and command tree.
+fn pyenv-options {
+    comp-item --version options 'Show the pyenv version' space
+    comp-item --debug options 'Verbose debug output' space
+    comp-item --help options 'Show help' space
+}
+
+fn pyenv-versions {
+    for (version in words{comp-run line pyenv versions --bare})
+        comp-item $version versions 'Installed Python version' space
+}
+
+command=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --list --skip-existing --keep --force --verbose
+    case -*
+    case *
+        if (~ $command '') command=$arg
+    }
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) pyenv-options
+    if not comp-group commands commands global help hooks init install latest local prefix rehash \
+        root shell shims uninstall update version virtualenv versions which whence
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    pyenv-options
+    exit 0
+}
+
+switch ($command) {
+case global local shell uninstall virtualenv which whence
+    pyenv-versions
+case install
+    pyenv-versions
+    comp-group versions 3.12.0 3.13.0 3.14.0 pypy3.11
+}
+exit 0

@@ -1,0 +1,128 @@
+# uv project, Python and pip-compatible workflow completion.
+fn uv-options {
+    comp-item -n options 'Avoid reading from or writing to the cache' space
+    comp-item -q options 'Use quiet output' space
+    comp-item -v options 'Use verbose output' space
+    comp-item --cache-dir options 'Path to the uv cache' space
+    comp-item --color options 'Control color output' space
+    comp-item --config-file options 'Use a uv.toml file' space
+    comp-item --directory options 'Change directory before running' space
+    comp-item --isolated options 'Avoid discovering project configuration' space
+    comp-item --no-cache options 'Avoid reading from or writing to the cache' space
+    comp-item --no-config options 'Avoid discovering configuration files' space
+    comp-item --offline options 'Disable network access' space
+    comp-item --project options 'Discover a project in this directory' space
+    comp-item --system-certs options 'Use the platform certificate store' space
+    comp-item --managed-python options 'Require uv-managed Python' space
+    comp-item --no-managed-python options 'Disable uv-managed Python' space
+    comp-item --no-python-downloads options 'Disable Python downloads' space
+    comp-item --allow-insecure-host options 'Allow an insecure host' space
+    comp-item --allow-python-downloads options 'Allow Python downloads' space
+    comp-item --no-progress options 'Hide progress output' space
+    comp-item --help options 'Show help' space
+    comp-item --version options 'Show the uv version' space
+}
+
+fn uv-packages {
+    for (package in words{comp-json-field name uv pip list --format json})
+        comp-item $package packages 'Installed Python package' space
+}
+
+fn uv-pythons {
+    for (line in words{comp-run line uv python list --only-installed}) {
+        version=words{comp-first-field $line}
+        comp-item $version python-versions 'Installed Python' space
+    }
+}
+
+command=''
+subcommand=''
+pending=''
+for (arg in $comp_args) {
+    if (~ $pending yes) {
+        pending=''
+        continue
+    }
+    switch ($arg) {
+    case --cache-dir --color --config-file --directory --project --allow-insecure-host \
+        --preview-features
+        pending=yes
+    case -n -q -v --no-cache --managed-python --no-managed-python --no-python-downloads \
+        --allow-python-downloads --system-certs --offline --no-progress --no-config --isolated \
+        --help --version
+    case -*
+    case *
+        if (~ $command '') command=$arg
+        if not if (~ $subcommand '' && ~ $command auth pip python tool workspace cache self)
+            subcommand=$arg
+    }
+}
+
+if (~ $pending yes) exit 0
+
+if (~ $comp_command uvx && ~ $#comp_args 0) {
+    if (~ $comp_prefix -*) uv-options
+    if not comp-group tools ruff pytest ipython jupyter black mypy pre-commit
+    exit 0
+}
+
+if (~ $command '') {
+    if (~ $comp_prefix -*) uv-options
+    if not comp-group commands add audit auth build cache check export format help init lock \
+        pip publish python remove run self sync tool tree version venv workspace
+    exit 0
+}
+
+if (~ $subcommand '') {
+    if (~ $comp_prefix -*) uv-options
+    if not switch ($command) {
+    case auth
+        comp-group commands login logout token
+    case cache
+        comp-group commands clean prune dir
+    case pip
+        comp-group commands check compile freeze install list show sync tree uninstall
+    case python
+        comp-group commands dir find install list pin uninstall update-shell upgrade
+    case self
+        comp-group commands update version
+    case tool
+        comp-group commands dir install list run uninstall update upgrade
+    case workspace
+        comp-group commands discover list
+    case *
+        comp-group commands
+    }
+    exit 0
+}
+
+if (~ $comp_prefix -*) {
+    uv-options
+    switch ($command^':'^$subcommand) {
+    case pip:install pip:sync pip:compile
+        comp-group options --all-extras --all-groups --compile-bytecode --constraint --editable \
+            --exact --extra --find-links --group --index --index-strategy --no-deps --python \
+            --reinstall --require-hashes --resolution --strict --system --upgrade --upgrade-package \
+            --index-url --extra-index-url
+    case run
+        comp-group options --with --with-editable --with-requirements --isolated --no-project \
+            --no-sync --python --module --script
+    case add remove
+        comp-group options --dev --optional --group --editable --package --raw --rev --tag --branch
+    case python:install python:upgrade python:uninstall
+        comp-group options --force --reinstall --preview --default --managed-python
+    case *
+        comp-group options --help --no-cache --offline --project --directory --python
+    }
+    exit 0
+}
+
+switch ($command^':'^$subcommand) {
+case pip:uninstall pip:show pip:list
+    uv-packages
+case python:uninstall python:upgrade python:pin
+    uv-pythons
+case tool:uninstall tool:upgrade
+    comp-group tools ruff pytest ipython jupyter
+}
+exit 0

@@ -2,7 +2,10 @@ use rcrs::completion::{Environment, Registry};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+static CATALOG_LOCK: Mutex<()> = Mutex::new(());
 
 struct Temp(PathBuf);
 
@@ -37,6 +40,9 @@ impl Drop for Temp {
 }
 
 fn choices(registry: &Registry, line: &str, env: &Environment) -> Vec<String> {
+    let _guard = CATALOG_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     registry
         .complete(line, line.len(), env)
         .map(|result| {
@@ -416,6 +422,105 @@ esac
         "brew services start post",
         "'postgresql@16' ",
     );
+}
+
+#[test]
+fn completes_python_stack_commands_and_local_state() {
+    let temp = Temp::new();
+    install_fixture(
+        &temp,
+        "uv",
+        r#"
+case "$*" in
+    'pip list --format json') printf '%s\n' '[{"name":"requests"},{"name":"rcrs"}]' ;;
+    'python list --only-installed') printf '%s\n' 'cpython-3.12.7-macos-aarch64-none /usr/bin/python3' 'cpython-3.13.1-macos-aarch64-none /usr/bin/python3' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    install_fixture(
+        &temp,
+        "pip",
+        r#"
+test "$*" = 'list --format=json' || exit 1
+printf '%s\n' '[{"name":"requests"},{"name":"rcrs"}]'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "jupyter",
+        r#"
+test "$*" = 'kernelspec list --json' || exit 1
+printf '%s\n' '{"kernelspecs":{"python3":{},"research":{}}}'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "pytest",
+        r#"
+test "$*" = '--markers' || exit 1
+printf '%s\n' '@pytest.mark.slow: slow tests' '@pytest.mark.integration: integration tests'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "poetry",
+        r#"
+case "$*" in
+    'env list --full-path') printf '%s\n' 'default /tmp/default' 'dev /tmp/dev' ;;
+    'show --only main --no-ansi') printf '%s\n' 'requests 2.0.0' 'rich 13.0.0' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    install_fixture(
+        &temp,
+        "pipx",
+        r#"
+test "$*" = 'list --short' || exit 1
+printf '%s\n' 'black 24.0.0' 'ruff 0.8.0'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "conda",
+        r#"
+test "$*" = 'env list' || exit 1
+printf '%s\n' '# conda environments:' 'base * /tmp/conda' 'work /tmp/conda/envs/work'
+"#,
+    );
+    install_fixture(
+        &temp,
+        "pyenv",
+        r#"
+test "$*" = 'versions --bare' || exit 1
+printf '%s\n' '3.12.7' '3.13.1'
+"#,
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let registry = Registry::default();
+    expect(&registry, &env, "python -m pi", "pip ");
+    expect(&registry, &env, "uv pip un", "uninstall ");
+    expect(&registry, &env, "uv pip uninstall re", "requests ");
+    expect(
+        &registry,
+        &env,
+        "uv python uninstall cpython-3.12",
+        "cpython-3.12.7-macos-aarch64-none ",
+    );
+    expect(&registry, &env, "ipython pro", "profile ");
+    expect(&registry, &env, "jupyter ker", "kernelspec ");
+    expect(&registry, &env, "jupyter kernelspec remove re", "research ");
+    expect(&registry, &env, "pip uninstall re", "requests ");
+    expect(&registry, &env, "pytest -m sl", "slow ");
+    expect(&registry, &env, "poetry env remove de", "default ");
+    expect(&registry, &env, "poetry remove req", "requests ");
+    expect(&registry, &env, "pipx uninstall bl", "black ");
+    expect(&registry, &env, "conda activate wo", "work ");
+    expect(&registry, &env, "pyenv global 3.", "3.12.7 ");
+    expect(&registry, &env, "ruff che", "check ");
+    expect(&registry, &env, "pre-commit va", "validate-config ");
 }
 
 #[test]
