@@ -45,7 +45,7 @@ pub(super) fn duplicate_above(fd: RawFd, minimum: RawFd) -> io::Result<Option<Ow
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Exit(i32),
     Signal(i32),

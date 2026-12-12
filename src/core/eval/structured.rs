@@ -228,8 +228,17 @@ impl Shell {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect::<Vec<_>>();
             self.structured = Some(Structured::default());
+            if !self.inherited_ifs {
+                self.vars
+                    .insert(b"ifs".to_vec(), vec![super::DEFAULT_IFS.to_vec()]);
+            }
+            for &(name, value) in super::SEPARATORS {
+                self.vars.insert(name.to_vec(), vec![value.to_vec()]);
+            }
             for (name, body) in functions {
-                self.define_callable(name, body);
+                if self.check_writable(&name).is_ok() {
+                    self.define_callable(name, body);
+                }
             }
         } else if !enabled {
             self.structured = None;
@@ -632,6 +641,9 @@ impl Shell {
 
     pub(super) fn project_command(&mut self, command: &Command) -> Result<Vec<Field>, Error> {
         self.eval_mode(command, true)?;
+        if let Some(outcome) = self.last_substitution_failure {
+            return Err(Error::substitution_failure(outcome, ""));
+        }
         operations::project(&self.require_result()?)
             .map(|words| {
                 words

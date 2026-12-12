@@ -81,12 +81,25 @@ enum Flow {
     Continue,
 }
 
+const DEFAULT_IFS: &[u8] = b" \t\n\r";
+const SEPARATORS: &[(&[u8], &[u8])] = &[
+    (b"space", b" "),
+    (b"tab", b"\t"),
+    (b"nl", b"\n"),
+    (b"cr", b"\r"),
+    (b"nul", b"\0"),
+    (b"defaultifs", DEFAULT_IFS),
+];
+
 pub struct Shell {
     dialect: Dialect,
     vars: HashMap<Bytes, Values>,
     functions: HashMap<Bytes, Command>,
     invalid_functions: HashSet<Bytes>,
     flags: HashSet<u8>,
+    inherited_ifs: bool,
+    legacy_substitution: bool,
+    last_substitution_failure: Option<Outcome>,
     status: i32,
     flow: Flow,
     hook: Option<BuiltinHandler>,
@@ -153,6 +166,7 @@ impl Shell {
         }
         vars.entry(b"path".to_vec())
             .or_insert_with(|| vec![b"/bin".to_vec(), b"/usr/bin".to_vec()]);
+        let inherited_ifs = vars.contains_key(b"ifs".as_slice());
         vars.entry(b"ifs".to_vec())
             .or_insert_with(|| vec![b" \t\n".to_vec()]);
         vars.entry(b"prompt".to_vec()).or_insert_with(|| {
@@ -189,6 +203,9 @@ impl Shell {
             functions,
             invalid_functions,
             flags: HashSet::new(),
+            inherited_ifs,
+            legacy_substitution: false,
+            last_substitution_failure: None,
             status: 0,
             flow: Flow::Normal,
             hook: None,
@@ -675,6 +692,7 @@ impl Shell {
     }
 
     fn update_status(&mut self, outcomes: Vec<Outcome>) {
+        self.last_substitution_failure = None;
         let last_failure = outcomes.iter().rev().find(|outcome| outcome.code() != 0);
         self.status = match (self.dialect, last_failure) {
             (_, None) => 0,
@@ -723,7 +741,36 @@ impl Shell {
             drop(descriptor);
             self.children.push((pid, None));
         }
+        if bind_result {
+            return result;
+        }
+        self.finish_expansion(result)
+    }
+
+    fn finish_expansion(&mut self, result: Result<(), Error>) -> Result<(), Error> {
+        if let Err(error) = &result
+            && let Some(outcome) = error.substitution_failure
+        {
+            if !error.message.is_empty() {
+                eprintln!("rcrs: {error}");
+            }
+            self.take_data_result();
+            self.update_status(vec![outcome]);
+            self.last_substitution_failure = Some(outcome);
+            self.errexit();
+            return Ok(());
+        }
         result
+    }
+
+    fn check_writable(&self, name: &[u8]) -> Result<(), Error> {
+        if self.structured_data() && SEPARATORS.iter().any(|(key, _)| *key == name) {
+            return Err(Error::eval(format!(
+                "{} is read-only",
+                String::from_utf8_lossy(name)
+            )));
+        }
+        Ok(())
     }
 
     fn eval_inner(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
@@ -738,6 +785,7 @@ impl Shell {
                     return Err(Error::eval("null variable name"));
                 }
                 let name = self.name(name)?;
+                self.check_writable(&name)?;
                 if self.structured_data() {
                     return self.data_assignment(name, value, body.as_deref());
                 }
@@ -793,6 +841,7 @@ impl Shell {
             Command::IfNot(_) => return Err(Error::eval("if not without preceding if")),
             Command::For(name, values, body) => {
                 let name = self.name(name)?;
+                self.check_writable(&name)?;
                 let values = match values {
                     Some(words) => self.iteration_arguments(words)?,
                     None => self.lookup_slots(b"*").unwrap_or_else(|| {
@@ -866,6 +915,9 @@ impl Shell {
                 let names = self.arguments(names)?;
                 if names.is_empty() || names.iter().any(Vec::is_empty) {
                     return Err(Error::eval("null function name"));
+                }
+                for name in &names {
+                    self.check_writable(name)?;
                 }
                 for name in names {
                     self.invalid_functions.remove(&name);
@@ -1275,15 +1327,38 @@ impl Shell {
             }
             WordKind::Substitute(separator, body) => {
                 let separator = match separator {
+                    Some(word) if self.structured_data() => {
+                        let args = self.typed_arguments(std::slice::from_ref(word))?;
+                        structured::byte_arguments(&args)
+                            .map_err(|_| {
+                                Error::substitution_failure(
+                                    Outcome::Exit(2),
+                                    "expected a string or flat list of separator strings",
+                                )
+                            })?
+                            .concat()
+                    }
                     Some(word) => self.arguments(std::slice::from_ref(word))?.concat(),
                     None => self.lookup(b"ifs").unwrap_or_default().concat(),
                 };
                 let (mut output, status) = self.capture(body)?;
-                output.retain(|&byte| byte != 0);
                 let previous = self.lookup(b"status");
                 self.update_status(vec![status]);
                 if let Some(status) = self.lookup(b"status") {
                     self.assign(b"bqstatus".to_vec(), status);
+                }
+                if self.structured_data() {
+                    if !self.legacy_substitution && status.code() != 0 {
+                        return Err(Error::substitution_failure(status, ""));
+                    }
+                    if !separator.contains(&0) && output.contains(&0) {
+                        return Err(Error::substitution_failure(
+                            Outcome::Exit(2),
+                            "NUL in substitution output: select the NUL separator with ``$nul{...}",
+                        ));
+                    }
+                } else {
+                    output.retain(|&byte| byte != 0);
                 }
                 if self.dialect == Dialect::Rakitzis && !self.flags.contains(&b'e') {
                     self.restore(b"status".to_vec(), previous);
@@ -1351,6 +1426,9 @@ impl Shell {
                         let values =
                             self.arguments(std::slice::from_ref(word.as_ref().unwrap()))?;
                         let path = match values.as_slice() {
+                            [path] if kind != RedirectKind::HereString && path.contains(&0) => {
+                                return Err(Error::eval("NUL in redirection pathname"));
+                            }
                             [path] => Path::new(OsStr::from_bytes(path)),
                             [] => return Err(Error::eval("null filename in redirection")),
                             _ => return Err(Error::eval("multi-word filename in redirection")),
@@ -1491,7 +1569,8 @@ impl Shell {
                 .map_err(Error::from)
                 .and_then(|()| match body {
                     Command::Simple(words, redirects) => {
-                        self.eval_simple(words, redirects, true, false)
+                        let result = self.eval_simple(words, redirects, true, false);
+                        self.finish_expansion(result)
                     }
                     _ => self.eval(body),
                 })
@@ -1656,6 +1735,9 @@ impl Shell {
     }
 
     fn execute(&mut self, args: &[Bytes], replace_external: bool) -> Result<(), Error> {
+        if self.structured_data() && args.iter().any(|word| word.contains(&0)) {
+            return Err(Error::eval("NUL in command argument"));
+        }
         let Some((command, args)) = args.split_first() else {
             return Ok(());
         };
@@ -1716,6 +1798,9 @@ impl Shell {
                 .env_clear();
             for (key, value) in &self.vars {
                 if !value.is_empty()
+                    && !(self.structured_data()
+                        && (SEPARATORS.iter().any(|(name, _)| *name == key)
+                            || value.iter().any(|word| word.contains(&0))))
                     && !matches!(
                         key.as_slice(),
                         b"*" | b"0" | b"status" | b"pid" | b"apid" | b"apids" | b"bqstatus"
@@ -1882,7 +1967,7 @@ impl Shell {
                     || self.structured_data()
                         && (matches!(
                             name.as_slice(),
-                            b"data" | b"emit" | b"yield" | b"pushd" | b"popd" | b"dirs"
+                            b"data" | b"emit" | b"yield" | b"pushd" | b"popd" | b"dirs" | b"set"
                         ) || crate::data::operations::is_operation(name))
                     || matches!(
                         name.as_slice(),
@@ -2156,6 +2241,18 @@ impl Shell {
                     self.external(name, args, false)?;
                 }
             }
+            b"set" if self.structured_data() => match args {
+                [mode, name]
+                    if name == b"rc-substitution" && matches!(mode.as_slice(), b"-o" | b"+o") =>
+                {
+                    self.legacy_substitution = mode == b"-o";
+                    self.set_status(0);
+                }
+                _ => {
+                    eprintln!("usage: set [-o | +o] rc-substitution");
+                    self.set_status(2);
+                }
+            },
             b"flag" => match args {
                 [] => return Err(Error::eval("not enough arguments to flag")),
                 [flag] if flag.len() == 1 => {

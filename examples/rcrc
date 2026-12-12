@@ -93,11 +93,9 @@
 #     if not {
 #         if (~ $#* 1 && /bin/test -d $1) cd $1
 #         if not {
-#             nl='
-# '
 #             dir=()
-#             ifs=$nl { dir=`{zoxide query --exclude `{/bin/pwd} -- $*} }
-#             if (! ~ $#dir 0) cd $dir
+#             dir=``$nl{zoxide query --exclude ``$nl{/bin/pwd} -- $*} || return
+#             if (~ $#dir 1) cd $dir
 #         }
 #     }
 # }
@@ -107,8 +105,6 @@
 # apostrophe is a literal one inside rc single quotes. Call direnv-sync from
 # rcrs_chpwd, and run it by hand after editing an .envrc.
 # fn direnv-sync {
-#     nl='
-# '
 #     lines=()
 #     ifs=$nl {
 #         lines=`{direnv export json | jq -r 'to_entries[] | select(.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) | if .value == null then .key + "=()" else .key + "=''" + (.value | gsub("''"; "''''")) + "''" end'}
@@ -135,9 +131,9 @@
 # Inherits HOME when no separate home value was supplied.
 # home=$HOME
 
-# Command substitution splits on spaces, tabs, and newlines by default.
-# Clear ifs first so the command substitution captures these bytes as one word.
-# ifs=(); ifs=`{printf ' \t\n'}
+# Native command substitution defaults to space, tab, LF and CR.
+# Reset the separators with ifs=$defaultifs. Double backquotes select
+# separators for one capture, such as ``$nl{date +%F} or ``''{printf '%s' text}.
 
 # Exit on an unhandled command failure in execution contexts that honor -e.
 # The flag is off by default. Use + in place of - to enable it.

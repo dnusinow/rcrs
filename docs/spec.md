@@ -3,6 +3,7 @@
 ## Detailed specifications
 
 - [Shell core](specs/core.md)
+- [Command substitution](superpowers/specs/2026-12-12-command-substitution-design.md)
 - [Line editing](specs/line-editing.md)
 - [Keymaps and command help](specs/keymaps.md)
 - [Self-documenting help](specs/self-documenting-help.md)
@@ -64,13 +65,15 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
   assignments, computed names, one-based subscripts, counts, dialect-specific
   flattening, and pairwise or singleton-broadcast concatenation.
   Track wildcard eligibility so quoted metacharacters stay literal.
-- **Substitution and patterns.** In rcrs mode, capture stdout with a single
-  backquote and a braced command. Use a temporary `ifs` assignment around a
-  brace group to choose the separators. `$bqstatus` holds the last substitution's
-  status. Double backquotes, Rakitzis single-word substitutions, and `<<<` here
-  strings are available through the classic compatibility grammar. Implement globbing
-  and `~` matching with dialect-specific pattern behavior and preserve an
-  unmatched filename pattern according to the reference.
+- **Substitution and patterns.** In native mode a backquote captures
+  stdout from a braced command and splits it on the bytes in `ifs`.
+  Double backquotes take an explicit separator for one capture. The
+  default separators are space, tab, LF and CR. With `$nul`, the capture
+  can decode NUL-delimited filenames. A failed producer stops the
+  enclosing command unless `set -o rc-substitution` is active.
+  `$bqstatus` records the producer's outcome. Rakitzis single-word
+  substitutions and `<<<` here strings belong to the classic grammar.
+  Implement globbing and `~` matching with dialect-specific behavior.
 - **Commands and scope.** Support sequences, groups, subshells, boolean
   operators, pipelines, asynchronous commands, functions and their positional
   parameters, sourced files, `if`, `for`, `while`, and `switch`/`case`.

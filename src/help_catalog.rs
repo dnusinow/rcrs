@@ -234,6 +234,11 @@ const SESSION: &[Doc] = &[
 
 const NATIVE: &[Doc] = &[
     doc(
+        "set",
+        "set [-o | +o] rc-substitution",
+        "Enable or disable legacy substitution failure handling.",
+    ),
+    doc(
         "dirs",
         "dirs",
         "Print the current directory and saved directory stack.",

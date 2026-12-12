@@ -510,7 +510,7 @@ fn structured_dialects_accept_else_loop_control_and_status_return() {
 
 #[test]
 fn retired_substitution_and_redirection_are_available_in_classic_rakitzis() {
-    for source in ["value=``''{echo hi}", "value=`pwd", "cat <<< hi"] {
+    for source in ["value=`pwd", "cat <<< hi"] {
         for dialect in ["plan9port", "rakitzis"] {
             let native = Command::new(env!("CARGO_BIN_EXE_rcrs"))
                 .args(["--structured-data", "--dialect", dialect, "-c", source])
@@ -523,6 +523,140 @@ fn retired_substitution_and_redirection_are_available_in_classic_rakitzis() {
             .output()
             .unwrap();
         assert!(classic.status.success(), "{source}: {classic:?}");
+    }
+}
+
+#[test]
+fn explicit_backquotes_preserve_nul_records_and_scoped_separators() {
+    let source = r#"
+printf '<%s>' ``$nul{printf 'a b\000x\ny\000*\000a b\000'}
+printf '[%s]' `{printf 'a\r\nb'}
+ifs=$nl {
+    printf '{%s}' ``$defaultifs{printf 'c d\r\ne'}
+    printf '(%s)' `{printf 'f g\nh'}
+}
+sep=$nul
+ifs=$sep printf '<%s>' `{/usr/bin/printf 'external\000record'}
+"#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_remove("ifs")
+            .env_remove("RCRS_COMPAT")
+            .args(["--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"<a b><x\ny><*><a b>[a][b]{c}{d}{e}(f g)(h)<external><record>"
+        );
+    }
+}
+
+#[test]
+fn checked_backquotes_skip_consumers_and_recover() {
+    let source = r#"
+root=previous
+root=`{echo plausible; exit 7} || echo $bqstatus
+echo $root
+echo words{vector `{exit 7}} || echo $status
+echo `{exit 7} `{echo unexpected >[1=2]} || echo $status
+vector `{exit 7} |> emit json || echo $status
+echo `{printf 'a\000b'} || echo $status
+set -o rc-substitution
+echo `{echo legacy; exit 7}
+set +o rc-substitution
+echo `{echo unexpected; exit 7} || echo $status
+"#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_remove("RCRS_COMPAT")
+            .args(["--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"7\nprevious\n7\n7\n7\n2\nlegacy\n7\n");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("NUL") && !stderr.contains("unexpected\n"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() {
+    let binary = env!("CARGO_BIN_EXE_rcrs");
+    for dialect in ["plan9port", "rakitzis"] {
+        let classic = Command::new(binary)
+            .env_remove("ifs")
+            .args([
+                "--rc-compat",
+                "--dialect",
+                dialect,
+                "-c",
+                "printf '<%s>' `{printf 'a\\r\\nb'}; echo `{echo classic; exit 7}",
+            ])
+            .output()
+            .unwrap();
+        assert!(classic.status.success(), "{dialect}: {classic:?}");
+        assert_eq!(classic.stdout, b"<a\r><b>classic\n");
+        let native = Command::new(binary)
+            .env("ifs", ":")
+            .env("defaultifs", ":")
+            .args([
+                "--structured-data",
+                "--dialect",
+                dialect,
+                "-c",
+                "printf '<%s>' `{printf 'a b:c'}; printf '<%s>' ``$defaultifs{printf 'a b:c'}",
+            ])
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{dialect}: {native:?}");
+        assert_eq!(native.stdout, b"<a b><c><a><b:c>");
+        for source in [
+            "nl=x",
+            "for (cr in x) true",
+            "fn tab { true }",
+            "printf %s $nul",
+        ] {
+            let rejected = Command::new(binary)
+                .args(["--structured-data", "--dialect", dialect, "-c", source])
+                .output()
+                .unwrap();
+            assert!(
+                !rejected.status.success(),
+                "{dialect}: {source}: {rejected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn checked_backquotes_honor_errexit_and_nested_recovery() {
+    let source = r#"
+flag e +
+fn lookup_value { vector `{exit 7} }
+echo words{lookup_value} || echo $status
+if (echo `{exit 7}) echo unexpected
+! echo `{exit 7}
+echo `` ({{invalid selector}}) {echo unexpected >[1=2]} || echo $status
+echo `{exit 9}
+echo unexpected
+"#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--structured-data", "--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(9), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"7\n2\n");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("separator") && !stderr.contains("unexpected"),
+            "{stderr}"
+        );
     }
 }
 

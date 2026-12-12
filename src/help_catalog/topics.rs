@@ -169,7 +169,7 @@ pub(super) const SETTINGS: &[Topic] = &[
         ..setting(
             "ifs",
             "Set the characters that split command substitution output into words.",
-            "Space, tab, and newline.",
+            "Space, tab, newline, and carriage return in native mode. Classic mode defaults to space, tab, and newline.",
             "A word containing delimiter characters, or () to avoid splitting.",
             "session",
         )
@@ -274,10 +274,10 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "command-substitution",
         "Capture command output as rc words.",
-        "A backquote followed by a braced command captures stdout, splitting on $ifs. Use a temporary ifs assignment around a command group to select its delimiters, or set ifs=() to capture stdout without splitting. In rcrs, $bqstatus records the last substitution's status.",
+        "A backquote followed by a braced command captures stdout and splits on $ifs. Double backquotes take separators for one substitution. Use $space, $tab, $nl, $cr, $nul or $defaultifs in native mode. An empty selector keeps nonempty stdout as one word. A failed producer skips the enclosing command in native mode. $bqstatus records the outcome.",
         &[
-            "files=`{find . -type f}",
-            "ifs=() {stamp=`{date +%F}; echo $stamp}",
+            "files=``$nul{find . -type f -print0}",
+            "stamp=``$nl{date +%F}",
         ],
         "stdout capture strings backtick backquote ifs separators",
         &[("setting", "ifs"), ("syntax", "byte-pipe")],

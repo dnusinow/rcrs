@@ -92,18 +92,17 @@ and runs the command `json settings.json`. Binding a command's structured
 result in the current shell remains an open design question. Use the
 [data pipe](#data-pipe) for direct handoffs.
 
-Backquote substitution continues to capture stdout in a subshell, using
-the selected dialect's byte-splitting and status rules. A structured result
-from the body needs an explicit consumer inside that body. Use
-`` foostring=`{emit $foo} `` to capture serialized output with ordinary `ifs`
-splitting. To keep the entire document in one word, including its final
-newline, use a scoped empty `ifs`:
+Backquote substitution captures stdout in a subshell. A structured result
+from the body needs an explicit consumer inside that body. Use double
+backquotes with an empty separator to keep the complete serialized text
+as one word, including its final newline.
 
 ```rc
-ifs='' {
-    foostring=`{emit $foo}
-}
+foostring=``''{emit $foo}
 ```
+
+Use the [substitution rules](../superpowers/specs/2026-12-12-command-substitution-design.md)
+for explicit separators, NUL-delimited filenames and failure recovery.
 
 ## Data pipe
 

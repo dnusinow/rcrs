@@ -217,12 +217,6 @@ fn lex_into(
                 }
             }
             b'`' if next == Some(b'`') => {
-                if structured_data {
-                    return Err(Error::new(
-                        start..i + 1,
-                        "use a scoped ifs assignment for command substitution",
-                    ));
-                }
                 i += 1;
                 Op::SplitSubstitute
             }

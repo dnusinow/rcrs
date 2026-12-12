@@ -21,6 +21,7 @@ pub struct Error {
     pub span: Range<usize>,
     pub message: String,
     incomplete: bool,
+    substitution_failure: Option<process::Outcome>,
     syntax_context: Option<(usize, String)>,
 }
 
@@ -42,6 +43,7 @@ impl Error {
             span,
             message: message.into(),
             incomplete: false,
+            substitution_failure: None,
             syntax_context: None,
         }
     }
@@ -49,6 +51,12 @@ impl Error {
     fn incomplete(offset: usize, message: impl Into<String>) -> Self {
         let mut error = Self::new(offset..offset, message);
         error.incomplete = true;
+        error
+    }
+
+    fn substitution_failure(outcome: process::Outcome, message: impl Into<String>) -> Self {
+        let mut error = Self::eval(message);
+        error.substitution_failure = Some(outcome);
         error
     }
 

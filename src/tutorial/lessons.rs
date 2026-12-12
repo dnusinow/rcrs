@@ -127,12 +127,12 @@ const EXPERIENCED: &[Lesson] = &[
     },
     Lesson {
         title: "Control command substitution",
-        concept: "Use a temporary ifs assignment to control how stdout becomes words.",
-        walkthrough: "Backquote followed by a braced command captures its stdout. The shell splits the result using ifs. An empty ifs list preserves the output as one word. Put an assignment before a braced command group to apply it temporarily to the contents.",
-        example: "label=`{printf '%s' 'north coast'}\nprintf '<%s>\\n' $label\nifs=() {\n    label=`{printf '%s' 'north coast'}\n    printf '<%s>\\n' $label\n}",
+        concept: "Choose separators for one capture.",
+        walkthrough: "Backquotes capture stdout and split it using ifs. Double backquotes select separators for one capture. An empty separator keeps nonempty output as one word. Use $nl for lines or $nul for NUL-delimited filenames. A failed producer skips the enclosing command.",
+        example: "label=`{printf '%s' 'north coast'}\nprintf '<%s>\\n' $label\nlabel=``''{printf '%s' 'north coast'}\nprintf '<%s>\\n' $label",
         goal: "Capture the string red blue from printf without splitting, then print <red blue> as one argument.",
-        hint: "Set ifs=() for a group containing both the capture and the final printf.",
-        solution: "ifs=() { label=`{printf '%s' 'red blue'}; printf '<%s>\\n' $label }",
+        hint: "Use two backquotes and an empty quoted separator before the command body.",
+        solution: "label=``''{printf '%s' 'red blue'}; printf '<%s>\\n' $label",
         expected: "<red blue>",
     },
     Lesson {

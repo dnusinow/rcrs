@@ -98,6 +98,13 @@
           ]
         },
         {
+          "match": "(\\$)(space|tab|nl|cr|nul|defaultifs)(?![[:alnum:]_*\\x{80}-\\x{10ffff}])",
+          "captures": {
+            "1": { "name": "punctuation.definition.variable.rcrs" },
+            "2": { "name": "variable.language.rcrs" }
+          }
+        },
+        {
           "match": "(\\$)([#\\\"^]|_(?=(?:__)*(?!_)))?([[:alnum:]_*\\x{80}-\\x{10ffff}]+)",
           "captures": {
             "1": { "name": "punctuation.definition.variable.rcrs" },
