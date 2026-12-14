@@ -93,6 +93,14 @@ impl CompletionMenu {
             choices: Vec::new(),
             common: None,
         });
+        menu.context = match &kind {
+            PickerKind::File => "picker.file",
+            PickerKind::Directory => "picker.directory",
+            PickerKind::KillRing => "picker.kill-ring",
+            PickerKind::EditorActions => "picker.editor-actions",
+            PickerKind::Provider(_) => "picker.provider",
+        }
+        .into();
         menu.query = Some(String::new());
         menu.picker = Some(Selection {
             kind,
@@ -105,8 +113,7 @@ impl CompletionMenu {
     pub(super) fn receive_choices(&mut self, completion: Option<Completion>) {
         self.picker.as_mut().unwrap().loading = false;
         if let Some(completion) = completion {
-            self.completion = completion;
-            self.update_matches();
+            self.replace_choices(completion);
         }
     }
 
@@ -115,14 +122,41 @@ impl CompletionMenu {
         selection.loading = loading;
         if matches!(selection.kind, PickerKind::Provider(_)) {
             selection.marked.clear();
-            self.completion.choices.clear();
+            self.replace_choices(Completion {
+                replace: self.completion.replace.clone(),
+                choices: Vec::new(),
+                common: None,
+            });
         }
         self.update_matches();
+    }
+
+    pub(super) fn toggle_current_mark(&mut self) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if !matches!(picker.kind, PickerKind::File | PickerKind::Provider(_)) {
+            return;
+        }
+        if let Some(&index) = self.matches.get(self.selected) {
+            let value = &self.completion.choices[index].value;
+            if let Some(position) = picker.marked.iter().position(|marked| marked == value) {
+                picker.marked.remove(position);
+            } else {
+                picker.marked.push(value.clone());
+            }
+        }
     }
 
     pub(super) fn picker_event(&mut self, event: Event, state: &mut State) -> Effect {
         let kind = &self.picker.as_ref().unwrap().kind;
         let local = matches!(kind, PickerKind::KillRing | PickerKind::EditorActions);
+        let waiting = self.matching
+            || (self.picker.as_ref().unwrap().loading
+                && self
+                    .frontend
+                    .as_ref()
+                    .is_some_and(|frontend| frontend.is_programmed()));
         match event {
             Event::Escape | Event::Ctrl(b'g') | Event::Interrupt => return Effect::Close,
             Event::Up | Event::Ctrl(b'p') => self.navigate(false),
@@ -131,7 +165,7 @@ impl CompletionMenu {
                 self.navigate(event == Event::Tab);
             }
             Event::Tab | Event::BackTab => {
-                if let Some(&index) = self.matches.get(self.selected) {
+                if !waiting && let Some(&index) = self.matches.get(self.selected) {
                     let value = &self.completion.choices[index].value;
                     let marked = &mut self.picker.as_mut().unwrap().marked;
                     if let Some(position) = marked.iter().position(|marked| marked == value) {
@@ -143,17 +177,20 @@ impl CompletionMenu {
                 }
             }
             Event::Enter => {
+                if waiting {
+                    return Effect::Stay;
+                }
                 if *kind == PickerKind::EditorActions {
                     return self
-                        .matches
-                        .get(self.selected)
-                        .and_then(|&index| {
+                        .selected_id()
+                        .and_then(|id| self.match_index(id))
+                        .and_then(|index| {
                             EditorAction::parse(OsStr::new(&self.completion.choices[index].value))
                         })
                         .map_or(Effect::Stay, Effect::RunAction);
                 }
                 if *kind == PickerKind::KillRing {
-                    let Some(&index) = self.matches.get(self.selected) else {
+                    let Some(index) = self.selected_id().and_then(|id| self.match_index(id)) else {
                         return Effect::Stay;
                     };
                     state.yank_from_ring(self.completion.replace.clone(), index);
@@ -161,10 +198,10 @@ impl CompletionMenu {
                 }
                 let marked = &self.picker.as_ref().unwrap().marked;
                 let choices = if marked.is_empty() {
-                    let Some(index) = self.matches.get(self.selected) else {
+                    let Some(index) = self.selected_id().and_then(|id| self.match_index(id)) else {
                         return Effect::Stay;
                     };
-                    std::slice::from_ref(&self.completion.choices[*index].value)
+                    std::slice::from_ref(&self.completion.choices[index].value)
                 } else {
                     marked
                 };

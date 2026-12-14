@@ -4,7 +4,7 @@ mod format;
 mod process;
 pub mod syntax;
 
-pub use eval::{Argument, Shell};
+pub use eval::{Argument, PinnedFunction, Shell};
 pub use syntax::check;
 
 use std::{fmt, ops::Range};

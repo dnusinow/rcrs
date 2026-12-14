@@ -18,8 +18,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-pub use structured::Argument;
 use structured::Structured;
+pub use structured::{Argument, PinnedFunction};
 
 use crate::jobs::{Jobs, Started, WaitOutcome};
 
@@ -510,6 +510,52 @@ impl Shell {
         self.test_depth -= 1;
         self.restore_status(status, words);
         result
+    }
+
+    /// Run an isolated evaluator as one foreground job, with a private result file.
+    pub fn run_foreground_callback(
+        &mut self,
+        command: String,
+        evaluate: impl FnOnce(&mut Shell, &mut File) -> io::Result<()>,
+    ) -> io::Result<Option<File>> {
+        use std::os::fd::FromRawFd;
+        let temporary = unsafe { libc::tmpfile() };
+        if temporary.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = unsafe { libc::fcntl(libc::fileno(temporary), libc::F_DUPFD_CLOEXEC, 3) };
+        let error = (fd < 0).then(io::Error::last_os_error);
+        unsafe { libc::fclose(temporary) };
+        if let Some(error) = error {
+            return Err(error);
+        }
+        let mut output = unsafe { File::from_raw_fd(fd) };
+        let jobs = self
+            .jobs
+            .as_ref()
+            .ok_or_else(|| io::Error::other("foreground job control unavailable"))?;
+        let mut launch = jobs.prepare_launch()?;
+        let pid = process::spawn()?;
+        if pid == 0 {
+            let ok = launch
+                .in_child()
+                .and_then(|()| {
+                    self.detach_interactive();
+                    evaluate(self, &mut output)
+                })
+                .is_ok();
+            let _ = io::stdout().flush();
+            let _ = io::stderr().flush();
+            process::child_exit(i32::from(!ok));
+        }
+        launch.add_child(pid)?;
+        let result = self.jobs.as_mut().unwrap().start(launch, command, false)?;
+        if !matches!(result, Started::Foreground(outcomes) if outcomes == [WaitOutcome::Exited(0)])
+        {
+            return Ok(None);
+        }
+        output.rewind()?;
+        Ok(Some(output))
     }
 
     fn run_input(

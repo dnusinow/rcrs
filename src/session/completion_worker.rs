@@ -1,7 +1,7 @@
 //! Poll completion children from the editor loop without introducing threads
 //! into the shell's fork-based evaluator.
 use rcrs::completion::cancellable;
-use rcrs::editor::Completion;
+use rcrs::editor::CategorizedCompletion;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
@@ -29,7 +29,10 @@ struct Request {
 }
 
 impl CompletionWorker {
-    pub fn start(&mut self, complete: impl FnOnce() -> Option<Completion>) -> io::Result<()> {
+    pub fn start(
+        &mut self,
+        complete: impl FnOnce() -> Option<CategorizedCompletion>,
+    ) -> io::Result<()> {
         self.cancel();
         self.reap();
         if self.retired.len() >= MAX_RETIRED {
@@ -69,7 +72,7 @@ impl CompletionWorker {
         Ok(())
     }
 
-    pub fn poll(&mut self) -> Option<Option<Completion>> {
+    pub fn poll(&mut self) -> Option<Option<CategorizedCompletion>> {
         self.reap();
         let request = self.active.as_mut()?;
         let mut buffer = [0; 8192];

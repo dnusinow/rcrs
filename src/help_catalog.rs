@@ -234,6 +234,11 @@ const SESSION: &[Doc] = &[
 
 const NATIVE: &[Doc] = &[
     doc(
+        "menu",
+        "menu SUBCOMMAND [ARG ...]",
+        "Configure or inspect programmable menu frontends.",
+    ),
+    doc(
         "set",
         "set [-o | +o] rc-substitution",
         "Enable or disable legacy substitution failure handling.",
@@ -420,6 +425,51 @@ const OPERATIONS: &[Doc] = &[
 ];
 
 const SUBTOPICS: &[Doc] = &[
+    doc(
+        "menu define",
+        "menu define NAME DICT",
+        "Register or replace a frontend definition.",
+    ),
+    doc(
+        "menu use",
+        "menu use CONTEXT NAME",
+        "Choose a frontend for a completion or picker context.",
+    ),
+    doc(
+        "menu reset",
+        "menu reset CONTEXT [match|annotate]",
+        "Remove a frontend route or an independent callback override.",
+    ),
+    doc(
+        "menu list",
+        "menu list",
+        "List available frontends and routes.",
+    ),
+    doc(
+        "menu show",
+        "menu show CONTEXT",
+        "Show the effective frontend, winning route, and local bindings.",
+    ),
+    doc(
+        "menu bind",
+        "menu bind NAME KEYS ACTION [ARG]",
+        "Bind a key sequence in a frontend.",
+    ),
+    doc(
+        "menu unbind",
+        "menu unbind NAME KEYS",
+        "Remove a frontend key binding.",
+    ),
+    doc(
+        "menu match",
+        "menu match CONTEXT FUNCTION",
+        "Choose a matcher independently of the frontend.",
+    ),
+    doc(
+        "menu annotate",
+        "menu annotate CONTEXT FUNCTION",
+        "Choose a visible-candidate annotator.",
+    ),
     doc(
         "bind chord",
         "bind chord MAP 'FIRST SECOND' COMMAND [ARG ...]",

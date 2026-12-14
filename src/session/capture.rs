@@ -1,6 +1,6 @@
 mod wire;
 
-use rcrs::core::{Argument, Shell};
+use rcrs::core::{Argument, PinnedFunction, Shell};
 use rcrs::data::Value;
 use rcrs::themes::FunctionRequest;
 use std::ffi::OsString;
@@ -11,6 +11,22 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+pub fn run_foreground(shell: &mut Shell, name: &str, context: Value) -> io::Result<Option<Value>> {
+    let Some(file) = shell.run_foreground_callback(name.into(), |shell, output| {
+        let result = shell
+            .run_function_value(name.as_bytes(), vec![Argument::Value(context)])
+            .map_err(|error| error.to_string());
+        wire::write_reply(output, result)
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take((wire::OUTPUT_LIMIT + 5) as u64)
+        .read_to_end(&mut bytes)?;
+    wire::decode_reply(&bytes).map(Some)
+}
 
 const DEADLINE: Duration = Duration::from_millis(500);
 
@@ -70,6 +86,24 @@ impl Capture {
                 .map_err(|error| error.to_string());
             i32::from(wire::write_reply(File::from(write), result).is_err())
         })
+    }
+
+    pub fn start_menu(
+        shell: &mut Shell,
+        function: &PinnedFunction,
+        name: &str,
+        status_words: &[OsString],
+        context: Value,
+    ) -> io::Result<Self> {
+        let mut capture =
+            Self::spawn(shell, shell.status(), status_words, true, |shell, write| {
+                let result = shell
+                    .run_pinned_function(function, name.as_bytes(), vec![Argument::Value(context)])
+                    .map_err(|error| error.to_string());
+                i32::from(wire::write_reply(File::from(write), result).is_err())
+            })?;
+        capture.deadline = Instant::now() + Duration::from_millis(100);
+        Ok(capture)
     }
 
     pub fn poll_prompt(&mut self) -> Option<io::Result<Value>> {

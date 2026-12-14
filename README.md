@@ -172,6 +172,14 @@ options. Run `complete option-prefix mixed` or put it in your rcrs config to
 show both after a single dash. `complete option-prefix strict` restores the
 default.
 
+### Programmable menus
+
+Source `examples/menus/ribbon.rc` in an interactive session to try one-line
+completion and editor-action menus. Escape clears the filter, and Escape
+again closes the menu. Ctrl-T opens `fzf` when the installed version
+supports `--accept-nth`. Use `menu show completion.path` to inspect the
+built-in path exception. Run `help menu` for configuration commands.
+
 ## Structured data
 
 Use ordinary `=` assignment, parentheses for lists, and double braces for

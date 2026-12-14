@@ -47,6 +47,7 @@ fn contextual(candidates: Vec<Candidate>) -> Output {
     Output {
         candidates,
         fallback: false,
+        category: None,
     }
 }
 

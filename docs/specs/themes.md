@@ -182,7 +182,9 @@ Colors accept `default`, the eight ANSI names (`black`, `red`, `green`,
 quoted `#RRGGBB`. Attributes are `bold`, `dim`, `italic`, `underline`, and
 `reverse`. An omitted style uses terminal defaults. Editor roles are
 `command`, `quote`, `operator`, `diagnostic`, `completion_selected`, and
-`completion_description`. An unmapped role retains the editor's default
+`completion_description`. Programmable menus can also use `completion_query`,
+`completion_group`, `completion_match`, and `completion_mark`. An unmapped role
+retains the editor's default
 style. The editor applies roles using its token spans and selection state.
 
 ### Example

@@ -202,6 +202,10 @@ fn record(theme: &mut Theme, tag: &str, words: &[OsString]) -> Result<(), String
                     | "quote"
                     | "operator"
                     | "diagnostic"
+                    | "completion_query"
+                    | "completion_group"
+                    | "completion_match"
+                    | "completion_mark"
                     | "completion_selected"
                     | "completion_description"
             ) {

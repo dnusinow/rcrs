@@ -184,7 +184,10 @@ case restore
 case checkout
     if (! ~ $last -b -B --orphan) git-refs all
 case switch
-    if (! ~ $last -c -C --create --force-create --orphan) git-refs branches
+    if (! ~ $last -c -C --create --force-create --orphan) {
+        comp-category completion.git.branch
+        git-refs branches
+    }
 case branch
     branches_only=no
     for (option in $args) {

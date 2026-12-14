@@ -58,6 +58,7 @@ impl<'a> Search<'a> {
             return Output {
                 candidates: paths(ctx, env, home_path),
                 fallback: false,
+                category: None,
             };
         }
         let mut candidates = if self.section.is_none() && !self.has_topic {
@@ -79,6 +80,7 @@ impl<'a> Search<'a> {
         Output {
             candidates,
             fallback: false,
+            category: None,
         }
     }
 

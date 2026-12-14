@@ -400,6 +400,16 @@ pub fn static_completions(
     } else if context.position == Position::Argument
         && !options.rc_compat
         && args.is_empty()
+        && context.command.as_deref() == Some("menu")
+    {
+        items.extend(help_catalog::subtopics("menu").filter_map(|doc| {
+            let name = doc.name.strip_prefix("menu ")?.to_owned();
+            let topic = lookup(options, Category::Command, doc.name);
+            Some(candidate(name, topic, "command"))
+        }));
+    } else if context.position == Position::Argument
+        && !options.rc_compat
+        && args.is_empty()
         && matches!(context.command.as_deref(), Some("emit" | "read" | "parse"))
     {
         let topic = context

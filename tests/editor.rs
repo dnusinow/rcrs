@@ -1408,17 +1408,39 @@ fn arrows_browse_a_fixed_history_prefix_and_restore_the_draft_cursor() {
 }
 
 fn with_keys_prompt(run: impl FnOnce(&mut File, &mut Vec<u8>), expected_stdout: &str) {
+    with_keys_prompt_terminal(false, run, expected_stdout);
+}
+
+fn with_keys_prompt_terminal(
+    controlling: bool,
+    run: impl FnOnce(&mut File, &mut Vec<u8>),
+    expected_stdout: &str,
+) {
+    use std::os::unix::process::CommandExt;
+
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+    command
         .args(["-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_TERMINAL_INTEGRATION", "0")
         .env("RCRS_HISTORY_PERSIST", "0")
         .stdin(slave.try_clone().unwrap())
         .stderr(slave)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::piped());
+    if controlling {
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = command.spawn().unwrap();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut received = Vec::new();
         read_until(&mut tty, &mut received, "% ");
@@ -1702,6 +1724,167 @@ fn kill_ring_menu_selects_an_older_cut_and_cancels_without_changing_the_draft() 
             wait_for_keys_prompt(tty, received);
         },
         "beta-selected\nuntouched\nbeta\n",
+    );
+}
+
+#[test]
+fn menu_frontend_renders_completion_and_editor_actions() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn ui-ribbon { yield {{rows (({{text 'RIBBON '}} {{text words{get context $1}}} {{text ' '}} {{text words{get query $1}}}))}} }; menu define ribbon {{offer query render ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo program\t").unwrap();
+            read_until(tty, received, "RIBBON completion.argument");
+            tty.write_all(b"only").unwrap();
+            read_until(tty, received, "RIBBON completion.argument only");
+            tty.write_all(b"\r\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo untouched\x1bx").unwrap();
+            read_until(tty, received, "RIBBON picker.editor-actions");
+            tty.write_all(b"\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "programmable-only\nuntouched\n",
+    );
+}
+
+#[test]
+fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn ribbon-key { if (~ words{get (event name) '' $1} cancel && ! ~ words{get query $1} '') yield {{action set-query query ''}}; yield {{action default}} }; fn ribbon-choice { yield {{action accept id c1}} }; menu define ribbon {{offer query update ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo program\t").unwrap();
+            read_until(tty, received, "Filter (2)");
+            tty.write_all(b"east").unwrap();
+            read_until(tty, received, "Filter (1): east");
+            tty.write_all(b"\x1b").unwrap();
+            read_until(tty, received, "Filter (2): ");
+            tty.write_all(b"\x14\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "program-west\n",
+    );
+}
+
+#[test]
+fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn stop-enter { if (~ words{get (event name) '' $1} accept) yield {{action stay}}; yield {{action default}} }; fn show-note { yield {{c0 'ROW-NOTE'}} }; menu define ribbon {{offer query update stop-enter annotate show-note}}; menu use completion ribbon; complete static echo -- program-east\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo program\t").unwrap();
+            read_until(tty, received, "ROW-NOTE");
+            tty.write_all(b"\r\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "program\n",
+    );
+}
+
+#[test]
+fn menu_frontend_accept_from_loading_is_consumed() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn slow-match { sleep 0.04; yield (c1) }; fn menu-default { yield {{action default}} }; menu define ribbon {{offer query update menu-default match slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo program\t\x14").unwrap();
+            read_until(tty, received, "Filter (1)");
+            tty.write_all(b"\x07").unwrap();
+            read_until(tty, received, "echo program");
+            tty.write_all(b"\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "program\n",
+    );
+}
+
+#[test]
+fn menu_frontend_replay_uses_the_original_key() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn menu-default { yield {{action default}} }; menu define ribbon {{offer query update menu-default}}; menu bind ribbon ctrl-t replay; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo program\t").unwrap();
+            read_until(tty, received, "Filter (2)");
+            tty.write_all(b"w\x14x").unwrap();
+            read_until(tty, received, "progrmax");
+            tty.write_all(b"\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "progrmax\n",
+    );
+}
+
+#[test]
+fn menu_foreground_fixture() {
+    if std::env::var_os("RCRS_TEST_MENU_FOREGROUND").is_none() {
+        return;
+    }
+    let mut modes = std::mem::MaybeUninit::<libc::termios>::uninit();
+    unsafe {
+        assert_eq!(libc::tcgetpgrp(libc::STDIN_FILENO), libc::getpgrp());
+        assert_eq!(libc::tcgetattr(libc::STDIN_FILENO, modes.as_mut_ptr()), 0);
+        assert_ne!(modes.assume_init().c_lflag & libc::ICANON, 0);
+    }
+    eprintln!("FOREGROUND-FIXTURE-READY");
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap();
+    assert_eq!(input.trim(), "resume-fixture");
+}
+
+#[test]
+fn menu_frontend_foreground_stop_resume_and_interrupt_restore_the_terminal() {
+    with_keys_prompt_terminal(
+        true,
+        |tty, received| {
+            let helper = std::env::current_exe().unwrap();
+            write!(tty, "fn foreground-check {{ RCRS_TEST_MENU_FOREGROUND=1 '{}' --exact menu_foreground_fixture --nocapture >[1=2]; yield {{{{action accept id c1}}}} }}; menu define ribbon {{{{offer query}}}}; menu bind ribbon ctrl-t foreground foreground-check; menu use completion ribbon; complete static echo -- program-east program-west\r",helper.to_string_lossy().replace('\'', "''")).unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo program\t\x14").unwrap();
+            read_until(tty, received, "FOREGROUND-FIXTURE-READY");
+            tty.write_all(b"\x1a").unwrap();
+            read_until(tty, received, "\x1b[?2004h");
+            read_until(tty, received, "Filter (2)");
+            tty.write_all(b"\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"fg\r").unwrap();
+            read_until(tty, received, "\x1b[?2004l");
+            tty.write_all(b"resume-fixture\r").unwrap();
+            read_until(tty, received, "test result:");
+            read_until(tty, received, "\x1b[?2004h");
+            read_until(tty, received, "keys> ");
+
+            tty.write_all(b"echo program\t\x14").unwrap();
+            read_until(tty, received, "FOREGROUND-FIXTURE-READY");
+            tty.write_all(b"\x03").unwrap();
+            read_until(tty, received, "\x1b[?2004h");
+            read_until(tty, received, "Filter (2)");
+            tty.write_all(b"\x07\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "program\nprogram\n",
+    );
+}
+
+#[test]
+fn menu_frontend_timeout_falls_back_to_stock_once() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn slow-render { sleep 1; yield {{rows (({{text 'STALE-MENU-RENDER'}}))}} }; menu define ribbon {{offer query render slow-render}}; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo program\t").unwrap();
+            read_until(tty, received, "timed out");
+            read_until(tty, received, "Filter (2)");
+            tty.write_all(b"\r\r").unwrap();
+            let transcript = read_until(tty, received, "keys> ");
+            let transcript = String::from_utf8_lossy(&transcript);
+            assert!(!transcript.contains("STALE-MENU-RENDER"));
+            assert!(!transcript.contains("timed out"));
+        },
+        "program-east\n",
     );
 }
 

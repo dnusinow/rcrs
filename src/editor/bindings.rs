@@ -273,7 +273,26 @@ impl Bindings {
         entries
     }
 
-    fn set(
+    pub(super) fn with_menu_bindings(&self, bindings: &BTreeMap<String, Vec<String>>) -> Self {
+        let mut effective = self.clone();
+        for (keys, operation) in bindings {
+            let Ok(sequence) = parse_keys(OsStr::new(keys)) else {
+                continue;
+            };
+            if self
+                .user
+                .contains_key(&(BindingMap::Completion, sequence.clone()))
+            {
+                continue;
+            }
+            let mut command = vec![OsString::from("\0menu")];
+            command.extend(operation.iter().map(OsString::from));
+            let _ = effective.set(BindingMap::Completion, sequence, &command, false);
+        }
+        effective
+    }
+
+    pub(super) fn set(
         &mut self,
         map: BindingMap,
         sequence: Vec<Event>,
@@ -596,12 +615,22 @@ impl Bindings {
             if *bound_map != map {
                 continue;
             }
+            let (command, source) = match binding.command.split_first() {
+                Some((name, operation)) if name == "\0menu" => {
+                    let words = [OsString::from("menu")]
+                        .into_iter()
+                        .chain(operation.iter().cloned())
+                        .collect();
+                    (words, "frontend")
+                }
+                _ => (binding.command.clone(), "user"),
+            };
             result.insert(
                 key_sequence(sequence),
                 BindingEntry {
                     sequence: sequence.clone(),
-                    command: binding.command.clone(),
-                    source: "user",
+                    command,
+                    source,
                     timeout: binding.chord.then_some(self.chord_timeout),
                 },
             );
@@ -808,7 +837,7 @@ pub(super) fn key_sequence(sequence: &[Event]) -> String {
     sequence.iter().map(key_name).collect::<Vec<_>>().join(" ")
 }
 
-fn parse_keys(keys: &OsStr) -> Result<Vec<Event>, String> {
+pub(super) fn parse_keys(keys: &OsStr) -> Result<Vec<Event>, String> {
     let keys = keys
         .to_str()
         .ok_or_else(|| format!("invalid key sequence {keys:?}"))?;

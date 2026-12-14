@@ -123,6 +123,12 @@ struct Snapshot {
     bindings: HashMap<Bytes, Slots>,
 }
 
+#[derive(Clone)]
+pub struct PinnedFunction {
+    id: u64,
+    function: Rc<Callable>,
+}
+
 struct Callable {
     body: Command,
     captured: Option<Snapshot>,
@@ -185,6 +191,11 @@ impl Structured {
 
         let mut pending = Vec::new();
         add_bindings(&self.bindings, &mut pending);
+        pending.extend(
+            self.functions
+                .iter()
+                .filter_map(|(&id, function)| (Rc::strong_count(function) > 1).then_some(id)),
+        );
         if let Some((value, _)) = &self.result {
             add_value(value, &mut pending);
         }
@@ -424,6 +435,36 @@ impl Shell {
         };
         self.call_value(id, Some(name), args)?;
         Ok(true)
+    }
+
+    pub fn pin_function(&self, name: &[u8]) -> Option<PinnedFunction> {
+        let id = self.selected_callable(name)?;
+        let function = self.structured.as_ref()?.functions.get(&id)?.clone();
+        Some(PinnedFunction { id, function })
+    }
+
+    pub fn run_pinned_function(
+        &mut self,
+        function: &PinnedFunction,
+        name: &[u8],
+        args: Vec<Argument>,
+    ) -> Result<Value, Error> {
+        self.run_entry(|shell| {
+            shell.take_data_result();
+            if !shell
+                .structured
+                .as_ref()
+                .and_then(|state| state.functions.get(&function.id))
+                .is_some_and(|current| Rc::ptr_eq(current, &function.function))
+            {
+                return Err(Error::eval("unknown pinned function"));
+            }
+            if let Err(error) = shell.call_value(function.id, Some(name), args) {
+                shell.take_data_result();
+                return Err(error);
+            }
+            shell.require_result()
+        })
     }
 
     /// Invoke a named shell callable with typed arguments and take its result.
@@ -1124,5 +1165,24 @@ mod tests {
         assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 2);
         shell.run(b"alias=()").unwrap();
         assert!(shell.structured.as_ref().unwrap().functions.is_empty());
+    }
+
+    #[test]
+    fn pinned_callback_survives_redefinition() {
+        let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
+        shell.set_structured_data(true);
+        shell.run(b"fn render { yield old }").unwrap();
+        let callback = shell.pin_function(b"render").unwrap();
+        shell.run(b"fn render { yield new }").unwrap();
+        assert_eq!(
+            shell
+                .run_pinned_function(&callback, b"render", Vec::new())
+                .unwrap(),
+            Value::String("old".into())
+        );
+        assert_eq!(
+            shell.run_function_value(b"render", Vec::new()).unwrap(),
+            Value::String("new".into())
+        );
     }
 }

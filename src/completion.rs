@@ -533,7 +533,8 @@ impl Registry {
     }
 
     pub fn complete(&self, source: &str, cursor: usize, env: &Environment) -> Option<Completion> {
-        self.complete_inner(source, cursor, env, true)
+        self.complete_categorized(source, cursor, env, true)
+            .map(|result| result.completion)
     }
 
     /// Use local fallback if the interactive worker cannot be started.
@@ -543,22 +544,24 @@ impl Registry {
         cursor: usize,
         env: &Environment,
     ) -> Option<Completion> {
-        self.complete_inner(source, cursor, env, false)
+        self.complete_categorized(source, cursor, env, false)
+            .map(|result| result.completion)
     }
 
-    fn complete_inner(
+    pub fn complete_categorized(
         &self,
         source: &str,
         cursor: usize,
         env: &Environment,
         allow_dynamic: bool,
-    ) -> Option<Completion> {
+    ) -> Option<crate::editor::CategorizedCompletion> {
         let ctx = context_with_mode(source, cursor, env.dialect, !env.rc_compat)?;
         let home_path = !env.rc_compat
             && env.home.is_some()
             && ctx.position != Position::Variable
             && source[ctx.replace.clone()].starts_with("~/");
         let mut matches = BTreeMap::new();
+        let mut category = String::from("completion.argument");
         if ctx.position == Position::Argument
             && let Some(command) = &ctx.command
         {
@@ -603,12 +606,26 @@ impl Registry {
             let output = catalog::candidates(&ctx, env, home_path, allow_dynamic);
             self.collect(output.candidates, &ctx, &mut matches);
             fallback = output.fallback;
+            if !matches.is_empty()
+                && let Some(source_category) = output.category
+            {
+                category = source_category;
+            }
         }
         if matches.is_empty() && fallback {
             let candidates = match ctx.position {
-                Position::Variable => names(env.variables.iter()),
-                Position::Command if !ctx.prefix.contains('/') => commands(env),
-                _ => paths(&ctx, env, home_path),
+                Position::Variable => {
+                    category = "completion.variable".into();
+                    names(env.variables.iter())
+                }
+                Position::Command if !ctx.prefix.contains('/') => {
+                    category = "completion.command".into();
+                    commands(env)
+                }
+                _ => {
+                    category = "completion.path".into();
+                    paths(&ctx, env, home_path)
+                }
             };
             self.collect(candidates, &ctx, &mut matches);
         }
@@ -621,13 +638,16 @@ impl Registry {
             .all(|name| name.starts_with(&ctx.prefix))
             .then(|| common_prefix(matches.keys(), &ctx.prefix, ctx.position, home_path))
             .flatten();
-        Some(Completion {
-            replace: ctx.replace,
-            common,
-            choices: matches
-                .into_values()
-                .map(|item| item.choice(append_space, ctx.position, home_path))
-                .collect(),
+        Some(crate::editor::CategorizedCompletion {
+            context: category,
+            completion: Completion {
+                replace: ctx.replace,
+                common,
+                choices: matches
+                    .into_values()
+                    .map(|item| item.choice(append_space, ctx.position, home_path))
+                    .collect(),
+            },
         })
     }
     fn collect(

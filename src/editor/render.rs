@@ -121,8 +121,11 @@ pub(super) struct Frame {
     redraw_viewport: Option<(usize, usize)>,
 }
 
+type StyledRow = Vec<(String, Option<String>)>;
+
 pub(super) struct Menu<'a> {
     pub state: &'a CompletionMenu,
+    pub custom_rows: Option<&'a [StyledRow]>,
     pub selection_style: Option<&'a str>,
     pub description_style: Option<&'a str>,
 }
@@ -337,8 +340,35 @@ impl Frame {
                 ));
             }
         }
-        if let Some(Menu {
+        if let Some(rows) = menu.as_ref().and_then(|menu| menu.custom_rows) {
+            let available = height.saturating_sub(layout.rows.len()).clamp(1, 8);
+            for row in rows.iter().take(available) {
+                layout.advance();
+                let mut width = 0;
+                let mut styled = false;
+                'spans: for (text, style) in row {
+                    if styled {
+                        layout.row().text.push_str(RESET);
+                    }
+                    styled = style.is_some();
+                    if let Some(style) = style {
+                        layout.row().text.push_str(style);
+                    }
+                    for grapheme in text.graphemes(true) {
+                        width += grapheme.width();
+                        if width > columns {
+                            break 'spans;
+                        }
+                        layout.grapheme(grapheme);
+                    }
+                }
+                if styled {
+                    layout.row().text.push_str(RESET);
+                }
+            }
+        } else if let Some(Menu {
             state,
+            custom_rows: _,
             selection_style,
             description_style,
         }) = &menu
@@ -404,9 +434,9 @@ impl Frame {
                         .unwrap_or_default(),
                     visible(&choice.display),
                 );
-                let description = choice
-                    .description
-                    .as_ref()
+                let description = state
+                    .annotation(choice_index)
+                    .or(choice.description.as_deref())
                     .map(|text| format!("  {}", visible(text)))
                     .unwrap_or_default();
                 let style = if index == state.selected {

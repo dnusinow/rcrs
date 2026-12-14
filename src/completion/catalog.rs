@@ -134,6 +134,7 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
 pub(super) struct Output {
     pub candidates: Vec<Candidate>,
     pub fallback: bool,
+    pub category: Option<String>,
 }
 
 impl Default for Output {
@@ -141,6 +142,7 @@ impl Default for Output {
         Self {
             candidates: Vec::new(),
             fallback: true,
+            category: None,
         }
     }
 }
@@ -190,6 +192,8 @@ pub(super) fn candidates(
     let output = Rc::clone(&candidates);
     let fallback = Rc::new(Cell::new(true));
     let use_fallback = Rc::clone(&fallback);
+    let category = Rc::new(RefCell::new(None));
+    let result_category = Rc::clone(&category);
     let env = env.clone();
     let ctx = ctx.clone();
     shell.set_data_builtin_handler(move |shell, words| {
@@ -220,6 +224,10 @@ pub(super) fn candidates(
                             ..Candidate::word(*value)
                         }),
                 );
+                return Some(0);
+            }
+            ("comp-category", [category]) => {
+                *result_category.borrow_mut() = Some((*category).into());
                 return Some(0);
             }
             ("comp-item", [value, group, description, suffix]) => {
@@ -331,6 +339,7 @@ pub(super) fn candidates(
     Output {
         candidates: std::mem::take(&mut *candidates.borrow_mut()),
         fallback: fallback.get(),
+        category: category.borrow_mut().take(),
     }
 }
 
@@ -383,7 +392,7 @@ fn flaws_instances(env: &Environment, state: &str) -> Vec<String> {
             })?
         });
         let instance_state = fields.iter().find_map(|(key, value)| {
-            (key == "state").then(|| match value {
+            (key == "state").then_some(match value {
                 Value::String(state) => Some(state.as_str()),
                 _ => None,
             })?

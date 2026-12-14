@@ -2,7 +2,10 @@
 mod bindings;
 mod help_browser;
 mod input;
+mod menu;
 mod picker;
+use menu::{CompletionMenu, MenuAction};
+pub use menu::{MenuDefinition, MenuRegistry, ResolvedMenu};
 mod prompt;
 mod render;
 mod theme_browser;
@@ -210,7 +213,67 @@ pub struct Highlight {
     pub style: String,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CategorizedCompletion {
+    pub completion: Completion,
+    pub context: String,
+}
+
+impl From<Completion> for CategorizedCompletion {
+    fn from(completion: Completion) -> Self {
+        Self {
+            completion,
+            context: "completion".into(),
+        }
+    }
+}
+
 pub trait Hooks {
+    fn open_menu(&mut self, _session_id: u64, _frontend: &ResolvedMenu) {}
+
+    fn close_menu(&mut self) {
+        self.cancel_menu_callback();
+    }
+
+    fn menu_cwd(&self) -> crate::data::Value {
+        crate::data::Value::Null
+    }
+
+    fn menu_callback(
+        &mut self,
+        _session_id: u64,
+        _name: &str,
+        _snapshot: crate::data::Value,
+    ) -> Option<Result<crate::data::Value, String>> {
+        None
+    }
+
+    fn menu_callback_pending(&self) -> bool {
+        false
+    }
+
+    fn cancel_menu_callback(&mut self) {}
+
+    fn run_menu_foreground(
+        &mut self,
+        _name: &str,
+        _snapshot: crate::data::Value,
+    ) -> io::Result<Option<crate::data::Value>> {
+        Err(io::Error::other("foreground menu functions unavailable"))
+    }
+
+    fn complete_menu(&mut self, source: &str, cursor: usize) -> Option<CategorizedCompletion> {
+        self.complete(source, cursor).map(Into::into)
+    }
+
+    fn poll_menu_results(&mut self) -> Option<Option<CategorizedCompletion>> {
+        self.poll_completion().map(|result| result.map(Into::into))
+    }
+
+    fn menu_frontend(&self, _context: &str) -> ResolvedMenu {
+        ResolvedMenu::default()
+    }
+
     fn prompt(&mut self, continuation: bool, mode: Mode) -> Prompt;
 
     fn check(&mut self, source: &str) -> Validation;
@@ -836,55 +899,6 @@ impl Search {
     }
 }
 
-struct CompletionMenu {
-    completion: Completion,
-    matches: Vec<usize>,
-    selected: usize,
-    query: Option<String>,
-    picker: Option<picker::Selection>,
-}
-
-impl CompletionMenu {
-    fn new(completion: Completion) -> Self {
-        Self {
-            matches: (0..completion.choices.len()).collect(),
-            completion,
-            selected: 0,
-            query: None,
-            picker: None,
-        }
-    }
-
-    fn navigate(&mut self, forward: bool) {
-        let count = self.matches.len();
-        if count > 0 {
-            self.selected = if forward {
-                (self.selected + 1) % count
-            } else {
-                (self.selected + count - 1) % count
-            };
-        }
-    }
-
-    fn update_matches(&mut self) {
-        let query = self.query.as_deref().unwrap_or_default().to_lowercase();
-        self.matches.clear();
-        for (index, choice) in self.completion.choices.iter().enumerate() {
-            let label = [
-                choice.display.as_str(),
-                choice.description.as_deref().unwrap_or_default(),
-                choice.group.as_deref().unwrap_or_default(),
-            ]
-            .join(" ")
-            .to_lowercase();
-            if query.split_whitespace().all(|word| label.contains(word)) {
-                self.matches.push(index);
-            }
-        }
-        self.selected = 0;
-    }
-}
-
 pub struct Editor {
     keymap: Keymap,
     kill_ring: VecDeque<String>,
@@ -932,6 +946,7 @@ impl Editor {
         let mut output = io::stderr().lock();
         let mut chord = ChordState::default();
         let mut dispatches = VecDeque::new();
+        let mut buffered_input = VecDeque::new();
         'editing: loop {
             let notifications = hooks.notifications();
             if !notifications.is_empty() {
@@ -975,6 +990,47 @@ impl Editor {
                 let style = hooks.style("selection").unwrap_or_else(|| "\x1b[7m".into());
                 highlights.insert(0, Highlight { range, style });
             }
+            let mut custom_rows = None;
+            if let Some(active) = &mut menu {
+                if active.frontend.is_none() {
+                    active.frontend = Some(hooks.menu_frontend(&active.context));
+                }
+                hooks.open_menu(active.session_id, active.frontend.as_ref().unwrap());
+                match active.program_rows(&state, hooks, viewport) {
+                    Ok(rows) => {
+                        custom_rows = rows.map(|rows| {
+                            rows.into_iter()
+                                .map(|row| {
+                                    row.into_iter()
+                                        .map(|span| {
+                                            let style = span
+                                                .role
+                                                .as_deref()
+                                                .and_then(|role| hooks.style(role));
+                                            (span.text, style)
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    }
+                    Err(error) => {
+                        hooks.cancel_menu_callback();
+                        active.restore_stock();
+                        display.erase(&mut output)?;
+                        writeln!(output, "menu: {}\r", render::visible(&error))?;
+                    }
+                }
+            } else {
+                hooks.close_menu();
+            }
+            if menu.as_ref().is_some_and(|active| active.closing) {
+                menu = None;
+                chord.discard();
+                hooks.cancel_completion();
+                hooks.cancel_menu_callback();
+                continue 'editing;
+            }
             let menu_styles = if menu.is_some() {
                 (
                     hooks.style("completion_selected"),
@@ -1010,6 +1066,7 @@ impl Editor {
                 search.as_ref(),
                 menu.as_ref().map(|menu| render::Menu {
                     state: menu,
+                    custom_rows: custom_rows.as_deref(),
                     selection_style: menu_styles.0.as_deref(),
                     description_style: menu_styles.1.as_deref(),
                 }),
@@ -1022,6 +1079,10 @@ impl Editor {
             if hooks.prefix_hints() {
                 let configured = hooks.bindings().map(RefCell::borrow);
                 let bindings = configured.as_deref().unwrap_or(&self.bindings);
+                let effective = menu
+                    .as_ref()
+                    .and_then(|active| active.effective_bindings(bindings));
+                let bindings = effective.as_ref().unwrap_or(bindings);
                 if let Some(hint) = chord.prefix_hint(bindings, map, Instant::now()) {
                     frame.add_hints(hint, viewport);
                 } else if map == BindingMap::ViNormal
@@ -1038,27 +1099,70 @@ impl Editor {
             display.draw(&mut output, frame)?;
             use input::Event;
             hooks.editing_map(map);
+            if menu.as_ref().is_some_and(|active| {
+                !active.lifecycle.is_empty()
+                    && active
+                        .frontend
+                        .as_ref()
+                        .is_some_and(|frontend| frontend.definition.update.is_some())
+            }) && hooks.menu_callback_pending()
+            {
+                let event = terminal
+                    .read_event_until(Some(Instant::now() + std::time::Duration::from_millis(5)))?;
+                match event {
+                    Event::Tick => continue 'editing,
+                    Event::Interrupt | Event::End | Event::Ctrl(b'z') => {
+                        hooks.cancel_menu_callback();
+                        dispatches.push_front(Dispatch::Retry(event));
+                    }
+                    event => {
+                        buffered_input
+                            .push_back((event, menu.as_ref().is_none_or(CompletionMenu::ready)));
+                        continue 'editing;
+                    }
+                }
+            }
+            let mut raw_event = None;
+            let mut arrived_ready = true;
             let event = 'dispatch: loop {
                 if dispatches.is_empty() {
                     let expired = {
                         let configured = hooks.bindings().map(RefCell::borrow);
                         let bindings = configured.as_deref().unwrap_or(&self.bindings);
-                        chord.expire(bindings, Instant::now())
+                        let effective = menu
+                            .as_ref()
+                            .and_then(|active| active.effective_bindings(bindings));
+                        chord.expire(effective.as_ref().unwrap_or(bindings), Instant::now())
                     };
                     if let Some(expired) = expired {
                         dispatches.push_back(expired);
                     } else {
-                        let event = terminal.read_event_until(chord.deadline())?;
+                        let deadline = if hooks.menu_callback_pending() {
+                            let poll = Instant::now() + std::time::Duration::from_millis(5);
+                            Some(chord.deadline().map_or(poll, |deadline| deadline.min(poll)))
+                        } else {
+                            chord.deadline()
+                        };
+                        let (event, ready) = if let Some(input) = buffered_input.pop_front() {
+                            input
+                        } else {
+                            (
+                                terminal.read_event_until(deadline)?,
+                                menu.as_ref().is_none_or(CompletionMenu::ready),
+                            )
+                        };
+                        arrived_ready = ready;
                         if event == Event::Tick {
                             if chord.deadline().is_none()
-                                && let Some(result) = hooks.poll_completion()
+                                && let Some(result) = hooks.poll_menu_results()
                             {
                                 if let Some(active) =
                                     menu.as_mut().filter(|menu| menu.picker.is_some())
                                 {
-                                    active.receive_choices(result);
+                                    active.receive_choices(result.map(|result| result.completion));
+                                    active.lifecycle.push_back("results");
                                 } else if let Some(completion) = result {
-                                    menu = offer_completion(&mut state, completion);
+                                    menu = offer_menu_completion(&mut state, completion, hooks);
                                 }
                             }
                             continue 'editing;
@@ -1070,22 +1174,204 @@ impl Editor {
                     }
                 }
 
-                match dispatches.pop_front().expect("editor dispatch queued") {
+                let mut dispatch = dispatches.pop_front().expect("editor dispatch queued");
+                if let Some(active) = &mut menu
+                    && (menu::is_local_binding(&dispatch)
+                        || active
+                            .frontend
+                            .as_ref()
+                            .is_some_and(|frontend| frontend.definition.update.is_some()))
+                    && let Some((event, default)) = menu::input_event(&dispatch)?
+                {
+                    let mut action = default.clone();
+                    let mut new_state = None;
+                    let update = active
+                        .frontend
+                        .as_ref()
+                        .and_then(|frontend| frontend.definition.update.clone());
+                    if let Some(name) = update {
+                        let mut snapshot = active.snapshot(&state, hooks.menu_cwd(), viewport);
+                        menu::set_event(&mut snapshot, event.clone());
+                        let reply = loop {
+                            if let Some(reply) =
+                                hooks.menu_callback(active.session_id, &name, snapshot.clone())
+                            {
+                                break reply.and_then(|value| MenuAction::from_value(&value));
+                            }
+                            if !hooks.menu_callback_pending() {
+                                break Err("menu update unavailable".into());
+                            }
+                            let pending = terminal.read_event_until(Some(
+                                Instant::now() + std::time::Duration::from_millis(5),
+                            ))?;
+                            match pending {
+                                Event::Tick => (),
+                                Event::Interrupt | Event::End | Event::Ctrl(b'z') => {
+                                    hooks.cancel_menu_callback();
+                                    dispatches.push_front(Dispatch::Retry(pending));
+                                    continue 'dispatch;
+                                }
+                                pending => buffered_input.push_back((pending, active.ready())),
+                            }
+                        };
+                        hooks.cancel_menu_callback();
+                        match reply {
+                            Ok((returned, state)) => {
+                                if returned != MenuAction::Default {
+                                    action = returned;
+                                }
+                                new_state = state;
+                            }
+                            Err(error) => {
+                                active.restore_stock();
+                                display.erase(&mut output)?;
+                                writeln!(output, "menu: {}\r", render::visible(&error))?;
+                                continue 'editing;
+                            }
+                        }
+                    }
+                    let is_key =
+                        !matches!(dispatch, Dispatch::Key(Event::Text(_) | Event::Paste(_)));
+                    let ready = arrived_ready && active.ready();
+                    if matches!(action, MenuAction::Accept(_) | MenuAction::Foreground(_))
+                        && (!is_key || !ready)
+                    {
+                        continue 'editing;
+                    }
+                    if let MenuAction::Foreground(name) = &action {
+                        if active.matches.is_empty() {
+                            continue 'editing;
+                        }
+                        chord.discard();
+                        let snapshot = active.snapshot(&state, hooks.menu_cwd(), viewport);
+                        hooks.cancel_menu_callback();
+                        display.erase(&mut output)?;
+                        terminal.leave(&mut output)?;
+                        drop(output);
+                        let result = hooks.run_menu_foreground(name, snapshot);
+                        output = io::stderr().lock();
+                        terminal.resume(&mut output)?;
+                        action = match result {
+                            Ok(Some(value)) => match MenuAction::from_value(&value) {
+                                Ok((
+                                    action @ (MenuAction::Stay
+                                    | MenuAction::Cancel
+                                    | MenuAction::Accept(_)),
+                                    None,
+                                )) => action,
+                                _ => MenuAction::Stay,
+                            },
+                            Ok(None) => MenuAction::Stay,
+                            Err(error) => {
+                                writeln!(
+                                    output,
+                                    "menu: {}\r",
+                                    render::visible(&error.to_string())
+                                )?;
+                                MenuAction::Stay
+                            }
+                        };
+                    }
+                    if let MenuAction::Select(id) | MenuAction::Accept(Some(id)) = action
+                        && !active.select_id(id)
+                    {
+                        continue 'editing;
+                    }
+                    if let Some(value) = new_state {
+                        active.private_state = value;
+                    }
+                    match action {
+                        MenuAction::Default => {
+                            if menu::is_local_binding(&dispatch) {
+                                continue 'editing;
+                            }
+                        }
+                        MenuAction::Stay | MenuAction::Select(_) => continue 'editing,
+                        MenuAction::Next | MenuAction::Previous => {
+                            active.navigate(action == MenuAction::Next);
+                            continue 'editing;
+                        }
+                        MenuAction::Filter => {
+                            active.query.get_or_insert_with(String::new);
+                            continue 'editing;
+                        }
+                        MenuAction::Query(query) => {
+                            active.query = Some(query);
+                            active.update_matches();
+                            if let Some(picker) = &active.picker
+                                && !matches!(
+                                    picker.kind,
+                                    PickerKind::EditorActions | PickerKind::KillRing
+                                )
+                            {
+                                hooks.cancel_completion();
+                                let pending = hooks.start_picker(
+                                    &picker.kind,
+                                    state.source(),
+                                    state.cursor(),
+                                    active.query.as_deref().unwrap(),
+                                );
+                                active.reset_choices(pending);
+                            }
+                            continue 'editing;
+                        }
+                        MenuAction::Mark => {
+                            if ready {
+                                active.toggle_current_mark();
+                            }
+                            continue 'editing;
+                        }
+                        MenuAction::Accept(id) => {
+                            if id.is_some()
+                                && let Some(picker) = &mut active.picker
+                            {
+                                picker.marked.clear();
+                            }
+                            dispatch = Dispatch::Key(Event::Enter);
+                        }
+                        MenuAction::Cancel | MenuAction::Replay => {
+                            menu = None;
+                            hooks.cancel_completion();
+                            hooks.cancel_menu_callback();
+                            chord.discard();
+                            if action == MenuAction::Replay
+                                && let Some(event) = raw_event.take()
+                            {
+                                dispatches.push_front(Dispatch::Retry(event));
+                            }
+                            continue 'editing;
+                        }
+                        MenuAction::Foreground(_) => unreachable!(),
+                    }
+                }
+
+                match dispatch {
                     Dispatch::Retry(Event::Interrupt) => {
                         chord.discard();
                         break Event::Interrupt;
                     }
                     Dispatch::Retry(event) => {
+                        raw_event = Some(event.clone());
                         let configured = hooks.bindings().map(RefCell::borrow);
                         let bindings = configured.as_deref().unwrap_or(&self.bindings);
+                        let effective = menu
+                            .as_ref()
+                            .and_then(|active| active.effective_bindings(bindings));
                         dispatches.extend(chord.feed(
-                            bindings,
+                            effective.as_ref().unwrap_or(bindings),
                             map,
                             event,
                             Instant::now(),
                             hooks.chord_timeout(),
                         ));
                         continue;
+                    }
+                    Dispatch::Key(Event::Enter) if !arrived_ready => continue 'editing,
+                    Dispatch::Key(Event::Tab | Event::BackTab)
+                        if !arrived_ready
+                            && menu.as_ref().is_some_and(|menu| menu.picker.is_some()) =>
+                    {
+                        continue 'editing;
                     }
                     Dispatch::Key(event) => break event,
                     dispatch @ (Dispatch::Action(_) | Dispatch::Command(_)) => {
@@ -1094,6 +1380,12 @@ impl Editor {
                             Dispatch::Command(words) => (None, words),
                             _ => unreachable!(),
                         };
+                        if !arrived_ready
+                            && preset.or_else(|| hooks.binding_action(&words))
+                                == Some(EditorAction::CompletionAccept)
+                        {
+                            continue 'editing;
+                        }
                         delete_pending = false;
                         if let Some(name) = hooks.picker_binding(&words) {
                             let kind = PickerKind::Provider(Some(name));
@@ -1239,6 +1531,12 @@ impl Editor {
                                         || self.bindings.clone(),
                                         |b| b.borrow().clone(),
                                     );
+                                    if let Some(effective) = menu
+                                        .as_ref()
+                                        .and_then(|active| active.effective_bindings(&bindings))
+                                    {
+                                        bindings = effective;
+                                    }
                                     bindings.set_base_map(state.mode().into());
                                     display.erase(&mut output)?;
                                     if action == EditorAction::DescribeKey {
@@ -1398,7 +1696,13 @@ impl Editor {
                         continue;
                     }
                     Event::Enter => {
-                        if let Some(&index) = active_menu.matches.get(active_menu.selected) {
+                        if active_menu.matching {
+                            continue;
+                        }
+                        if let Some(index) = active_menu
+                            .selected_id()
+                            .and_then(|id| active_menu.match_index(id))
+                        {
                             state.apply_completion(&active_menu.completion, index);
                             menu = None;
                         }
@@ -1446,8 +1750,8 @@ impl Editor {
                     return Ok(Outcome::Eof);
                 }
                 Event::Tab if state.mode != Mode::ViNormal => {
-                    if let Some(completion) = hooks.complete(&state.text, state.cursor) {
-                        menu = offer_completion(&mut state, completion);
+                    if let Some(completion) = hooks.complete_menu(&state.text, state.cursor) {
+                        menu = offer_menu_completion(&mut state, completion, hooks);
                     }
                 }
                 Event::Up | Event::Ctrl(b'p') => history.move_to(&mut state, true, hooks),
@@ -1765,8 +2069,8 @@ fn apply_editor_action(
         Complete => {
             *search = None;
             *menu = None;
-            if let Some(completion) = hooks.complete(state.source(), state.cursor()) {
-                *menu = offer_completion(state, completion);
+            if let Some(completion) = hooks.complete_menu(state.source(), state.cursor()) {
+                *menu = offer_menu_completion(state, completion, hooks);
             }
         }
         CompletionNext | CompletionPrevious => {
@@ -1776,7 +2080,8 @@ fn apply_editor_action(
         }
         CompletionAccept => {
             if let Some(active) = menu
-                && let Some(&index) = active.matches.get(active.selected)
+                && !active.matching
+                && let Some(index) = active.selected_id().and_then(|id| active.match_index(id))
             {
                 state.apply_completion(&active.completion, index);
                 *menu = None;
@@ -1879,7 +2184,28 @@ fn enter_vi_normal(state: &mut State) {
     state.mode = Mode::ViNormal;
 }
 
-fn offer_completion(state: &mut State, completion: Completion) -> Option<CompletionMenu> {
+fn offer_menu_completion(
+    state: &mut State,
+    result: CategorizedCompletion,
+    hooks: &impl Hooks,
+) -> Option<CompletionMenu> {
+    let frontend = hooks.menu_frontend(&result.context);
+    let mut menu = offer_completion(state, result.completion, &frontend)?;
+    menu.context = result.context;
+    menu.frontend = Some(frontend);
+    Some(menu)
+}
+
+fn offer_completion(
+    state: &mut State,
+    completion: Completion,
+    frontend: &ResolvedMenu,
+) -> Option<CompletionMenu> {
+    if frontend.definition.query && !completion.choices.is_empty() {
+        let mut menu = CompletionMenu::new(completion);
+        menu.query = Some(String::new());
+        return Some(menu);
+    }
     match completion.choices.len() {
         0 => {}
         1 => state.apply_completion(&completion, 0),
