@@ -29,6 +29,14 @@ shell configuration alone. To run checks, put `rcrs` on `PATH` or give
 the agent the path to a native build such as `target/debug/rcrs` after
 `cargo build --locked`. The examples use the default Plan9Port dialect.
 
+With Node.js available, Codex can use the bundled client to get diagnostics,
+hover, and go-to-definition from `rcrs --lsp` on demand. Codex runs it against
+saved files from the workspace root. The skill also provides direct CLI
+checks when the client or language server is unavailable.
+
+To refresh an existing Codex install after updating the checkout, run
+`codex plugin add rcrs@rcrs-local` again and start a new chat.
+
 If the plugin is missing, check `codex plugin marketplace list` for the
 checkout that contains `.agents/plugins/marketplace.json`. If your CLI lacks
 `plugin add`, you can still ask the agent to read

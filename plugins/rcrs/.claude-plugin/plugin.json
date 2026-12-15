@@ -1,6 +1,6 @@
 {
   "name": "rcrs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Write, adapt, and review rcrs one-liners, shell functions, and scripts.",
   "author": { "name": "David Nusinow" },
   "repository": "https://github.com/dnusinow/rcrs",

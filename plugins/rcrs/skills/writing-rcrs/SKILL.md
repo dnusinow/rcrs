@@ -45,9 +45,23 @@ diagnostics. Look up actual signatures with
 `rcrs -c 'help get |> emit json'`. If the executable is unavailable,
 say which checks remain unverified.
 
-Where the host attaches the rcrs language server, as Claude Code does for
-`.rc` and `.rcrs` files, its diagnostics after an edit complement these
-commands. Keep running `--check` and `--analyze` in hosts without one.
+Use host-provided rcrs diagnostics, hover, and go-to-definition when
+available. Claude Code attaches the server to `.rc` and `.rcrs` files.
+In Codex, run the bundled client with Node.js from the target workspace
+root. Resolve `<skill-dir>` to the directory containing this SKILL.md.
+
+```sh
+node "<skill-dir>/scripts/lsp.mjs" diagnostics file.rc
+node "<skill-dir>/scripts/lsp.mjs" hover file.rc 12 5
+node "<skill-dir>/scripts/lsp.mjs" definition file.rc 12 5
+```
+
+Use diagnostics after editing and hover or definition when inspecting a
+specific token. Line and column are 1-based, with columns counted in
+UTF-16 code units. The client reads the saved file, including extensionless
+`rcrc`, and starts `rcrs --lsp` on demand. Set `RCRS_LSP_EXECUTABLE` to
+the target executable if it is outside PATH. If the client or server is
+unavailable, use the direct `--check` and `--analyze` commands.
 
 For safe examples, run real inputs in a scratch directory. Check the exact
 arguments, stdout, stderr, and status. Include a failure or an awkward name.
