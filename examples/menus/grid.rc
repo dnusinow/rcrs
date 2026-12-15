@@ -1,0 +1,140 @@
+fn grid-records {
+    if (! data test 'empty?' $1)
+        printf '%s\t%s\t%s\n' $_1
+}
+
+fn grid-candidates {
+    menu_context=$1
+    get matches $1 |> map lam{
+        id=$1
+        yield ($id words{get (items $id label) $menu_context}
+            words{get (items $id description) '' $menu_context})
+    } |> grid-records
+}
+
+fn grid-layout {
+    columns=words{get columns $1}
+    row_budget=words{get rows $1}
+    selected=words{get selected $1}
+    query=words{get query '' $1}
+    loading=words{get loading false $1}
+    grid-candidates $1 | LC_ALL=C grid_columns=$columns grid_rows=$row_budget \
+        grid_selected=$selected grid_query=$query grid_loading=$loading \
+        grid_action=$2 awk -F $tab '
+        function json(text,    result, i, ch, slash) {
+            slash = sprintf("%c", 92)
+            result = "\""
+            for (i = 1; i <= length(text); i++) {
+                ch = substr(text, i, 1)
+                if (ch in controls) result = result slash "u" controls[ch]
+                else {
+                    if (ch == "\"" || ch == slash) result = result slash
+                    result = result ch
+                }
+            }
+            return result "\""
+        }
+        BEGIN {
+            for (code = 1; code < 32; code++)
+                controls[sprintf("%c", code)] = sprintf("%04x", code)
+            controls[sprintf("%c", 127)] = "007f"
+        }
+        function span(text, role) {
+            printf "{\"text\":%s", json(text)
+            if (role != "") printf ",\"role\":%s", json(role)
+            printf "}"
+        }
+        {
+            ids[NR] = $1
+            labels[NR] = $2
+            descriptions[NR] = $3
+            if ($2 ~ /[^ -~]/) wide = 1
+            if ($1 == ENVIRON["grid_selected"]) selected = NR
+        }
+        END {
+            width = ENVIRON["grid_columns"] + 0
+            height = ENVIRON["grid_rows"] + 0
+            query = ENVIRON["grid_query"]
+            action = ENVIRON["grid_action"]
+            if (!selected && NR > 0) selected = 1
+            cols = wide || height <= 1 ? 1 : width >= 72 ? 3 : width >= 48 ? 2 : 1
+            detail = height > 2 && descriptions[selected] != ""
+            page = cols * (height <= 1 ? 1 : height - 1 - detail)
+            if (action != "view") {
+                step = 1
+                if (action == "up") step = -cols
+                if (action == "down") step = cols
+                if (action == "page-up") step = -page
+                if (action == "page-down") step = page
+                if (action == "left") step = -1
+                target = selected + step
+                if (action == "tab" && target > NR) target = 1
+                if (action == "back-tab") target = selected <= 1 ? NR : selected - 1
+                if (NR) print ids[target < 1 ? 1 : target > NR ? NR : target]
+                exit
+            }
+            printf "{\"rows\":["
+            if (!NR) {
+                printf "["
+                span((ENVIRON["grid_loading"] == "true" ? "Searching" : "No matches") "  " query, "completion_query")
+                print "]]}"
+                exit
+            }
+            if (height <= 1) {
+                printf "["
+                span(labels[selected], "completion_selected")
+                print "]]}"
+                exit
+            }
+            first = int((selected - 1) / page) * page + 1
+            printf "["
+            span((query == "" ? "Choices" : query) "  " selected "/" NR, "completion_query")
+            printf "]"
+            cell = int((width - 2 * (cols - 1)) / cols)
+            for (i = first; i < first + page && i <= NR; i++) {
+                col = (i - first) % cols
+                if (col == 0) printf ",["
+                else printf ","
+                label = (i == selected ? "> " : "  ") labels[i]
+                if (cols > 1 && length(label) > cell) label = substr(label, 1, cell - 1) "~"
+                if (col < cols - 1 && i < NR) label = sprintf("%-*s  ", cell, label)
+                span(label, i == selected ? "completion_selected" : "")
+                if (col == cols - 1 || i == NR) printf "]"
+            }
+            if (detail) {
+                printf ",["
+                span(descriptions[selected], "completion_description")
+                printf "]"
+            }
+            print "]}"
+        }
+    '
+}
+
+fn grid-update {
+    kind=words{get (event kind) $1}
+    if (! ~ $kind key command) yield {{action default}}
+    key=words{get (event key) '' $1}
+    if (~ $key '') {
+        if (~ words{get (event name) '' $1} next) key=down
+        if (~ words{get (event name) '' $1} previous) key=up
+    }
+    if (~ $key ctrl-u) key=page-up
+    if (~ $key ctrl-d) key=page-down
+    if (~ $key tab back-tab && data test get multiple false $1) yield {{action default}}
+    if (! ~ $key up down left right page-up page-down tab back-tab) yield {{action default}}
+    id=``$nl{grid-layout $1 $key} || return 1
+    if (~ $#id 1) yield {{action select id $id(1)}}
+    yield {{action stay}}
+}
+
+fn grid-view {
+    frame=``''{grid-layout $1 view} || return 1
+    parse json $frame
+}
+
+menu define grid {{offer standard update grid-update render grid-view}}
+menu bind grid ctrl-n next
+menu bind grid ctrl-p previous
+menu use completion.command grid
+menu use completion.git.branch grid

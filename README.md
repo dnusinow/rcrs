@@ -180,6 +180,18 @@ again closes the menu. Ctrl-T opens `fzf` when the installed version
 supports `--accept-nth`. Use `menu show completion.path` to inspect the
 built-in path exception. Run `help menu` for configuration commands.
 
+| Example | Where it opens | What to try |
+| --- | --- | --- |
+| [Palette](examples/menus/palette.rc) | Alt-X | Search for an action by name or description. Try `desc:line` or `bofl`. |
+| [Grid](examples/menus/grid.rc) | Tab on command names and Git branches | Use the arrows to move spatially, Ctrl-F to filter, or Ctrl-U and Ctrl-D to page. |
+| [Details](examples/menus/details.rc) | Tab on command arguments | Move between flags to read their descriptions. |
+| [Finder](examples/menus/finder.rc) | Any context you route to it | Run `menu use picker.file finder` after sourcing it. Open the picker, then press Ctrl-T to hand the matches to `fzf`. |
+
+Each example can be sourced separately. The palette and grid use the system
+`awk`. The grid uses a single column when labels require Unicode width
+calculation. To use the finder with another example, source `finder.rc`
+and bind it with `menu bind palette ctrl-t foreground finder-select`.
+
 ## Structured data
 
 Use ordinary `=` assignment, parentheses for lists, and double braces for

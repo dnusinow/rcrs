@@ -133,7 +133,8 @@ Use the [structured result channel](../../specs/data-operations.md) and the
    picker starts with empty vectors. Deliver `results` after a current source
    reply, including an empty reply. Send `resize` after the viewport settles.
 2. Resolve input through the active bindings. A `command` event includes
-   `name`, a `key` event has the decoded `key`, and `text` and `paste` carry
+   `name` and may include a decoded `key`. A `key` event has the decoded `key`,
+   and `text` and `paste` carry
    `text`. Deliver paste once. The optional `update` function receives the
    event before its default action. It may yield a replacement action and
    an optional replacement `state` dictionary. Omitting `state` preserves it.

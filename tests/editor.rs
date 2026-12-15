@@ -1728,6 +1728,33 @@ fn kill_ring_menu_selects_an_older_cut_and_cancels_without_changing_the_draft() 
 }
 
 #[test]
+fn alternative_menu_examples_work_in_the_editor() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b". ./examples/menus/palette.rc; . ./examples/menus/grid.rc; menu use completion.argument grid; complete static echo -- Alpha Beta Gamma Delta Epsilon\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo \t").unwrap();
+            read_until(tty, received, "Choices  1/5");
+            tty.write_all(b"\x1b[B").unwrap();
+            read_until(tty, received, "Choices  3/5");
+            tty.write_all(b"\x1b[Z").unwrap();
+            read_until(tty, received, "Choices  2/5");
+            tty.write_all(b"\r\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo alpha\x1bx").unwrap();
+            read_until(tty, received, "Actions > ");
+            tty.write_all(b"beginning-of-line").unwrap();
+            read_until(tty, received, "Actions > beginning-of-line");
+            tty.write_all(b"\r").unwrap();
+            tty.write_all(b"echo prefix; \r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "Beta\nprefix\nalpha\n",
+    );
+}
+
+#[test]
 fn menu_frontend_renders_completion_and_editor_actions() {
     with_keys_prompt(
         |tty, received| {

@@ -774,6 +774,16 @@ pub(super) fn input_event(
             MenuAction::Default,
         )
     };
+    let key_command = |name, key| {
+        (
+            Value::Dict(vec![
+                ("kind".into(), string("command")),
+                ("name".into(), string(name)),
+                ("key".into(), string(key)),
+            ]),
+            MenuAction::Default,
+        )
+    };
     Ok(Some(match dispatch {
         Dispatch::Command(words) if is_local_binding(dispatch) => {
             let name = words[1].to_str().unwrap();
@@ -796,8 +806,9 @@ pub(super) fn input_event(
         Dispatch::Key(Event::Paste(text)) => record("paste", "text", string(text)),
         Dispatch::Key(Event::Text(text)) => record("text", "text", string(text)),
         Dispatch::Key(Event::Enter) => record("command", "name", string("accept")),
-        Dispatch::Key(Event::Up | Event::BackTab) => record("command", "name", string("previous")),
-        Dispatch::Key(Event::Down) => record("command", "name", string("next")),
+        Dispatch::Key(Event::Up) => key_command("previous", "up"),
+        Dispatch::Key(Event::BackTab) => key_command("previous", "back-tab"),
+        Dispatch::Key(Event::Down) => key_command("next", "down"),
         Dispatch::Key(Event::Ctrl(b'f')) => record("command", "name", string("filter")),
         Dispatch::Key(Event::Backspace) => record("command", "name", string("backspace")),
         Dispatch::Key(Event::Escape | Event::Ctrl(b'g')) => {
