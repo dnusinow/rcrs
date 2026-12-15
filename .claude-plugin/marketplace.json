@@ -1,0 +1,12 @@
+{
+  "name": "rcrs-local",
+  "owner": { "name": "David Nusinow" },
+  "plugins": [
+    {
+      "name": "rcrs",
+      "source": "./plugins/rcrs",
+      "description": "Write, adapt, and review rcrs one-liners, shell functions, and scripts.",
+      "category": "development"
+    }
+  ]
+}

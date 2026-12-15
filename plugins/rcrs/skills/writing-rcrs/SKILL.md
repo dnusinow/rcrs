@@ -45,6 +45,10 @@ diagnostics. Look up actual signatures with
 `rcrs -c 'help get |> emit json'`. If the executable is unavailable,
 say which checks remain unverified.
 
+Where the host attaches the rcrs language server, as Claude Code does for
+`.rc` and `.rcrs` files, its diagnostics after an edit complement these
+commands. Keep running `--check` and `--analyze` in hosts without one.
+
 For safe examples, run real inputs in a scratch directory. Check the exact
 arguments, stdout, stderr, and status. Include a failure or an awkward name.
 Observe a function's effects from the **same shell**. Use a harmless recorder

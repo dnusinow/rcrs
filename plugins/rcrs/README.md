@@ -37,6 +37,22 @@ If an rcrs command behaves differently, ask
 the agent to check the actual executable with `rcrs -c 'help get |> emit json'`
 and report the mode and any missing operations.
 
+## Install locally in Claude Code
+
+From the root of the rcrs checkout, add the marketplace and install the
+plugin. `rcrs` must be on `PATH`, because the plugin also starts
+`rcrs --lsp` as a language server for `.rc` and `.rcrs` files. That gives
+the agent diagnostics, hover, and go-to-definition without being asked.
+
+```sh
+claude plugin marketplace add .
+claude plugin install rcrs@rcrs-local
+```
+
+Start a new session, then ask for the `rcrs:writing-rcrs` skill by name.
+The language server does not cover a file named `rcrc`, which has no
+extension to match.
+
 ## Try the examples
 
 Run these in native rcrs from the checkout root with Git available.
