@@ -62,6 +62,18 @@ impl BrowserInput {
         map: BindingMap,
         hooks: Option<&mut dyn BrowserHooks>,
     ) -> io::Result<BrowserEvent> {
+        self.read_text(terminal, output, display, map, hooks, false)
+    }
+
+    pub(super) fn read_text(
+        &mut self,
+        terminal: &Terminal,
+        output: &mut impl Write,
+        display: &mut Display,
+        map: BindingMap,
+        hooks: Option<&mut dyn BrowserHooks>,
+        literal_text: bool,
+    ) -> io::Result<BrowserEvent> {
         let Some(hooks) = hooks else {
             return terminal.read_event().map(BrowserEvent::Key);
         };
@@ -73,6 +85,10 @@ impl BrowserInput {
             Some(dispatch) => dispatch,
             None => {
                 let key = terminal.read_event_until(self.chord.deadline())?;
+                if literal_text && matches!(key, Event::Text(_) | Event::Paste(_)) {
+                    self.chord.discard();
+                    return Ok(BrowserEvent::Key(key));
+                }
                 self.feed(hooks, map, key)
             }
         };

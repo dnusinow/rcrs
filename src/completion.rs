@@ -403,6 +403,22 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub fn smart_matching(&self) -> bool {
+        self.smart_matching
+    }
+
+    pub fn set_smart_matching(&mut self, smart: bool) {
+        self.smart_matching = smart;
+    }
+
+    pub fn mixed_option_prefixes(&self) -> bool {
+        self.mixed_option_prefixes
+    }
+
+    pub fn set_mixed_option_prefixes(&mut self, mixed: bool) {
+        self.mixed_option_prefixes = mixed;
+    }
+
     pub fn register(
         &mut self,
         command: impl IntoIterator<Item = impl Into<String>>,
@@ -429,19 +445,21 @@ impl Registry {
             );
         };
         if kind == "matching" {
-            self.smart_matching = match args {
+            let smart = match args {
                 [mode] if mode == "strict" => false,
                 [mode] if mode == "smart" => true,
                 _ => return Err("usage: complete matching strict|smart".into()),
             };
+            self.set_smart_matching(smart);
             return Ok(());
         }
         if kind == "option-prefix" {
-            self.mixed_option_prefixes = match args {
+            let mixed = match args {
                 [mode] if mode == "strict" => false,
                 [mode] if mode == "mixed" => true,
                 _ => return Err("usage: complete option-prefix strict|mixed".into()),
             };
+            self.set_mixed_option_prefixes(mixed);
             return Ok(());
         }
         let boundary = args
@@ -555,7 +573,22 @@ impl Registry {
         env: &Environment,
         allow_dynamic: bool,
     ) -> Option<crate::editor::CategorizedCompletion> {
+        self.complete_categorized_with_argument_choices(source, cursor, env, allow_dynamic, None)
+    }
+
+    /// Complete using session-owned choices for the current argument. A bounded
+    /// argument domain still honors explicit providers for its exact command path,
+    /// but does not fall back to shorter registrations or unrelated filenames.
+    pub fn complete_categorized_with_argument_choices(
+        &self,
+        source: &str,
+        cursor: usize,
+        env: &Environment,
+        allow_dynamic: bool,
+        argument_choices: Option<&[Candidate]>,
+    ) -> Option<crate::editor::CategorizedCompletion> {
         let ctx = context_with_mode(source, cursor, env.dialect, !env.rc_compat)?;
+        let bounded_argument = ctx.position == Position::Argument && argument_choices.is_some();
         let home_path = !env.rc_compat
             && env.home.is_some()
             && ctx.position != Position::Variable
@@ -580,12 +613,20 @@ impl Registry {
                 {
                     self.collect(candidates.iter().cloned(), &ctx, &mut matches);
                 }
+                if len == key.len()
+                    && let Some(candidates) = argument_choices
+                {
+                    if matches.is_empty() {
+                        self.collect(candidates.iter().cloned(), &ctx, &mut matches);
+                    }
+                    break;
+                }
                 if !matches.is_empty() {
                     break;
                 }
             }
         }
-        if matches.is_empty() && ctx.position == Position::Argument {
+        if matches.is_empty() && ctx.position == Position::Argument && !bounded_argument {
             let options = crate::analysis::Options {
                 dialect: env.dialect,
                 rc_compat: env.rc_compat,
@@ -601,8 +642,8 @@ impl Registry {
                 &mut matches,
             );
         }
-        let mut fallback = true;
-        if matches.is_empty() && ctx.position == Position::Argument {
+        let mut fallback = !bounded_argument;
+        if matches.is_empty() && ctx.position == Position::Argument && !bounded_argument {
             let output = catalog::candidates(&ctx, env, home_path, allow_dynamic);
             self.collect(output.candidates, &ctx, &mut matches);
             fallback = output.fallback;

@@ -11,7 +11,18 @@ pub enum PickerKind {
     Directory,
     KillRing,
     EditorActions,
+    Preferences,
+    PreferenceValue(String),
     Provider(Option<OsString>),
+}
+
+impl PickerKind {
+    pub(super) fn is_local(&self) -> bool {
+        matches!(
+            self,
+            Self::KillRing | Self::EditorActions | Self::Preferences | Self::PreferenceValue(_)
+        )
+    }
 }
 
 pub(super) enum Effect {
@@ -19,6 +30,7 @@ pub(super) enum Effect {
     Close,
     ChangeDirectory(String),
     RunAction(EditorAction),
+    Selected(String),
     QueryChanged,
 }
 
@@ -98,6 +110,8 @@ impl CompletionMenu {
             PickerKind::Directory => "picker.directory",
             PickerKind::KillRing => "picker.kill-ring",
             PickerKind::EditorActions => "picker.editor-actions",
+            PickerKind::Preferences => "picker.preferences.settings",
+            PickerKind::PreferenceValue(context) => context,
             PickerKind::Provider(_) => "picker.provider",
         }
         .into();
@@ -150,7 +164,7 @@ impl CompletionMenu {
 
     pub(super) fn picker_event(&mut self, event: Event, state: &mut State) -> Effect {
         let kind = &self.picker.as_ref().unwrap().kind;
-        let local = matches!(kind, PickerKind::KillRing | PickerKind::EditorActions);
+        let local = kind.is_local();
         let waiting = self.matching
             || (self.picker.as_ref().unwrap().loading
                 && self
@@ -188,6 +202,17 @@ impl CompletionMenu {
                             EditorAction::parse(OsStr::new(&self.completion.choices[index].value))
                         })
                         .map_or(Effect::Stay, Effect::RunAction);
+                }
+                if matches!(
+                    kind,
+                    PickerKind::Preferences | PickerKind::PreferenceValue(_)
+                ) {
+                    return self
+                        .selected_id()
+                        .and_then(|id| self.match_index(id))
+                        .map_or(Effect::Stay, |index| {
+                            Effect::Selected(self.completion.choices[index].value.clone())
+                        });
                 }
                 if *kind == PickerKind::KillRing {
                     let Some(index) = self.selected_id().and_then(|id| self.match_index(id)) else {

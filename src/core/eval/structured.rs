@@ -517,7 +517,9 @@ impl Shell {
             self.assign(b"0".to_vec(), vec![name.to_vec()]);
         }
         self.function_depth += 1;
+        self.callback_depth += usize::from(snapshot.is_some());
         let evaluation = self.eval(&function.body);
+        self.callback_depth -= usize::from(snapshot.is_some());
         self.function_depth -= 1;
         self.restore_binding(b"*".to_vec(), old_args);
         if let Some(old) = old_zero {
@@ -538,8 +540,10 @@ impl Shell {
     }
 
     fn callback(&mut self, id: u64, args: Vec<Value>) -> Result<Value, String> {
-        self.call_value(id, None, args.into_iter().map(Argument::Value).collect())
-            .map_err(|err| err.to_string())?;
+        self.callback_depth += 1;
+        let result = self.call_value(id, None, args.into_iter().map(Argument::Value).collect());
+        self.callback_depth -= 1;
+        result.map_err(|err| err.to_string())?;
         self.require_result().map_err(|err| err.to_string())
     }
 
@@ -656,7 +660,9 @@ impl Shell {
                 (name, old)
             });
             self.assign_slots(name.clone(), slots);
+            self.temporary_assignment_depth += 1;
             let result = self.eval(body);
+            self.temporary_assignment_depth -= 1;
             self.restore_binding(name, previous);
             if let Some((key, old)) = paired {
                 self.restore_binding(key, old);

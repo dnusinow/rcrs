@@ -321,6 +321,19 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
     };
 
     if opts.check {
+        let source = if config::path().is_some_and(|path| {
+            Path::new(&argv0) == path
+                || std::fs::canonicalize(&argv0)
+                    .ok()
+                    .zip(std::fs::canonicalize(path).ok())
+                    .is_some_and(|(a, b)| a == b)
+        }) {
+            config::parse_profile(&source, dialect)
+                .map_err(|error| (1, error))?
+                .source
+        } else {
+            source
+        };
         core::syntax::check_with_data(&source, dialect, structured_data)
             .map_err(|error| (1, error.to_string()))?;
         Ok(0)

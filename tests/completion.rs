@@ -1,4 +1,4 @@
-use rcrs::completion::{Environment, Position, Registry, context, quote};
+use rcrs::completion::{Candidate, Environment, Position, Registry, context, quote};
 use std::ffi::OsString;
 
 #[test]
@@ -74,6 +74,40 @@ fn static_command_and_dynamic_variable_fallback() {
             .collect::<Vec<_>>(),
         ["HOME", "HOST"]
     );
+}
+
+#[test]
+fn bounded_argument_choices_use_shared_matching_without_unrelated_fallback() {
+    let env = Environment::default();
+    let mut registry = Registry::default();
+    registry.register(["config", "set"], vec![Candidate::word("appearance.theme")]);
+    let themes = [Candidate::word("workbench"), Candidate::word("starship")];
+    let complete = |registry: &Registry, line: &str, choices: &[Candidate]| {
+        registry.complete_categorized_with_argument_choices(
+            line,
+            line.len(),
+            &env,
+            true,
+            Some(choices),
+        )
+    };
+    let result = complete(&registry, "config set appearance.theme st", &themes).unwrap();
+    assert_eq!(result.context, "completion.argument");
+    assert_eq!(result.completion.choices[0].value, "starship ");
+    assert!(complete(&registry, "config set appearance.theme appearance", &themes).is_none());
+    assert!(complete(&registry, "config set editor.chord-timeout ", &[]).is_none());
+
+    registry.set_smart_matching(true);
+    let result = complete(&registry, "config set appearance.theme bench", &themes).unwrap();
+    assert_eq!(result.completion.choices[0].value, "workbench ");
+    assert_eq!(result.completion.common, None);
+
+    registry.register(
+        ["config", "set", "appearance.theme"],
+        vec![Candidate::word("custom")],
+    );
+    let result = complete(&registry, "config set appearance.theme ", &themes).unwrap();
+    assert_eq!(result.completion.choices[0].value, "custom ");
 }
 
 #[test]

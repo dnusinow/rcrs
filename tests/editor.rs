@@ -2082,6 +2082,204 @@ fn browse_help_from_editor_preserves_the_draft_cursor() {
 }
 
 #[test]
+fn preferences_from_editor_apply_locally_and_preserve_the_draft_cursor() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"bind emacs ctrl-o editor preferences\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo daft\x1b[D\x1b[D\x1b[D\x0f").unwrap();
+            read_until(tty, received, "Preferences · This terminal only");
+            tty.write_all(b"/history.private\r").unwrap();
+            read_until(tty, received, "Preferences / Private history");
+            tty.write_all(b"\x1b[B\r").unwrap();
+            read_until(tty, received, "Applied · This terminal");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"r\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo $rcrs_history_private\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "draft\n1\n",
+    );
+}
+
+#[test]
+fn programmable_preference_value_picker_returns_a_preview_before_apply() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn value-ui { yield {{rows (({{text 'VALUE PICKER '}} {{text words{get context $1}}}))}} }; fn value-choose { yield {{action accept id c1}} }; menu define value-ui {{offer query render value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Preferences · This terminal only");
+            tty.write_all(b"/appearance.theme\r").unwrap();
+            read_until(tty, received, "Preferences / Prompt theme");
+            tty.write_all(b"/").unwrap();
+            read_until(tty, received, "VALUE PICKER picker.preferences.theme");
+            tty.write_all(b"\x1b").unwrap();
+            read_until(tty, received, "Preferences / Prompt theme");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            for apply in [false, true] {
+                tty.write_all(b"\x0f").unwrap();
+                read_until(tty, received, "Preferences · This terminal only");
+                tty.write_all(b"/history.private\r").unwrap();
+                read_until(tty, received, "Preferences / Private history");
+                tty.write_all(b"/").unwrap();
+                read_until(tty, received, "VALUE PICKER picker.preferences.enum");
+                tty.write_all(b"\x14").unwrap();
+                read_until(tty, received, "Preferences / Private history");
+                read_until(tty, received, "> [x] On");
+                if apply {
+                    tty.write_all(b"\r").unwrap();
+                    read_until(tty, received, "Applied · This terminal");
+                }
+                tty.write_all(b"\x03").unwrap();
+                wait_for_keys_prompt(tty, received);
+                tty.write_all(b"config show history.private |> get effective |> emit json\r")
+                    .unwrap();
+                wait_for_keys_prompt(tty, received);
+            }
+        },
+        "false\ntrue\n",
+    );
+}
+
+#[test]
+fn failing_preference_value_frontend_returns_to_stock_search() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"menu define unavailable {{offer query render missing-render}}; menu use picker.preferences.enum unavailable; bind emacs ctrl-o editor preferences\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Preferences · This terminal only");
+            tty.write_all(b"/history.private\r").unwrap();
+            read_until(tty, received, "Preferences / Private history");
+            tty.write_all(b"/").unwrap();
+            read_until(tty, received, "unknown menu function missing-render");
+            tty.write_all(b"on").unwrap();
+            read_until(tty, received, "> [x] On");
+            tty.write_all(b"\r").unwrap();
+            read_until(tty, received, "Applied · This terminal");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config show history.private |> get effective |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "true\n",
+    );
+}
+
+#[test]
+fn preference_value_completion_includes_registered_themes_and_typed_choices() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"config set appearance.theme \t").unwrap();
+            read_until(tty, received, "agnoster");
+            tty.write_all(b"\x03\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"theme define zzpref -- segment primary text value 'keys> '\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config set appearance.theme zzpr\t")
+                .unwrap();
+            read_until(tty, received, "config set appearance.theme zzpref ");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"config try appearance.theme zzpr\t\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config show appearance.theme |> get effective |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config try completion.matching sm\t\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config show completion.matching |> get effective |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config try history.private f\t\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo $rcrs_history_private\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "\"zzpref\"\n\"smart\"\n0\n",
+    );
+}
+
+#[test]
+fn config_apply_validates_and_applies_a_dictionary_in_the_parent_shell() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(
+                b"config apply --local {{'completion.matching' smart 'history.private' true}}\r",
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config show completion.matching |> get effective |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo $rcrs_history_private\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"config apply --local {{'history.private' false 'editor.chord-timeout' invalid}}\r").unwrap();
+            read_until(tty, received, "expects a positive integer");
+            read_until(tty, received, "keys> ");
+            tty.write_all(b"echo $rcrs_history_private\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"parse json '{\"history.private\":null}' |> config apply --local\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config show history.private |> get effective |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "\"smart\"\n1\n1\nfalse\n",
+    );
+}
+
+#[test]
+fn config_completes_discovered_menu_routes_and_frontend_values() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(
+                b"menu define zzroute {{offer query}}; menu use completion.custom zzroute\r",
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"config try menu.route.completion.cust\tzzr\t\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(
+                b"config show menu.route.completion.custom |> get frontend |> emit json\r",
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"config try menu.route.completion.custom inh\t\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(
+                b"config show menu.route.completion.custom |> get frontend |> emit json\r",
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "\"zzroute\"\n\"stock\"\n",
+    );
+}
+
+#[test]
 fn draft_analysis_recovers_help_and_explains_a_pending_heredoc() {
     with_keys_prompt(
         |tty, received| {

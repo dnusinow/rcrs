@@ -1,5 +1,6 @@
 //! Structured shell values and their external data formats.
 use num_bigint::BigInt;
+use std::ops::Range;
 
 mod adapters;
 mod native;
@@ -116,6 +117,27 @@ pub fn encode(format: &str, value: &Value) -> Result<String, String> {
 /// Encode the native data document with indentation and one entry per line.
 pub fn encode_pretty(value: &Value) -> Result<String, String> {
     adapters::encode_pretty(value)
+}
+
+/// One top-level native dictionary entry, retaining its key and value spelling.
+#[derive(Clone, Debug)]
+pub struct NativeEntry {
+    pub key: String,
+    pub value: Value,
+    pub key_span: Range<usize>,
+    pub value_span: Range<usize>,
+}
+
+/// Read a native dictionary starting at byte zero, allowing subsequent bytes.
+/// The returned length includes the closing braces. Spans are byte offsets.
+pub fn native_dictionary_prefix(bytes: &[u8]) -> Result<(Vec<NativeEntry>, usize), String> {
+    let bytes = &bytes[..bytes.len().min(MAX_INPUT_BYTES)];
+    // Executable shell source following the dictionary need not be UTF-8.
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap(),
+    };
+    native::dictionary_prefix(text).map_err(|error| error.to_string())
 }
 
 fn is_number(token: &str) -> bool {

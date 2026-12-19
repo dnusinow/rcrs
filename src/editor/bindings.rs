@@ -16,10 +16,11 @@ pub enum BindingMap {
     HistorySearch,
     ThemeBrowser,
     HelpBrowser,
+    PreferencesBrowser,
 }
 
 impl BindingMap {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Emacs,
         Self::ViInsert,
         Self::ViNormal,
@@ -27,6 +28,7 @@ impl BindingMap {
         Self::HistorySearch,
         Self::ThemeBrowser,
         Self::HelpBrowser,
+        Self::PreferencesBrowser,
     ];
 
     pub fn name(self) -> &'static str {
@@ -38,6 +40,7 @@ impl BindingMap {
             Self::HistorySearch => "history-search",
             Self::ThemeBrowser => "theme-browser",
             Self::HelpBrowser => "help-browser",
+            Self::PreferencesBrowser => "preferences-browser",
         }
     }
 
@@ -50,6 +53,7 @@ impl BindingMap {
             Self::HistorySearch => "History search",
             Self::ThemeBrowser => "Theme browser",
             Self::HelpBrowser => "Help browser",
+            Self::PreferencesBrowser => "Preferences browser",
         }
     }
 
@@ -902,6 +906,12 @@ fn binding_value(
 }
 
 fn builtin_shortcut(map: BindingMap, sequence: &[Event]) -> Option<EditorAction> {
+    if map == BindingMap::PreferencesBrowser {
+        return presets(map)
+            .into_iter()
+            .find(|(keys, _)| parse_keys(OsStr::new(keys)).is_ok_and(|keys| keys == sequence))
+            .and_then(|(_, action)| EditorAction::parse(OsStr::new(action)));
+    }
     if !map.is_base() {
         return None;
     }
@@ -1050,6 +1060,26 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
             ("ctrl-d", "cancel"),
             ("q", "cancel"),
             ("backspace", "search-backward-delete"),
+        ],
+        BindingMap::PreferencesBrowser => vec![
+            ("up", "browser-previous"),
+            ("ctrl-p", "browser-previous"),
+            ("k", "browser-previous"),
+            ("down", "browser-next"),
+            ("ctrl-n", "browser-next"),
+            ("j", "browser-next"),
+            ("home", "browser-first"),
+            ("end", "browser-last"),
+            ("enter", "browser-accept"),
+            ("/", "browser-search"),
+            ("escape", "cancel"),
+            ("q", "preferences-close"),
+            ("backspace", "search-backward-delete"),
+            ("a", "preferences-actions"),
+            ("tab", "preferences-next-pane"),
+            ("back-tab", "preferences-previous-pane"),
+            ("space", "preferences-toggle"),
+            ("?", "preferences-help"),
         ],
     }
 }

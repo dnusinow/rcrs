@@ -81,7 +81,7 @@ pub fn lex_with_data(
     structured_data: bool,
 ) -> Result<Vec<Token>, Error> {
     let mut tokens = Vec::new();
-    lex_into(source, dialect, structured_data, &mut tokens)?;
+    lex_into(source, dialect, structured_data, &mut tokens, None)?;
     Ok(tokens)
 }
 
@@ -90,16 +90,41 @@ fn lex_into(
     dialect: Dialect,
     structured_data: bool,
     tokens: &mut Vec<Token>,
+    mut profile_blocks: Option<&mut Vec<(Range<usize>, Range<usize>)>>,
 ) -> Result<(), Error> {
     let mut here: Vec<usize> = Vec::new();
     let mut i = 0;
     let mut var = false;
+    let mut nesting = 0usize;
     while i < source.len() {
         let start = i;
         let ch = source[i];
         i += 1;
         let next = source.get(i).copied();
         let after_var = std::mem::take(&mut var);
+        if let Some(blocks) = &mut profile_blocks
+            && nesting == 0
+            && ch == b'{'
+            && next == Some(b'{')
+            && let Some(command) = profile_prefix(tokens)
+        {
+            // Native document punctuation (such as $, <, and |) is literal.
+            // Keep its span as one opaque argument for the rc parser to check
+            // the surrounding statement.
+            let (_, length) =
+                crate::data::native_dictionary_prefix(&source[start..]).map_err(|error| {
+                    Error::new(start..i + 1, format!("config preferences: {error}"))
+                })?;
+            i = start + length;
+            blocks.push((command..i, start..i));
+            tokens.push(Token {
+                kind: TokenKind::Word(Vec::new(), true),
+                // The interior starts beyond the preceding command word,
+                // even when the opening braces immediately follow it.
+                span: start + 1..i,
+            });
+            continue;
+        }
         if structured_data
             && source[start..].starts_with(b"words{")
             && starts_shell_word(tokens, start)
@@ -341,6 +366,11 @@ fn lex_into(
                 continue;
             }
         };
+        match op {
+            Op::LeftBrace | Op::LeftParen => nesting += 1,
+            Op::RightBrace | Op::RightParen => nesting = nesting.saturating_sub(1),
+            _ => {}
+        }
         tokens.push(Token {
             kind: TokenKind::Op(op),
             span: start..i,
@@ -353,6 +383,24 @@ fn lex_into(
         return Err(Error::incomplete(source.len(), "heredoc incomplete"));
     }
     Ok(())
+}
+
+fn profile_prefix(tokens: &[Token]) -> Option<usize> {
+    let [prior @ .., command, subcommand] = tokens else {
+        return None;
+    };
+    if !matches!(&command.kind, TokenKind::Word(word, false) if word == b"config")
+        || !matches!(&subcommand.kind, TokenKind::Word(word, false) if word == b"preferences")
+        || !prior.last().is_none_or(|token| {
+            matches!(
+                token.kind,
+                TokenKind::Op(Op::Newline | Op::Semi | Op::Background)
+            )
+        })
+    {
+        return None;
+    }
+    Some(command.span.start)
 }
 
 fn starts_shell_word(tokens: &[Token], start: usize) -> bool {
@@ -497,6 +545,65 @@ pub fn check_with_data(
     structured_data: bool,
 ) -> Result<(), Error> {
     parse_with_data(source, dialect, structured_data).map(|_| ())
+}
+
+/// Locate an optional standalone top-level profile declaration. Both spans
+/// are byte offsets: the first covers the command and the second its dictionary.
+pub type ProfileDeclaration = (Range<usize>, Range<usize>);
+
+pub fn profile_declaration(
+    source: &[u8],
+    dialect: Dialect,
+    structured_data: bool,
+) -> Result<Option<ProfileDeclaration>, Error> {
+    let mut tokens = Vec::new();
+    let mut blocks = Vec::new();
+    lex_into(
+        source,
+        dialect,
+        structured_data,
+        &mut tokens,
+        Some(&mut blocks),
+    )?;
+    let tree = Parser {
+        source,
+        tokens,
+        index: 0,
+        eof: source.len(),
+        dialect,
+        structured_data,
+        recovery: None,
+        depth: 0,
+    }
+    .list(None)?;
+    let Command::List(commands) = tree else {
+        unreachable!()
+    };
+    for (command, dictionary) in &blocks {
+        let standalone = commands.iter().any(|node| match node {
+            Command::Simple(words, redirects) if redirects.is_empty() => {
+                matches!(words.as_slice(), [first, second, argument]
+                    if first.span.start == command.start
+                    && matches!(&first.kind, WordKind::Literal(word, false) if word == b"config")
+                    && matches!(&second.kind, WordKind::Literal(word, false) if word == b"preferences")
+                    && argument.span == (dictionary.start + 1..dictionary.end))
+            }
+            _ => false,
+        });
+        if !standalone {
+            return Err(Error::new(
+                command.clone(),
+                "config preferences must be a standalone top-level profile declaration",
+            ));
+        }
+    }
+    if let Some((span, _)) = blocks.get(1) {
+        return Err(Error::new(
+            span.clone(),
+            "duplicate config preferences declaration",
+        ));
+    }
+    Ok(blocks.pop())
 }
 
 /// Find the last argument's original spelling without evaluating a history entry.
@@ -678,7 +785,13 @@ fn analysis_lex(
     let mut offset = 0;
     loop {
         let mut segment = Vec::new();
-        let mut result = lex_into(&source[offset..], dialect, structured_data, &mut segment);
+        let mut result = lex_into(
+            &source[offset..],
+            dialect,
+            structured_data,
+            &mut segment,
+            None,
+        );
         if let Err(error) = &mut result
             && error.message == "heredoc incomplete"
             && let Some(index) = segment.iter().position(|token| {

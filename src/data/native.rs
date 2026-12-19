@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use super::{MAX_DEPTH, Value, is_number};
+use super::{MAX_DEPTH, NativeEntry, Value, is_number};
 
 #[derive(Debug)]
 pub(super) struct DocumentError {
@@ -24,6 +24,15 @@ pub(super) fn document(text: &str) -> Result<Value, DocumentError> {
         return Err(reader.error("trailing content after data value"));
     }
     Ok(value)
+}
+
+pub(super) fn dictionary_prefix(text: &str) -> Result<(Vec<NativeEntry>, usize), DocumentError> {
+    let mut reader = Reader { text, index: 0 };
+    if !text.starts_with("{{") {
+        return Err(reader.error("expected adjacent opening braces"));
+    }
+    let entries = reader.dict_entries(1)?;
+    Ok((entries, reader.index))
 }
 
 struct Reader<'a> {
@@ -102,6 +111,16 @@ impl Reader<'_> {
     }
 
     fn dict(&mut self, depth: usize) -> Result<Value, DocumentError> {
+        let entries = self.dict_entries(depth)?;
+        Ok(Value::Dict(
+            entries
+                .into_iter()
+                .map(|entry| (entry.key, entry.value))
+                .collect(),
+        ))
+    }
+
+    fn dict_entries(&mut self, depth: usize) -> Result<Vec<NativeEntry>, DocumentError> {
         self.index += 2;
         let mut entries = Vec::new();
         let mut keys = HashSet::new();
@@ -111,7 +130,7 @@ impl Reader<'_> {
             let key = match self.remaining() {
                 [b'}', b'}', ..] => {
                     self.index += 2;
-                    return Ok(Value::Dict(entries));
+                    return Ok(entries);
                 }
                 [b'}', ..] => return Err(self.error("expected adjacent closing braces")),
                 [b'\'', ..] => self.string()?,
@@ -125,11 +144,19 @@ impl Reader<'_> {
                     message: format!("duplicate key {key:?}"),
                 });
             }
+            let key_span = offset..self.index;
             self.skip(true);
             if matches!(self.peek(), None | Some(b'}')) {
                 return Err(self.error(format!("missing value for key {key:?}")));
             }
-            entries.push((key, self.value(depth)?));
+            let start = self.index;
+            let value = self.value(depth)?;
+            entries.push(NativeEntry {
+                key,
+                value,
+                key_span,
+                value_span: start..self.index,
+            });
         }
     }
 

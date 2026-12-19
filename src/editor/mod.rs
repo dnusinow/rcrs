@@ -4,6 +4,7 @@ mod help_browser;
 mod input;
 mod menu;
 mod picker;
+mod preferences;
 use menu::{CompletionMenu, MenuAction};
 pub use menu::{MenuDefinition, MenuRegistry, ResolvedMenu};
 mod prompt;
@@ -15,6 +16,7 @@ pub use help_browser::{
     BrowserHooks, HelpLink, HelpStart, HelpTopic, browse_help, browse_help_from, show_help_topic,
 };
 pub use picker::PickerKind;
+pub use preferences::{PreferenceEdit, PreferenceRow, PreferencesHooks, browse_preferences};
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
 pub use theme_browser::{ThemePreview, browse_themes, browse_themes_with_bindings};
@@ -134,6 +136,7 @@ editor_actions! {
     EditBuffer, "edit-buffer", "Open the draft in an external editor and read it back.";
     HelpAtCursor, "help-at-cursor", "Show documentation for the command at the cursor.";
     BrowseHelp, "browse-help", "Open the help browser.";
+    Preferences, "preferences", "Open the preferences browser while keeping the current draft.";
     DescribeKey, "describe-key", "Read a key sequence and explain what it does.";
     PrefixHints, "prefix-hints", "List key sequences with ordinary prefixes in the current keymap.";
     Complete, "complete", "Complete the word at the cursor.";
@@ -166,6 +169,12 @@ editor_actions! {
     BrowserLast, "browser-last", "Select the last item in a browser.";
     BrowserAccept, "browser-accept", "Open or apply the selected item.";
     BrowserSearch, "browser-search", "Search or filter the browser.";
+    PreferencesActions, "preferences-actions", "Open available preference actions.";
+    PreferencesNextPane, "preferences-next-pane", "Move to the next preferences pane.";
+    PreferencesPreviousPane, "preferences-previous-pane", "Move to the previous preferences pane.";
+    PreferencesToggle, "preferences-toggle", "Toggle the selected boolean preference.";
+    PreferencesHelp, "preferences-help", "Show preferences navigation and shortcuts.";
+    PreferencesClose, "preferences-close", "Close the preferences browser.";
     Ignore, "ignore", "Consume the key without changing the editor.";
 }
 
@@ -179,13 +188,25 @@ impl EditorAction {
             | Self::BrowserFirst
             | Self::BrowserLast
             | Self::BrowserAccept
-            | Self::BrowserSearch => &[ThemeBrowser, HelpBrowser],
+            | Self::BrowserSearch => &[ThemeBrowser, HelpBrowser, PreferencesBrowser],
+            Self::PreferencesActions
+            | Self::PreferencesNextPane
+            | Self::PreferencesPreviousPane
+            | Self::PreferencesToggle
+            | Self::PreferencesHelp
+            | Self::PreferencesClose => &[PreferencesBrowser],
             Self::CompletionNext
             | Self::CompletionPrevious
             | Self::CompletionAccept
             | Self::CompletionFilter => &[Completion],
             Self::HistoryAccept => &[HistorySearch],
-            Self::SearchBackwardDelete => &[Completion, HistorySearch, ThemeBrowser, HelpBrowser],
+            Self::SearchBackwardDelete => &[
+                Completion,
+                HistorySearch,
+                ThemeBrowser,
+                HelpBrowser,
+                PreferencesBrowser,
+            ],
             Self::Cancel | Self::Ignore => &BindingMap::ALL,
             _ => EDITOR,
         }
@@ -229,6 +250,10 @@ impl From<Completion> for CategorizedCompletion {
 }
 
 pub trait Hooks {
+    fn refresh_preferences(&mut self) -> bool {
+        false
+    }
+
     fn open_menu(&mut self, _session_id: u64, _frontend: &ResolvedMenu) {}
 
     fn close_menu(&mut self) {
@@ -317,6 +342,14 @@ pub trait Hooks {
 
     fn browse_help(&mut self) -> io::Result<()> {
         Ok(())
+    }
+
+    fn browse_preferences(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn active_keymap(&self) -> Option<Keymap> {
+        None
     }
 
     /// Refresh the primary and right fallbacks while editing continuation lines.
@@ -928,15 +961,80 @@ impl Editor {
     }
 
     pub fn read(&mut self, hooks: &mut impl Hooks) -> io::Result<Outcome> {
+        self.read_with_menu(hooks, None)
+    }
+
+    /// Run the normal programmable picker against setting IDs, without submitting a shell command.
+    pub fn choose_preference(
+        &mut self,
+        hooks: &mut impl Hooks,
+        choices: Vec<Choice>,
+        query: &str,
+    ) -> io::Result<Option<String>> {
+        self.choose_preference_from(hooks, PickerKind::Preferences, choices, query)
+    }
+
+    /// Select a candidate from a finite preference value list without applying the value.
+    pub fn choose_preference_value(
+        &mut self,
+        hooks: &mut impl Hooks,
+        context: &str,
+        choices: Vec<Choice>,
+        query: &str,
+    ) -> io::Result<Option<String>> {
+        self.choose_preference_from(
+            hooks,
+            PickerKind::PreferenceValue(context.into()),
+            choices,
+            query,
+        )
+    }
+
+    fn choose_preference_from(
+        &mut self,
+        hooks: &mut impl Hooks,
+        kind: PickerKind,
+        choices: Vec<Choice>,
+        query: &str,
+    ) -> io::Result<Option<String>> {
+        let mut menu = CompletionMenu::picker(kind);
+        menu.receive_choices(Some(Completion {
+            replace: 0..0,
+            choices,
+            common: None,
+        }));
+        menu.query = Some(query.into());
+        menu.update_matches();
+        match self.read_with_menu(hooks, Some(menu))? {
+            Outcome::Submitted(id) => Ok(Some(id)),
+            _ => Ok(None),
+        }
+    }
+
+    fn read_with_menu(
+        &mut self,
+        hooks: &mut impl Hooks,
+        initial_menu: Option<CompletionMenu>,
+    ) -> io::Result<Outcome> {
+        let choosing = initial_menu.is_some();
+        let choosing_value = initial_menu
+            .as_ref()
+            .and_then(|menu| menu.picker.as_ref())
+            .is_some_and(|picker| matches!(picker.kind, PickerKind::PreferenceValue(_)));
         hooks.prompt_open(false);
         let terminal = input::Terminal::new(libc::STDIN_FILENO)?;
         let (mut state, mut history) = self
             .stashed
             .pop()
             .unwrap_or_else(|| (State::new(self.keymap), History::default()));
+        state.mode = match (self.keymap, state.mode) {
+            (Keymap::Emacs, _) => Mode::Emacs,
+            (Keymap::Vi, Mode::Emacs) => Mode::ViInsert,
+            (Keymap::Vi, mode) => mode,
+        };
         state.kill_ring = std::mem::take(&mut self.kill_ring);
         let mut search = None::<Search>;
-        let mut menu = None::<CompletionMenu>;
+        let mut menu = initial_menu;
         let mut delete_pending = false;
         let mut delete_started = None;
         let mut prompt_count = 0;
@@ -948,6 +1046,33 @@ impl Editor {
         let mut dispatches = VecDeque::new();
         let mut buffered_input = VecDeque::new();
         'editing: loop {
+            if choosing && menu.is_none() {
+                hooks.close_menu();
+                display.erase(&mut output)?;
+                return Ok(Outcome::Interrupted);
+            }
+            if !choosing && hooks.refresh_preferences() {
+                hooks.cancel_completion();
+                hooks.close_menu();
+                menu = None;
+                chord.discard();
+            }
+            if !choosing
+                && let Some(keymap) = hooks.active_keymap()
+                && keymap != self.keymap
+            {
+                self.keymap = keymap;
+                state.mode = if keymap == Keymap::Vi {
+                    Mode::ViInsert
+                } else {
+                    Mode::Emacs
+                };
+                delete_pending = false;
+                delete_started = None;
+                search = None;
+                menu = None;
+                chord.discard();
+            }
             let notifications = hooks.notifications();
             if !notifications.is_empty() {
                 display.erase(&mut output)?;
@@ -1016,8 +1141,11 @@ impl Editor {
                     }
                     Err(error) => {
                         hooks.cancel_menu_callback();
-                        active.restore_stock();
                         display.erase(&mut output)?;
+                        if choosing_value {
+                            return Err(io::Error::other(error));
+                        }
+                        active.restore_stock();
                         writeln!(output, "menu: {}\r", render::visible(&error))?;
                     }
                 }
@@ -1223,8 +1351,11 @@ impl Editor {
                                 new_state = state;
                             }
                             Err(error) => {
-                                active.restore_stock();
                                 display.erase(&mut output)?;
+                                if choosing_value {
+                                    return Err(io::Error::other(error));
+                                }
+                                active.restore_stock();
                                 writeln!(output, "menu: {}\r", render::visible(&error))?;
                                 continue 'editing;
                             }
@@ -1259,10 +1390,16 @@ impl Editor {
                                     | MenuAction::Accept(_)),
                                     None,
                                 )) => action,
+                                _ if choosing_value => {
+                                    return Err(io::Error::other("Invalid foreground menu action"));
+                                }
                                 _ => MenuAction::Stay,
                             },
                             Ok(None) => MenuAction::Stay,
                             Err(error) => {
+                                if choosing_value {
+                                    return Err(error);
+                                }
                                 writeln!(
                                     output,
                                     "menu: {}\r",
@@ -1299,10 +1436,7 @@ impl Editor {
                             active.query = Some(query);
                             active.update_matches();
                             if let Some(picker) = &active.picker
-                                && !matches!(
-                                    picker.kind,
-                                    PickerKind::EditorActions | PickerKind::KillRing
-                                )
+                                && !picker.kind.is_local()
                             {
                                 hooks.cancel_completion();
                                 let pending = hooks.start_picker(
@@ -1496,7 +1630,8 @@ impl Editor {
                                 }
                                 ActionEffect::EditBuffer
                                 | ActionEffect::HelpAtCursor
-                                | ActionEffect::BrowseHelp => {
+                                | ActionEffect::BrowseHelp
+                                | ActionEffect::Preferences => {
                                     display.erase(&mut output)?;
                                     terminal.leave(&mut output)?;
                                     drop(output);
@@ -1507,10 +1642,27 @@ impl Editor {
                                         EditorAction::HelpAtCursor => hooks
                                             .help_at_cursor(state.source(), state.cursor())
                                             .map(|()| None),
+                                        EditorAction::Preferences => {
+                                            hooks.browse_preferences().map(|()| None)
+                                        }
                                         _ => hooks.browse_help().map(|()| None),
                                     };
                                     output = io::stderr().lock();
                                     terminal.resume(&mut output)?;
+                                    if action == EditorAction::Preferences {
+                                        if let Some(keymap) = hooks.active_keymap() {
+                                            state.mode = match (keymap, state.mode) {
+                                                (Keymap::Emacs, _) => Mode::Emacs,
+                                                (Keymap::Vi, Mode::Emacs) => Mode::ViInsert,
+                                                (Keymap::Vi, mode) => mode,
+                                            };
+                                            self.keymap = keymap;
+                                        }
+                                        search = None;
+                                        menu = None;
+                                        hooks.cancel_completion();
+                                        hooks.prompt_open(state.source().contains('\n'));
+                                    }
                                     match result {
                                         Ok(Some(revised)) if revised != state.text => {
                                             state.replace(0..state.text.len(), &revised);
@@ -1616,6 +1768,11 @@ impl Editor {
                         continue 'editing;
                     }
                     picker::Effect::Close => None,
+                    picker::Effect::Selected(id) => {
+                        hooks.close_menu();
+                        display.erase(&mut output)?;
+                        return Ok(Outcome::Submitted(id));
+                    }
                     picker::Effect::ChangeDirectory(path) => Some(path),
                     picker::Effect::RunAction(action) => {
                         dispatches.push_front(Dispatch::Action(action));
@@ -1950,6 +2107,7 @@ enum ActionEffect {
     EditBuffer,
     HelpAtCursor,
     BrowseHelp,
+    Preferences,
     DescribeKey,
     PrefixHints,
     Interrupted,
@@ -1970,13 +2128,13 @@ fn apply_editor_action(
     use EditorAction::*;
     if !matches!(
         action,
-        YankPop | BrowseKillRing | BrowseEditorActions | DescribeKey | PrefixHints
+        YankPop | BrowseKillRing | BrowseEditorActions | DescribeKey | PrefixHints | Preferences
     ) {
         state.yank_cycle = None;
     }
     if !matches!(
         action,
-        InsertLastWord | BrowseEditorActions | DescribeKey | PrefixHints
+        InsertLastWord | BrowseEditorActions | DescribeKey | PrefixHints | Preferences
     ) {
         history.last_word = None;
     }
@@ -2006,6 +2164,7 @@ fn apply_editor_action(
         EditBuffer => return ActionEffect::EditBuffer,
         HelpAtCursor => return ActionEffect::HelpAtCursor,
         BrowseHelp => return ActionEffect::BrowseHelp,
+        Preferences => return ActionEffect::Preferences,
         DescribeKey => return ActionEffect::DescribeKey,
         PrefixHints => return ActionEffect::PrefixHints,
         InsertLastWord => history.insert_last_word(state, hooks),
@@ -2166,8 +2325,19 @@ fn apply_editor_action(
         }
         EofOrDelete if state.text.is_empty() => return ActionEffect::Eof,
         EofOrDelete => state.delete(),
-        BrowserNext | BrowserPrevious | BrowserFirst | BrowserLast | BrowserAccept
-        | BrowserSearch | Ignore => {}
+        BrowserNext
+        | BrowserPrevious
+        | BrowserFirst
+        | BrowserLast
+        | BrowserAccept
+        | BrowserSearch
+        | PreferencesActions
+        | PreferencesNextPane
+        | PreferencesPreviousPane
+        | PreferencesToggle
+        | PreferencesHelp
+        | PreferencesClose
+        | Ignore => {}
     }
     if let Some((text, cursor, mode)) = completion_input
         && (state.text != text || state.cursor != cursor || state.mode != mode)

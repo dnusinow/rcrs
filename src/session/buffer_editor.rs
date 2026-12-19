@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 struct DraftDirectory(PathBuf);
 
@@ -32,6 +32,27 @@ impl Drop for DraftDirectory {
 }
 
 pub(super) fn edit(shell: &mut Shell, source: &str, cursor: usize) -> io::Result<String> {
+    let directory = DraftDirectory::new()?;
+    let path = directory.0.join("draft.rc");
+    OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)?
+        .write_all(source.as_bytes())?;
+    let before = &source[..cursor];
+    let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    edit_file(shell, &path, line, column)?;
+    fs::read_to_string(path)
+}
+
+pub(super) fn edit_file(
+    shell: &mut Shell,
+    path: &Path,
+    line: usize,
+    column: usize,
+) -> io::Result<()> {
     let mut words = [b"VISUAL".as_slice(), b"EDITOR"]
         .into_iter()
         .filter_map(|name| shell.variable(name))
@@ -44,18 +65,8 @@ pub(super) fn edit(shell: &mut Shell, source: &str, cursor: usize) -> io::Result
         .into_os_string();
     words[0] = executable;
 
-    let directory = DraftDirectory::new()?;
-    let path = directory.0.join("draft.rc");
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&path)?
-        .write_all(source.as_bytes())?;
-
-    let before = &source[..cursor];
-    let line = (before.bytes().filter(|&byte| byte == b'\n').count() + 1).to_string();
-    let column = (before.rsplit('\n').next().unwrap_or("").chars().count() + 1).to_string();
+    let line = line.to_string();
+    let column = column.to_string();
     let mut has_file = false;
     for arg in &mut words[1..] {
         let mut rest = arg.as_bytes();
@@ -79,13 +90,13 @@ pub(super) fn edit(shell: &mut Shell, source: &str, cursor: usize) -> io::Result
         *arg = OsString::from_vec(expanded);
     }
     if !has_file {
-        words.push(path.clone().into_os_string());
+        words.push(path.as_os_str().to_owned());
     }
     match shell
         .run_foreground_utility(&words)
         .map_err(io::Error::other)?
     {
-        0 => fs::read_to_string(path),
+        0 => Ok(()),
         status => Err(io::Error::other(format!(
             "external editor exited with status {status}"
         ))),

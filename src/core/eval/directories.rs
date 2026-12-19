@@ -72,9 +72,7 @@ impl Shell {
     pub(super) fn autocd_directory(&self, command: &[u8]) -> bool {
         self.jobs.is_some()
             && self.structured_data()
-            && self
-                .lookup(b"rcrs_autocd")
-                .is_some_and(|value| value == [b"1"])
+            && self.autocd_enabled()
             && Path::new(OsStr::from_bytes(command)).is_dir()
             && self.command_paths(command).next().is_none()
     }

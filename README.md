@@ -81,7 +81,50 @@ function.
 [sample rcrc](examples/rcrc) when the file is missing. The sample documents
 each setting with its default commented out. The file lives at
 `$XDG_CONFIG_HOME/rcrs/rc`, or at `~/.config/rcrs/rc` when
-`XDG_CONFIG_HOME` is unset or empty. Set `rcrs_keymap=vi` to select vi editing.
+`XDG_CONFIG_HOME` is unset or empty.
+
+Run `config` to open the preferences browser, or choose `preferences` from
+Alt-X to open it while editing a command. Press `/` to search and Enter
+to open the selected value editor. Use the arrow keys to choose a value and
+Enter to save it, or Space to toggle a boolean directly in the settings list.
+Press `a` for setting actions. Confirmed changes
+take effect immediately and are saved in a `config preferences {{ ... }}`
+block within the same rc file. Other interactive shells follow those changes
+unless they have their own session-local override. Use `config try KEY VALUE`
+to experiment in just one terminal and `config follow KEY` to return to the
+saved preference. For example, `config set editor.keymap vi` selects vi editing
+and saves the preference. Existing assignments such as `rcrs_keymap=vi`
+continue to work.
+
+Press Tab after the preference name in `config set appearance.theme` or
+`config try editor.keymap` to complete its available values. The choices
+include themes registered in the current session.
+
+Use a dictionary to apply several preferences together. Add `--local` for
+changes that apply only in the current terminal.
+
+```rc
+config apply {{ 'editor.keymap' vi 'completion.matching' smart }}
+```
+
+If you use the [finder menu frontend](examples/menus/finder.rc), add
+`menu use picker.preferences.settings finder` after loading its definition.
+In the preferences browser, `/` opens the finder and Ctrl-T hands its choices
+to `fzf`. Accept a setting to open its value editor. You can route the value
+search to the same frontend and save that selection as a preference.
+
+```rc
+config set menu.route.picker.preferences.theme finder
+config set menu.route.picker.preferences.enum finder
+```
+
+Press `/` then Ctrl-T inside a value editor to choose with fzf. The result is
+highlighted for preview and Enter applies it. Open `config browse menu` to
+manage other completion and picker routes. Choose `inherit` to use a parent
+route, or `stock` to explicitly select the built-in frontend. See the
+[live configuration](docs/specs/live-configuration.md) and
+[preferences TUI](docs/specs/preferences-tui.md) specifications.
+
 Use `bind emacs ctrl-o editor submit` to rebind one key or
 `bind chord vi-insert 'k j' editor vi-normal` to leave insert mode with a
 quick `k` then `j`. Put bindings in your rc file to keep them across sessions.

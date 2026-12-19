@@ -232,6 +232,17 @@ const SESSION: &[Doc] = &[
     ),
 ];
 
+const NATIVE_SESSION: &[Doc] = &[example(
+    "config",
+    "config [browse|list|show|set|try|apply|follow|reset|refresh|file] [ARG ...]",
+    "Browse, apply, and save live shell preferences.",
+    &[
+        "config",
+        "config set appearance.theme workbench",
+        "config list |> emit json",
+    ],
+)];
+
 const NATIVE: &[Doc] = &[
     doc(
         "menu",
@@ -582,6 +593,60 @@ const SUBTOPICS: &[Doc] = &[
         "Show how a prompt theme would render.",
     ),
     doc("theme use", "theme use NAME", "Select a prompt theme."),
+    doc(
+        "config browse",
+        "config browse [GROUP|KEY]",
+        "Open the preferences browser.",
+    ),
+    doc(
+        "config list",
+        "config list [GROUP]",
+        "List available shell preferences and their effective values.",
+    ),
+    doc(
+        "config show",
+        "config show KEY",
+        "Inspect a preference and its source.",
+    ),
+    doc(
+        "config set",
+        "config set KEY VALUE",
+        "Save and apply a preference.",
+    ),
+    doc(
+        "config try",
+        "config try KEY VALUE",
+        "Apply a preference in this terminal only.",
+    ),
+    example(
+        "config apply",
+        "config apply [--local] DICTIONARY",
+        "Apply several preferences as one transaction. Typed null resets a preference.",
+        &[
+            "config apply {{'editor.keymap' vi 'completion.matching' smart}}",
+            "config apply --local {{'history.private' true}}",
+        ],
+    ),
+    doc(
+        "config follow",
+        "config follow KEY",
+        "Clear a session-local override.",
+    ),
+    doc(
+        "config reset",
+        "config reset KEY",
+        "Reset a saved preference to startup configuration.",
+    ),
+    doc(
+        "config refresh",
+        "config refresh",
+        "Reload saved preferences from the rc file.",
+    ),
+    doc(
+        "config file",
+        "config file",
+        "Show the configuration file path.",
+    ),
 ];
 
 pub fn commands(shell: &Shell, interactive: bool) -> impl Iterator<Item = Doc> + use<> {
@@ -601,6 +666,7 @@ fn commands_in(context: CatalogContext) -> impl Iterator<Item = Doc> {
         .chain(PLAN9.iter().filter(move |_| !rakitzis))
         .chain(JOBS.iter().filter(move |_| interactive))
         .chain(SESSION.iter().filter(move |_| interactive))
+        .chain(NATIVE_SESSION.iter().filter(move |_| interactive && native))
         .chain(NATIVE.iter().filter(move |_| native))
         .copied()
         .chain(

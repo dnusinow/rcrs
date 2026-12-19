@@ -26,6 +26,7 @@ use crate::jobs::{Jobs, Started, WaitOutcome};
 type Bytes = Vec<u8>;
 type Values = Vec<Bytes>;
 type BuiltinHandler = Rc<dyn Fn(&mut Shell, &[OsString]) -> Option<i32>>;
+type SourceFilter = Box<dyn Fn(&Path, Vec<u8>, Dialect) -> Result<Vec<u8>, String>>;
 type Redirections = Vec<(Redirect, Option<Word>)>;
 
 #[derive(Clone)]
@@ -103,11 +104,14 @@ pub struct Shell {
     status: i32,
     flow: Flow,
     hook: Option<BuiltinHandler>,
+    source_filter: Option<SourceFilter>,
     handler_names: HashSet<Bytes>,
     children: Vec<(i32, Option<Outcome>)>,
     substitutions: Vec<(i32, OwnedFd)>,
     test_depth: usize,
     function_depth: usize,
+    temporary_assignment_depth: usize,
+    callback_depth: usize,
     loop_depth: usize,
     in_child: bool,
     jobs: Option<Jobs>,
@@ -209,11 +213,14 @@ impl Shell {
             status: 0,
             flow: Flow::Normal,
             hook: None,
+            source_filter: None,
             handler_names: HashSet::new(),
             children: Vec::new(),
             substitutions: Vec::new(),
             test_depth: 0,
             function_depth: 0,
+            temporary_assignment_depth: 0,
+            callback_depth: 0,
             loop_depth: 0,
             in_child: false,
             jobs: None,
@@ -235,6 +242,15 @@ impl Shell {
 
     pub fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    /// Allow the interactive runtime to recognize its profile declaration
+    /// when explicitly sourcing the active configuration file.
+    pub fn set_source_filter(
+        &mut self,
+        filter: impl Fn(&Path, Vec<u8>, Dialect) -> Result<Vec<u8>, String> + 'static,
+    ) {
+        self.source_filter = Some(Box::new(filter));
     }
 
     pub(crate) fn discard_imported_functions(&mut self) {
@@ -262,6 +278,28 @@ impl Shell {
         }
         self.lookup(name)
             .map(|values| values.into_iter().map(OsString::from_vec).collect())
+    }
+
+    /// Capture a variable's original arguments, retaining empty and unset
+    /// bindings and their ordinary or structured representation.
+    pub fn variable_arguments(&self, name: &[u8]) -> Option<Vec<Argument>> {
+        self.lookup_slots(name).or_else(|| {
+            self.variable(name)
+                .map(|words| words.into_iter().map(Argument::Word).collect())
+        })
+    }
+
+    /// Restore or update a managed variable via the ordinary assignment path.
+    pub fn set_variable_arguments(&mut self, name: &[u8], arguments: Option<Vec<Argument>>) {
+        match arguments {
+            Some(arguments) => self.assign_slots(name.to_vec(), arguments),
+            None => self.restore_binding(name.to_vec(), (None, None)),
+        }
+    }
+
+    pub fn autocd_enabled(&self) -> bool {
+        self.lookup(b"rcrs_autocd")
+            .is_some_and(|value| value == [b"1"])
     }
 
     /// The live home-directory value used by native home path expansion.
@@ -319,6 +357,12 @@ impl Shell {
     /// Whether this evaluator is running in a forked child of the shell.
     pub fn is_subshell(&self) -> bool {
         self.in_child
+    }
+
+    /// Whether the evaluator's current bindings belong to an isolated or
+    /// temporary context instead of the persistent parent shell.
+    pub fn has_isolated_bindings(&self) -> bool {
+        self.in_child || self.temporary_assignment_depth != 0 || self.callback_depth != 0
     }
 
     pub fn job_count(&self) -> usize {
@@ -2252,10 +2296,14 @@ impl Shell {
                 } else {
                     self.paths(file)
                 };
-                let source = paths
+                let (path, source) = paths
                     .iter()
-                    .find_map(|path| std::fs::read(path).ok())
+                    .find_map(|path| std::fs::read(path).ok().map(|source| (path, source)))
                     .ok_or_else(|| Error::eval("cannot open sourced file"))?;
+                let source = match &self.source_filter {
+                    Some(filter) => filter(path, source, self.dialect).map_err(Error::eval)?,
+                    None => source,
+                };
                 let previous = self.binding(b"*");
                 self.assign(b"*".to_vec(), args.to_vec());
                 let zero = (self.dialect == Dialect::Rakitzis).then(|| {

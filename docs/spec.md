@@ -7,6 +7,8 @@
 - [Line editing](specs/line-editing.md)
 - [Keymaps and command help](specs/keymaps.md)
 - [Self-documenting help](specs/self-documenting-help.md)
+- [Live configuration](specs/live-configuration.md)
+- [Preferences TUI](specs/preferences-tui.md)
 - [Language server and interactive analysis](specs/language-server.md)
 - [Emacs package](specs/emacs.md)
 - [VS Code extension](specs/vscode.md)

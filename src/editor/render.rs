@@ -211,6 +211,42 @@ impl Frame {
         }
     }
 
+    pub(super) fn preferences_rows(
+        mut rows: Vec<String>,
+        cursor: (usize, usize),
+        preview: Option<&ThemePreview>,
+        viewport: (usize, usize),
+    ) -> Self {
+        let Some(preview) = preview else {
+            return Self::browser_rows(rows, cursor, viewport);
+        };
+        let footer = rows.pop();
+        let mut frame =
+            Self::browser_rows(rows, cursor, (viewport.0, viewport.1.saturating_sub(2)));
+        let available = viewport.1.saturating_sub(frame.rows.len() + 1);
+        if available > 0 {
+            let mut prompt = render_prompt(&preview.prompt, viewport.0);
+            prompt.truncate(available);
+            frame.rows.extend(prompt);
+        }
+        if frame.rows.len() + 1 < viewport.1 && !preview.continuation.is_empty() {
+            let mut layout = Layout::new(viewport.0);
+            Self::left_prompt(&mut layout, &preview.continuation, false, false, false);
+            frame.rows.push(layout.rows.pop().unwrap().text);
+        }
+        if let Some(footer) = footer {
+            frame.add_hints(vec![footer], viewport);
+        }
+        frame.redraw_viewport = Some(viewport);
+        frame
+    }
+
+    pub(super) fn style_browser_row(&mut self, index: usize, style: &str) {
+        if let Some(row) = self.rows.get_mut(index) {
+            *row = format!("{style}{row}{RESET}");
+        }
+    }
+
     pub(super) fn build(
         state: &State,
         Prompts {
@@ -393,6 +429,16 @@ impl Frame {
                     .is_some_and(|picker| picker.kind == super::PickerKind::EditorActions)
                 {
                     format!("Editor command ({matches}): {}", visible(query))
+                } else if state
+                    .picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.kind == super::PickerKind::Preferences)
+                {
+                    format!("Find preference ({matches}): {}", visible(query))
+                } else if state.picker.as_ref().is_some_and(|picker| {
+                    matches!(picker.kind, super::PickerKind::PreferenceValue(_))
+                }) {
+                    format!("Choose value ({matches}): {}", visible(query))
                 } else if state.picker.as_ref().is_some_and(|picker| picker.loading) {
                     format!("Searching: {}", visible(query))
                 } else if matches == 0 {

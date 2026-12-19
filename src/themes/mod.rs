@@ -459,6 +459,23 @@ impl ThemeManager {
         self.themes.get(name)
     }
 
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.themes.keys().map(String::as_str)
+    }
+
+    pub fn valid_name(name: &str) -> bool {
+        check_name(OsStr::new(name)).is_ok()
+    }
+
+    pub fn select(&mut self, name: &str) -> Result<(), String> {
+        if !self.themes.contains_key(name) {
+            return Err(format!("unknown theme {name}"));
+        }
+        self.active = name.into();
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+
     /// Register the bundled layouts before loading any user configuration.
     pub fn load_bundled(&mut self) -> Result<(), String> {
         for (name, theme) in catalog::load()? {
@@ -529,8 +546,7 @@ impl ThemeManager {
             if command == "preview" {
                 return Ok(ThemeAction::Preview(name.into()));
             }
-            self.active = name.into();
-            self.generation = self.generation.wrapping_add(1);
+            self.select(name)?;
             return Ok(ThemeAction::None);
         }
         if matches!(name, "rc" | "workbench" | "starship") {

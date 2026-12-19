@@ -63,9 +63,54 @@ pub struct MenuRegistry {
     bindings: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     matchers: BTreeMap<String, String>,
     annotators: BTreeMap<String, String>,
+    route_generation: u64,
 }
 
 impl MenuRegistry {
+    pub fn frontend_names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once("stock").chain(self.definitions.keys().map(String::as_str))
+    }
+
+    pub fn has_frontend(&self, name: &str) -> bool {
+        name == "stock" || self.definitions.contains_key(name)
+    }
+
+    pub fn route_contexts(&self) -> impl Iterator<Item = &str> {
+        self.routes.keys().map(String::as_str)
+    }
+
+    /// Inspect the exact selection without walking parent contexts.
+    pub fn explicit_route(&self, context: &str) -> Option<&str> {
+        self.routes.get(context).map(String::as_str)
+    }
+
+    pub fn valid_context(context: &str) -> bool {
+        !context.contains('\0') && !context.split('.').any(str::is_empty)
+    }
+
+    pub fn route_generation(&self) -> u64 {
+        self.route_generation
+    }
+
+    pub fn set_route(&mut self, context: &str, name: Option<&str>) -> Result<(), String> {
+        if !Self::valid_context(context) {
+            return Err("invalid menu context".into());
+        }
+        if let Some(name) = name
+            && !self.has_frontend(name)
+        {
+            return Err(format!("unknown frontend {name}"));
+        }
+        if self.explicit_route(context) != name {
+            match name {
+                Some(name) => self.routes.insert(context.into(), name.into()),
+                None => self.routes.remove(context),
+            };
+            self.route_generation = self.route_generation.wrapping_add(1);
+        }
+        Ok(())
+    }
+
     pub fn define(&mut self, name: &str, value: &Value) -> Result<(), String> {
         if name.is_empty() || name == "stock" {
             return Err("expected a frontend name other than stock".into());
@@ -183,13 +228,7 @@ impl MenuRegistry {
                 }
             }
             ["use", context, name] => {
-                if *name != "stock" && !self.definitions.contains_key(*name) {
-                    return Err(format!("unknown frontend {name}"));
-                }
-                if context.split('.').any(str::is_empty) {
-                    return Err("invalid menu context".into());
-                }
-                self.routes.insert((*context).into(), (*name).into());
+                self.set_route(context, Some(name))?;
             }
             [operation @ ("match" | "annotate"), context, function] => {
                 if context.split('.').any(str::is_empty) || function.is_empty() {
@@ -211,7 +250,7 @@ impl MenuRegistry {
                 overrides.remove(*context);
             }
             ["reset", context] => {
-                self.routes.remove(*context);
+                self.set_route(context, None)?;
             }
             ["list"] => {
                 let definitions =

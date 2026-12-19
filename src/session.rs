@@ -3,6 +3,8 @@ mod capture;
 mod completion_worker;
 mod keymap;
 mod picker;
+mod preferences;
+mod preferences_browser;
 mod prompt_program;
 mod starship;
 mod terminal_integration;
@@ -11,6 +13,7 @@ mod theme_browser;
 use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
 use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
+use self::preferences::Preferences;
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
 pub(crate) use keymap::{KeymapConfig, chord_timeout as editor_chord_timeout};
@@ -38,11 +41,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub struct Session {
     menus: Rc<RefCell<rcrs::editor::MenuRegistry>>,
     themes: Rc<RefCell<ThemeManager>>,
     completions: Rc<RefCell<Registry>>,
-    completion_worker: RefCell<CompletionWorker>,
+    completion_worker: Rc<RefCell<CompletionWorker>>,
+    preferences: Rc<RefCell<Option<Preferences>>>,
     previous_duration: Rc<Cell<Option<Duration>>>,
     keys: Rc<KeymapConfig>,
     color: ColorCapability,
@@ -78,7 +83,44 @@ impl Session {
         let menus = Rc::new(RefCell::new(rcrs::editor::MenuRegistry::default()));
         let menu_definitions = Rc::clone(&menus);
         let menu_commands = Rc::clone(&menus);
-        shell.set_data_builtin_handler(move |_, args| {
+        let completions = Rc::new(RefCell::new(Registry::default()));
+        if terminal && shell.structured_data() {
+            use rcrs::completion::Candidate;
+            let mut registry = completions.borrow_mut();
+            registry.register(
+                ["config"],
+                [
+                    "browse", "list", "show", "set", "try", "apply", "follow", "reset", "refresh",
+                    "file",
+                ]
+                .into_iter()
+                .map(Candidate::word)
+                .collect(),
+            );
+        }
+        let completion_commands = Rc::clone(&completions);
+        let keys = Rc::new(KeymapConfig::default());
+        let key_commands = Rc::clone(&keys);
+        let session = Self {
+            menus,
+            themes,
+            completions,
+            previous_duration,
+            keys,
+            color,
+            no_color,
+            completion_worker: Rc::new(RefCell::new(CompletionWorker::default())),
+            preferences: Rc::new(RefCell::new(None)),
+        };
+        let config_session = session.clone();
+        let data_session = session.clone();
+        shell.set_data_builtin_handler(move |shell, args| {
+            if let [Argument::Word(name), rest @ ..] = args
+                && name == "config"
+                && rest.iter().any(|arg| matches!(arg, Argument::Value(_)))
+            {
+                return Some(data_session.config_command(shell, rest));
+            }
             let [
                 Argument::Word(command),
                 Argument::Word(subcommand),
@@ -119,15 +161,35 @@ impl Session {
                 }
             })
         });
-        let completions = Rc::new(RefCell::new(Registry::default()));
-        let completion_commands = Rc::clone(&completions);
-        let keys = Rc::new(KeymapConfig::default());
-        let key_commands = Rc::clone(&keys);
         shell.set_builtin_handler_names(crate::help::builtin_names(shell, true));
         shell.set_reentrant_builtin_handler(move |shell, args| {
             let [name, arguments @ ..] = args else {
                 return None;
             };
+            if name == "config" && shell.structured_data() && terminal {
+                let open =
+                    arguments.is_empty() || arguments.first().is_some_and(|arg| arg == "browse");
+                let interactive = shell.is_standalone_command()
+                    && io::stdin().is_terminal()
+                    && io::stderr().is_terminal()
+                    && io::stdout().is_terminal();
+                if open && interactive {
+                    if arguments.len() > 2 {
+                        eprintln!("config: usage: config browse [GROUP|KEY]");
+                        return Some(1);
+                    }
+                    let target = arguments.get(1).and_then(|arg| arg.to_str());
+                    return Some(match config_session.open_preferences(shell, target) {
+                        Ok(()) => 0,
+                        Err(error) => {
+                            eprintln!("config: {error}");
+                            1
+                        }
+                    });
+                }
+                let args: Vec<_> = arguments.iter().cloned().map(Argument::Word).collect();
+                return Some(config_session.config_command(shell, &args));
+            }
             if name == "menu" && shell.structured_data() {
                 return Some(match menu_commands.borrow_mut().command(arguments) {
                     Ok(value) => {
@@ -284,34 +346,137 @@ impl Session {
             })
         });
 
-        Self {
-            menus,
-            themes,
-            completions,
-            completion_worker: RefCell::new(CompletionWorker::default()),
-            previous_duration,
-            keys,
-            color,
-            no_color,
-        }
+        session
     }
 
     pub fn startup(&self, shell: &mut Shell) {
-        let Some(path) = crate::config::path() else {
-            return;
-        };
-        match fs::read(&path) {
-            Ok(source) => {
-                if let Err(error) = shell.run(&source) {
+        let path = crate::config::path().map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                env::current_dir().unwrap_or_default().join(path)
+            }
+        });
+        if let Some(active) = path.clone() {
+            shell.set_source_filter(move |path, source, dialect| {
+                let same_file = path == active
+                    || fs::canonicalize(path)
+                        .ok()
+                        .zip(fs::canonicalize(&active).ok())
+                        .is_some_and(|(left, right)| left == right);
+                if same_file {
+                    crate::config::parse_profile(&source, dialect).map(|profile| profile.source)
+                } else {
+                    Ok(source)
+                }
+            });
+        }
+        let mut startup_error = None;
+        let profile = path.as_ref().and_then(|path| {
+            match crate::config::read_startup_profile(path, shell.dialect()) {
+                Ok((profile, diagnostic)) => {
+                    if let Some(error) = diagnostic {
+                        eprintln!("config: {error}");
+                        startup_error = Some(error);
+                    }
+                    if let Err(error) = shell.run(&profile.source) {
+                        eprintln!("rcrs: {}: {error}", path.display());
+                    }
+                    Some(profile)
+                }
+                Err(error) => {
                     eprintln!("rcrs: {}: {error}", path.display());
+                    startup_error = Some(error);
+                    None
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("rcrs: {}: {error}", path.display()),
+        });
+        if shell.structured_data() {
+            let mut preferences = Preferences::initialize(
+                path,
+                shell,
+                &mut self.themes.borrow_mut(),
+                &mut self.completions.borrow_mut(),
+                profile,
+                Rc::clone(&self.menus),
+            );
+            if let Some(error) = startup_error {
+                preferences.mark_initial_error(error);
+            }
+            self.preferences.replace(Some(preferences));
         }
     }
 
+    fn config_command(&self, shell: &mut Shell, args: &[Argument]) -> i32 {
+        let Some(mut prefs) = self.preferences.try_borrow_mut().ok() else {
+            eprintln!("config: preferences busy");
+            return 1;
+        };
+        let Some(prefs) = prefs.as_mut() else {
+            eprintln!("config: preferences unavailable during startup");
+            return 1;
+        };
+        match prefs.command(
+            shell,
+            &mut self.themes.borrow_mut(),
+            &mut self.completions.borrow_mut(),
+            args,
+        ) {
+            Ok(Some((value, text))) => {
+                if shell.in_data_pipe() || io::stdout().is_terminal() {
+                    shell.set_data_result_with_display(value, Some(text));
+                } else {
+                    print!("{text}");
+                }
+                0
+            }
+            Ok(None) => 0,
+            Err(error) => {
+                eprintln!("config: {error}");
+                1
+            }
+        }
+    }
+
+    fn refresh_preferences(&self, shell: &mut Shell, force: bool) -> Result<bool, String> {
+        if let Some(prefs) = self.preferences.borrow_mut().as_mut() {
+            prefs.refresh(
+                shell,
+                &mut self.themes.borrow_mut(),
+                &mut self.completions.borrow_mut(),
+                force,
+            )
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn open_preferences(&self, shell: &mut Shell, target: Option<&str>) -> io::Result<()> {
+        if self.preferences.borrow().is_none() {
+            return Err(io::Error::other("preferences unavailable during startup"));
+        }
+        let mut history = History::new(HistoryConfig {
+            path: None,
+            capacity: 0,
+        });
+        let terminal = TerminalIntegration::detect(false);
+        let status = shell.status();
+        let words = shell.variable(b"status").unwrap_or_default();
+        let mut hooks = EditSession::new(self, shell, &mut history, &terminal, status, words);
+        preferences_browser::browse(&mut hooks, target)
+    }
+
     pub fn edit(&self, shell: &mut Shell) -> io::Result<i32> {
+        if shell.structured_data() && self.preferences.borrow().is_none() {
+            self.preferences.replace(Some(Preferences::initialize(
+                None,
+                shell,
+                &mut self.themes.borrow_mut(),
+                &mut self.completions.borrow_mut(),
+                None,
+                Rc::clone(&self.menus),
+            )));
+        }
         shell.set_interactive_data(true);
         shell.enable_directory_trail();
         let mut editor = Editor::new(Keymap::Emacs);
@@ -319,6 +484,9 @@ impl Session {
         let mut status = shell.status();
         let terminal = TerminalIntegration::detect(io::stderr().is_terminal());
         loop {
+            if let Err(error) = self.refresh_preferences(shell, false) {
+                eprintln!("config: {error}");
+            }
             let keymap = if shell.variable(b"rcrs_keymap").is_some_and(|v| v == ["vi"]) {
                 Keymap::Vi
             } else {
@@ -366,6 +534,14 @@ impl Session {
                         terminal.command_start(&mut io::stderr().lock())?;
                     }
                     let directory = env::current_dir().ok();
+                    if let Err(error) = self.refresh_preferences(shell, false) {
+                        eprintln!("config: {error}");
+                    }
+                    history.set_private(
+                        shell
+                            .variable(b"rcrs_history_private")
+                            .is_some_and(|value| value == ["1"]),
+                    );
                     if let Err(error) = history.record_in(source.as_bytes(), directory.as_deref()) {
                         eprintln!("rcrs: history: {error}");
                     }
@@ -572,6 +748,7 @@ struct EditSession<'a> {
     program: Evaluation,
     appearance: Appearance,
     viewport: (usize, usize),
+    preference_notice: Option<String>,
 }
 
 impl<'a> EditSession<'a> {
@@ -614,6 +791,7 @@ impl<'a> EditSession<'a> {
             program: Evaluation::default(),
             appearance,
             viewport: (80, 24),
+            preference_notice: None,
         }
     }
 
@@ -638,6 +816,28 @@ impl<'a> EditSession<'a> {
                 .report_directory(&mut io::stderr().lock(), &self.context.cwd)?;
         }
         Ok(())
+    }
+
+    fn reconfigure_preferences(&mut self) {
+        self.appearance = Appearance::new(self.shell, self.session.color, self.session.no_color);
+        self.history.set_private(
+            self.shell
+                .variable(b"rcrs_history_private")
+                .is_some_and(|value| value == ["1"]),
+        );
+        self.program = Evaluation::default();
+        self.captures.clear();
+        self.results.clear();
+        self.git = GitWorker::new();
+        let themes = self.session.themes.borrow();
+        self.generation = themes.generation();
+        if themes.active().needs_git() {
+            self.git.start(GitRequest {
+                cwd: self.context.cwd.clone(),
+                theme_generation: self.generation,
+                prompt_generation: 0,
+            });
+        }
     }
 
     fn render(&mut self, slot: Slot) -> String {
@@ -687,6 +887,40 @@ impl EditSession<'_> {
         }
     }
 
+    fn preference_completions(
+        &self,
+        context: &rcrs::completion::Context,
+    ) -> Option<Vec<rcrs::completion::Candidate>> {
+        use rcrs::completion::{Candidate, Position};
+        if context.command.as_deref() == Some("config")
+            && context.position == Position::Argument
+            && let [operation] = context.arguments.as_slice()
+            && matches!(
+                operation.as_str(),
+                "browse" | "show" | "set" | "try" | "follow" | "reset"
+            )
+        {
+            let mut choices = if matches!(operation.as_str(), "browse" | "show") {
+                preferences::preference_ids()
+                    .map(Candidate::word)
+                    .collect::<Vec<_>>()
+            } else {
+                preferences::writable_preference_ids()
+                    .map(Candidate::word)
+                    .collect::<Vec<_>>()
+            };
+            if let Some(preferences) = self.session.preferences.borrow().as_ref() {
+                choices.extend(preferences.route_ids().map(Candidate::word));
+            }
+            return Some(choices);
+        }
+        preferences::argument_choices(
+            context,
+            &self.session.themes.borrow(),
+            &self.session.menus.borrow(),
+        )
+    }
+
     fn open_help(
         &mut self,
         pages: &[rcrs::editor::HelpTopic],
@@ -702,6 +936,53 @@ impl EditSession<'_> {
 }
 
 impl Hooks for EditSession<'_> {
+    fn refresh_preferences(&mut self) -> bool {
+        let completion_modes = |session: &Session| {
+            let registry = session.completions.borrow();
+            (registry.smart_matching(), registry.mixed_option_prefixes())
+        };
+        let before_modes = completion_modes(self.session);
+        let before_keymap = self.active_keymap();
+        let before_routes = self.session.menus.borrow().route_generation();
+        match self.session.refresh_preferences(self.shell, false) {
+            Ok(true) => {
+                self.reconfigure_preferences();
+                before_modes != completion_modes(self.session)
+                    || before_keymap != self.active_keymap()
+                    || before_routes != self.session.menus.borrow().route_generation()
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.preference_notice = Some(format!("config: {error}"));
+                false
+            }
+        }
+    }
+
+    fn active_keymap(&self) -> Option<Keymap> {
+        Some(
+            if self
+                .shell
+                .variable(b"rcrs_keymap")
+                .is_some_and(|v| v == ["vi"])
+            {
+                Keymap::Vi
+            } else {
+                Keymap::Emacs
+            },
+        )
+    }
+
+    fn browse_preferences(&mut self) -> io::Result<()> {
+        if self.session.preferences.borrow().is_none() {
+            return Err(io::Error::other("preferences unavailable"));
+        }
+        self.cancel_completion();
+        self.close_menu();
+        let result = preferences_browser::browse(self, None);
+        self.reconfigure_preferences();
+        result
+    }
     fn open_menu(&mut self, session_id: u64, frontend: &rcrs::editor::ResolvedMenu) {
         if self
             .menu_functions
@@ -1123,7 +1404,9 @@ impl Hooks for EditSession<'_> {
             .functions()
             .map(|name| OsStr::from_bytes(name).to_owned())
             .collect();
-        if rcrs::analysis::completion_context(source, cursor, options)
+        let context = rcrs::analysis::completion_context(source, cursor, options);
+        if context
+            .as_ref()
             .is_some_and(|ctx| ctx.position == rcrs::completion::Position::Command)
         {
             let draft =
@@ -1136,6 +1419,14 @@ impl Hooks for EditSession<'_> {
                     .map(|symbol| symbol.name.into()),
             );
         }
+        let argument_choices =
+            if self.shell.structured_data() && !functions.iter().any(|name| name == "config") {
+                context
+                    .as_ref()
+                    .and_then(|ctx| self.preference_completions(ctx))
+            } else {
+                None
+            };
         let environment = Environment {
             cwd: self.context.cwd.clone(),
             home: if self.shell.structured_data() {
@@ -1161,12 +1452,26 @@ impl Hooks for EditSession<'_> {
                 .session
                 .completion_worker
                 .borrow_mut()
-                .start(|| registry.complete_categorized(source, cursor, &environment, true))
+                .start(|| {
+                    registry.complete_categorized_with_argument_choices(
+                        source,
+                        cursor,
+                        &environment,
+                        true,
+                        argument_choices.as_deref(),
+                    )
+                })
                 .is_ok()
         {
             return None;
         }
-        registry.complete_categorized(source, cursor, &environment, false)
+        registry.complete_categorized_with_argument_choices(
+            source,
+            cursor,
+            &environment,
+            false,
+            argument_choices.as_deref(),
+        )
     }
 
     fn poll_menu_results(&mut self) -> Option<Option<CategorizedCompletion>> {
@@ -1271,10 +1576,13 @@ impl Hooks for EditSession<'_> {
     }
 
     fn notifications(&mut self) -> Vec<String> {
-        let notices = self
+        let mut notices = self
             .shell
             .poll_jobs()
             .unwrap_or_else(|error| vec![format!("rcrs: jobs: {error}")]);
+        if let Some(notice) = self.preference_notice.take() {
+            notices.push(notice);
+        }
         self.context.jobs = self.shell.job_count();
         self.context.stopped_jobs = self.shell.stopped_job_count();
         notices
