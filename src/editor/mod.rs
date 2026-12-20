@@ -170,6 +170,7 @@ editor_actions! {
     BrowserAccept, "browser-accept", "Open or apply the selected item.";
     BrowserSearch, "browser-search", "Search or filter the browser.";
     PreferencesActions, "preferences-actions", "Open available preference actions.";
+    PreferencesAdd, "preferences-add", "Add a key binding or abbreviation in preferences.";
     PreferencesNextPane, "preferences-next-pane", "Move to the next preferences pane.";
     PreferencesPreviousPane, "preferences-previous-pane", "Move to the previous preferences pane.";
     PreferencesToggle, "preferences-toggle", "Toggle the selected boolean preference.";
@@ -190,6 +191,7 @@ impl EditorAction {
             | Self::BrowserAccept
             | Self::BrowserSearch => &[ThemeBrowser, HelpBrowser, PreferencesBrowser],
             Self::PreferencesActions
+            | Self::PreferencesAdd
             | Self::PreferencesNextPane
             | Self::PreferencesPreviousPane
             | Self::PreferencesToggle
@@ -2332,6 +2334,7 @@ fn apply_editor_action(
         | BrowserAccept
         | BrowserSearch
         | PreferencesActions
+        | PreferencesAdd
         | PreferencesNextPane
         | PreferencesPreviousPane
         | PreferencesToggle

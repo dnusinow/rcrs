@@ -1,10 +1,12 @@
 //! Search and edit preferences without evaluating shell source from the UI.
+use super::bindings::capture_key_name;
 use super::help_browser::{BrowserEvent, BrowserInput};
 use super::input::{Event, Terminal};
 use super::render::{Display, Frame};
-use super::{BindingMap, BrowserHooks, Choice, EditorAction, ThemePreview};
+use super::{ACTIONS, BindingMap, Bindings, BrowserHooks, Choice, EditorAction, ThemePreview};
 use crate::data::{self, Value};
 use crate::help_catalog::rank;
+use std::ffi::OsStr;
 use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -38,6 +40,9 @@ pub enum PreferenceEdit {
 
 pub trait PreferencesHooks: BrowserHooks {
     fn rows(&mut self) -> Vec<PreferenceRow>;
+    fn ensure_entry(&mut self, _id: &str) -> Result<PreferenceRow, String> {
+        Err("Adding preferences is unavailable".into())
+    }
     fn edit(&mut self, edit: PreferenceEdit) -> Result<(), String>;
     fn persistent(&self) -> bool;
 
@@ -196,6 +201,132 @@ enum Input {
         query: Option<Field>,
     },
     Text(Field),
+    Binding(BindingInput),
+    Abbreviation {
+        expansion: Field,
+        remove: bool,
+    },
+}
+
+fn record_field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    let Value::Dict(fields) = value else {
+        return None;
+    };
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+fn flag(name: &str) -> Value {
+    Value::Dict(vec![(name.into(), Value::Bool(true))])
+}
+
+struct CommandWord {
+    field: Field,
+    // Existing non-UTF-8 arguments remain byte-exact unless the user edits them.
+    bytes: Option<(Vec<u8>, String)>,
+}
+
+impl CommandWord {
+    fn text(word: String) -> Self {
+        Self {
+            field: Field::new(word),
+            bytes: None,
+        }
+    }
+
+    fn from_value(value: &Value) -> Self {
+        match value {
+            Value::String(word) => Self::text(word.clone()),
+            Value::Bytes(bytes) => {
+                let text = value_label(value);
+                Self {
+                    field: Field::new(text.clone()),
+                    bytes: Some((bytes.clone(), text)),
+                }
+            }
+            _ => Self::text(String::new()),
+        }
+    }
+
+    fn value(&self) -> Value {
+        if let Some((bytes, display)) = &self.bytes
+            && self.field.text == *display
+        {
+            Value::Bytes(bytes.clone())
+        } else {
+            Value::String(self.field.text.clone())
+        }
+    }
+}
+
+struct BindingInput {
+    words: Vec<CommandWord>,
+    selected: usize,
+    chord: bool,
+    inherit: bool,
+}
+
+impl BindingInput {
+    fn new(value: &Value) -> Self {
+        let mut words = match record_field(value, "command") {
+            Some(Value::Vector(words)) => words.iter().map(CommandWord::from_value).collect(),
+            _ => Vec::new(),
+        };
+        if words.is_empty() {
+            words.push(CommandWord::text(String::new()));
+        }
+        Self {
+            words,
+            selected: 0,
+            chord: record_field(value, "chord") == Some(&Value::Bool(true)),
+            inherit: false,
+        }
+    }
+
+    fn value(&self) -> Result<Value, String> {
+        if self.inherit {
+            return Ok(flag("inherit"));
+        }
+        let words: Vec<_> = self.words.iter().map(CommandWord::value).collect();
+        if words[0] == Value::String(String::new()) {
+            return Err("Enter a command or choose an editor action".into());
+        }
+        Ok(Value::Dict(vec![
+            ("command".into(), Value::Vector(words)),
+            ("chord".into(), Value::Bool(self.chord)),
+        ]))
+    }
+
+    fn handle(&mut self, key: &Event) -> bool {
+        if *key == Event::Ctrl(b'r') {
+            self.inherit = !self.inherit;
+        } else if self.inherit {
+            return false;
+        } else {
+            match key {
+                Event::Ctrl(b't') => self.chord = !self.chord,
+                Event::Ctrl(b'o') => {
+                    self.selected += 1;
+                    self.words
+                        .insert(self.selected, CommandWord::text(String::new()));
+                }
+                Event::Ctrl(b'k') if self.selected > 0 => {
+                    self.words.remove(self.selected);
+                    self.selected -= 1;
+                }
+                Event::Tab | Event::Down | Event::Ctrl(b'n') => {
+                    self.selected = move_index(self.selected, 1, self.words.len());
+                }
+                Event::BackTab | Event::Up | Event::Ctrl(b'p') => {
+                    self.selected = move_index(self.selected, -1, self.words.len());
+                }
+                _ => return self.words[self.selected].field.handle(key),
+            }
+        }
+        true
+    }
 }
 
 impl Pending {
@@ -210,7 +341,20 @@ impl Pending {
     }
 
     fn new(row: &PreferenceRow, scope: Scope) -> Self {
-        let input = if let Value::Bool(_) = row.effective {
+        let input = if row.id.starts_with("binding.") {
+            let mut binding = BindingInput::new(&row.effective);
+            binding.inherit = row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("inherit"));
+            Input::Binding(binding)
+        } else if row.id.starts_with("abbreviation.") {
+            let expansion = match &row.effective {
+                Value::String(expansion) => expansion.clone(),
+                _ => String::new(),
+            };
+            Input::Abbreviation {
+                expansion: Field::new(expansion),
+                remove: row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("remove")),
+            }
+        } else if let Value::Bool(_) = row.effective {
             Input::Choices {
                 values: vec![Value::Bool(false), Value::Bool(true)],
                 selected: usize::from(row.effective == Value::Bool(true)),
@@ -313,13 +457,22 @@ impl Pending {
                 }
             }
             Input::Text(field) => data::parse("rcrs", field.text.as_bytes()),
+            Input::Binding(binding) => binding.value(),
+            Input::Abbreviation { expansion, remove } => Ok(if *remove {
+                flag("remove")
+            } else {
+                Value::String(expansion.text.clone())
+            }),
         }
     }
 
     fn literal(&self) -> bool {
         matches!(
             self.input,
-            Input::Text(_) | Input::Choices { query: Some(_), .. }
+            Input::Text(_)
+                | Input::Choices { query: Some(_), .. }
+                | Input::Binding(_)
+                | Input::Abbreviation { .. }
         )
     }
 
@@ -344,6 +497,15 @@ impl Pending {
     fn field_key(&mut self, key: &Event) -> bool {
         match &mut self.input {
             Input::Text(field) => field.handle(key),
+            Input::Binding(binding) => binding.handle(key),
+            Input::Abbreviation { expansion, remove } => {
+                if *key == Event::Ctrl(b'r') {
+                    *remove = !*remove;
+                    true
+                } else {
+                    !*remove && expansion.handle(key)
+                }
+            }
             Input::Choices {
                 values,
                 selected,
@@ -365,6 +527,42 @@ impl Pending {
     }
 
     fn search_choices(&mut self, hooks: &mut dyn PreferencesHooks) {
+        if let Input::Binding(binding) = &mut self.input {
+            let map = self
+                .id
+                .strip_prefix("binding.")
+                .and_then(|tail| tail.split_once('.'))
+                .and_then(|(map, _)| BindingMap::parse(OsStr::new(map)).ok());
+            let choices = ACTIONS
+                .iter()
+                .filter_map(|(name, description)| {
+                    let action = EditorAction::parse(OsStr::new(name))?;
+                    action.maps().contains(&map?).then(|| Choice {
+                        value: (*name).into(),
+                        display: (*name).into(),
+                        description: Some((*description).into()),
+                        group: None,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let valid = choices
+                .iter()
+                .map(|choice| choice.value.clone())
+                .collect::<Vec<_>>();
+            match hooks.choose_preference_value("picker.preferences.binding-action", choices, "") {
+                Ok(Some(name)) if valid.contains(&name) => {
+                    binding.words =
+                        vec![CommandWord::text("editor".into()), CommandWord::text(name)];
+                    binding.selected = 0;
+                    binding.inherit = false;
+                    self.error = None;
+                }
+                Ok(Some(_)) => self.error = Some("Unknown editor action".into()),
+                Ok(None) => (),
+                Err(error) => self.error = Some(error.to_string()),
+            }
+            return;
+        }
         let context = self.picker_context();
         let Input::Choices {
             values,
@@ -441,6 +639,47 @@ struct Undo {
     local_changed: bool,
 }
 
+enum AddEntry {
+    Map {
+        selected: usize,
+    },
+    Capture {
+        map: BindingMap,
+        keys: Vec<String>,
+        error: Option<String>,
+    },
+    KeySpelling {
+        map: BindingMap,
+        field: Field,
+        error: Option<String>,
+    },
+    Abbreviation {
+        field: Field,
+        error: Option<String>,
+    },
+}
+
+impl AddEntry {
+    fn new(group: &str) -> Option<Self> {
+        match group {
+            "bindings" => Some(Self::Map { selected: 0 }),
+            "abbreviations" => Some(Self::Abbreviation {
+                field: Field::new(String::new()),
+                error: None,
+            }),
+            _ => None,
+        }
+    }
+
+    fn binding_id(map: BindingMap, keys: &str) -> Result<String, String> {
+        Ok(format!(
+            "binding.{}.{}",
+            map.name(),
+            Bindings::canonical_keys(keys)?
+        ))
+    }
+}
+
 enum Overlay {
     Main,
     Actions {
@@ -450,6 +689,7 @@ enum Overlay {
         expected: Option<Value>,
     },
     Edit(Pending),
+    Add(AddEntry),
     Conflict {
         pending: Pending,
         latest: Option<Value>,
@@ -492,15 +732,15 @@ impl Browser {
             undo: None,
         };
         if let Some(start) = start {
-            if let Some(row) = rows.iter().find(|row| row.id.eq_ignore_ascii_case(start)) {
+            if let Some(row) = start_row(rows, start) {
                 browser.category.clone_from(&row.group);
                 browser.selected = Some(row.id.clone());
-            } else if let Some(row) = rows
+            } else if let Some(group) = Self::categories(rows)
                 .iter()
-                .find(|row| row.group.eq_ignore_ascii_case(start))
+                .find(|group| group.eq_ignore_ascii_case(start))
             {
-                browser.category.clone_from(&row.group);
-            } else if !start.eq_ignore_ascii_case("all") {
+                browser.category = (*group).into();
+            } else {
                 browser.query = Field::new(start.into());
             }
         }
@@ -513,6 +753,11 @@ impl Browser {
         for row in rows {
             if !groups.contains(&row.group.as_str()) {
                 groups.push(&row.group);
+            }
+        }
+        for group in ["bindings", "abbreviations"] {
+            if !groups.contains(&group) {
+                groups.push(group);
             }
         }
         groups
@@ -571,8 +816,24 @@ impl Browser {
         match &self.overlay {
             Overlay::Main => self.pane == Pane::Search,
             Overlay::Edit(pending) => pending.literal(),
+            Overlay::Add(AddEntry::KeySpelling { .. } | AddEntry::Abbreviation { .. }) => true,
             _ => false,
         }
+    }
+
+    fn raw_input(&self) -> bool {
+        matches!(
+            &self.overlay,
+            Overlay::Add(_)
+                | Overlay::Edit(Pending {
+                    input: Input::Binding(_) | Input::Abbreviation { .. },
+                    ..
+                })
+        )
+    }
+
+    fn capturing(&self) -> bool {
+        matches!(self.overlay, Overlay::Add(AddEntry::Capture { .. }))
     }
 
     fn select_category(&mut self, category: &str, rows: &[PreferenceRow]) {
@@ -690,7 +951,16 @@ impl Browser {
     }
 
     fn submit(&mut self, mut pending: Pending, hooks: &mut dyn PreferencesHooks) -> Overlay {
-        let rows = hooks.rows();
+        let mut rows = hooks.rows();
+        if !rows.iter().any(|row| row.id == pending.id)
+            && matches!(
+                pending.input,
+                Input::Binding(_) | Input::Abbreviation { .. }
+            )
+            && let Ok(row) = hooks.ensure_entry(&pending.id)
+        {
+            rows.push(row);
+        }
         let Some(row) = rows.iter().find(|row| row.id == pending.id) else {
             pending.error = Some("This preference is unavailable".into());
             return Overlay::Edit(pending);
@@ -740,6 +1010,92 @@ impl Browser {
             Overlay::Edit(Pending::new(row, scope))
         } else {
             Overlay::Help
+        }
+    }
+
+    fn add_entry(
+        &mut self,
+        mut add: AddEntry,
+        key: &Event,
+        step: Option<isize>,
+        hooks: &mut dyn PreferencesHooks,
+    ) -> Overlay {
+        if *key == Event::Escape {
+            return Overlay::Main;
+        }
+        let (id, error) = match &mut add {
+            AddEntry::Map { selected } => {
+                if let Some(step) = step {
+                    *selected = move_index(*selected, step, BindingMap::ALL.len());
+                } else if *key == Event::Enter {
+                    return Overlay::Add(AddEntry::Capture {
+                        map: BindingMap::ALL[*selected],
+                        keys: Vec::new(),
+                        error: None,
+                    });
+                } else if *key == Event::Ctrl(b't') {
+                    return Overlay::Add(AddEntry::KeySpelling {
+                        map: BindingMap::ALL[*selected],
+                        field: Field::new(String::new()),
+                        error: None,
+                    });
+                }
+                return Overlay::Add(add);
+            }
+            AddEntry::Capture { map, keys, error } => {
+                if *key != Event::Ctrl(b'g') {
+                    if let Some(name) = capture_key_name(key) {
+                        keys.push(name);
+                        *error = None;
+                    } else {
+                        *error = Some(
+                            "Unsupported key. Enter key names using the spelling option.".into(),
+                        );
+                    }
+                    return Overlay::Add(add);
+                }
+                (AddEntry::binding_id(*map, &keys.join(" ")), error)
+            }
+            AddEntry::KeySpelling { map, field, error } => {
+                if *key != Event::Enter {
+                    if field.handle(key) {
+                        *error = None;
+                    }
+                    return Overlay::Add(add);
+                }
+                (AddEntry::binding_id(*map, &field.text), error)
+            }
+            AddEntry::Abbreviation { field, error } => {
+                if *key != Event::Enter {
+                    if field.handle(key) {
+                        *error = None;
+                    }
+                    return Overlay::Add(add);
+                }
+                let id = if field.text.is_empty() {
+                    Err("Enter an abbreviation trigger".into())
+                } else {
+                    Ok(format!("abbreviation.{}", field.text))
+                };
+                (id, error)
+            }
+        };
+        match id.and_then(|id| hooks.ensure_entry(&id)) {
+            Ok(row) if row.writable => {
+                self.category.clone_from(&row.group);
+                self.selected = Some(row.id.clone());
+                self.query = Field::new(String::new());
+                self.pane = Pane::Settings;
+                self.open_edit(&row, Scope::default_for(hooks.persistent()))
+            }
+            Ok(_) => {
+                *error = Some("This entry cannot be edited".into());
+                Overlay::Add(add)
+            }
+            Err(message) => {
+                *error = Some(message);
+                Overlay::Add(add)
+            }
         }
     }
 
@@ -847,8 +1203,15 @@ impl Browser {
                             } else {
                                 Overlay::Details
                             });
+                        } else if let Some(add) = AddEntry::new(&self.category) {
+                            return self.set_overlay(Overlay::Add(add));
                         }
                     }
+                } else if key == Event::Text("n".into())
+                    && self.pane != Pane::Search
+                    && let Some(add) = AddEntry::new(&self.category)
+                {
+                    return self.set_overlay(Overlay::Add(add));
                 } else if key == Event::Text("/".into()) {
                     command = Command::Search;
                 } else if key == Event::Text("q".into()) {
@@ -982,6 +1345,9 @@ impl Browser {
                     if key == Event::Ctrl(b'l') {
                         pending.scope = Scope::Local;
                         pending.error = None;
+                    } else if key == Event::Ctrl(b'y') && matches!(pending.input, Input::Binding(_))
+                    {
+                        command = Command::SearchValue;
                     } else if !(action && matches!(key, Event::Text(_))) && pending.field_key(&key)
                     {
                         pending.error = None;
@@ -1003,6 +1369,7 @@ impl Browser {
                     Overlay::Edit(pending)
                 }
             }
+            Overlay::Add(add) => self.add_entry(add, &key, step, hooks),
             Overlay::Conflict {
                 mut pending,
                 latest,
@@ -1044,6 +1411,12 @@ impl Browser {
     }
 }
 
+fn start_row<'a>(rows: &'a [PreferenceRow], id: &str) -> Option<&'a PreferenceRow> {
+    rows.iter()
+        .find(|row| row.id == id)
+        .or_else(|| rows.iter().find(|row| row.id.eq_ignore_ascii_case(id)))
+}
+
 fn move_index(current: usize, step: isize, count: usize) -> usize {
     current
         .saturating_add_signed(step)
@@ -1057,9 +1430,42 @@ fn value_label(value: &Value) -> String {
         Value::String(text) if text.is_empty() => "\"\"".into(),
         Value::String(text) | Value::Number(text) => text.clone(),
         Value::Dict(fields) if matches!(fields.as_slice(), [(key, Value::Bool(true))] if key == "inherit") => {
-            "inherit (parent route)".into()
+            "Inherited".into()
+        }
+        Value::Dict(fields) if matches!(fields.as_slice(), [(key, Value::Bool(true))] if key == "remove") => {
+            "Removed".into()
+        }
+        Value::Dict(_) if matches!(record_field(value, "command"), Some(Value::Vector(_))) => {
+            let Some(Value::Vector(words)) = record_field(value, "command") else {
+                unreachable!()
+            };
+            let command = words
+                .iter()
+                .map(|word| match word {
+                    Value::String(text)
+                        if !text.is_empty() && !text.chars().any(char::is_whitespace) =>
+                    {
+                        text.clone()
+                    }
+                    _ => data::encode("rcrs", word).unwrap_or_else(|_| format!("{word:?}")),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if record_field(value, "chord") == Some(&Value::Bool(true)) {
+                format!("{command} [chord]")
+            } else {
+                command
+            }
         }
         _ => data::encode("rcrs", value).unwrap_or_else(|_| format!("{value:?}")),
+    }
+}
+
+fn category_label(group: &str) -> &str {
+    match group {
+        "bindings" => "Key bindings",
+        "abbreviations" => "Abbreviations",
+        _ => group,
     }
 }
 
@@ -1184,6 +1590,7 @@ fn frame(
     let back = shortcuts.hint(Cancel, "escape", "Back");
     let search = shortcuts.hint(BrowserSearch, "/", "Search");
     let actions = shortcuts.hint(PreferencesActions, "a", "Actions");
+    let add = shortcuts.hint(PreferencesAdd, "n", "Add");
     let pane = shortcuts.hint(PreferencesNextPane, "tab", "Pane");
     let help = shortcuts.hint(PreferencesHelp, "?", "Help");
     let scope = if hooks.persistent() {
@@ -1231,14 +1638,19 @@ fn frame(
                     "{} Category: {}",
                     if category_focus { ">" } else { " " },
                     if browser.query.text.is_empty() {
-                        category
+                        category_label(category)
                     } else {
                         "All (search)"
                     }
                 ));
             }
             let header_size = lines.len();
-            let footer = format!("{search}  {pane}  {enter}  {actions}  {help}  {back}");
+            let add_hint = if matches!(category, "bindings" | "abbreviations") {
+                format!("  {add}")
+            } else {
+                String::new()
+            };
+            let footer = format!("{search}  {pane}  {enter}{add_hint}  {actions}  {help}  {back}");
             let footer_size = if columns < 66 { 2 } else { 1 };
             let detail_size = if height >= 16 {
                 6
@@ -1279,7 +1691,7 @@ fn frame(
                                 } else {
                                     "  "
                                 };
-                                format!("{prefix}{}", categories[index])
+                                format!("{prefix}{}", category_label(categories[index]))
                             });
                     let mut label = fit(&category, sidebar_width - 1);
                     label.push_str(&" ".repeat(sidebar_width.saturating_sub(label.width())));
@@ -1317,7 +1729,13 @@ fn frame(
                         fit(&suffix, suffix_size)
                     )
                 } else if matched.is_empty() && line == 0 {
-                    "No matches · Edit search".into()
+                    if matches!(category, "bindings" | "abbreviations")
+                        && browser.query.text.is_empty()
+                    {
+                        format!("No entries · {add}")
+                    } else {
+                        "No matches · Edit search".into()
+                    }
                 } else {
                     String::new()
                 };
@@ -1370,7 +1788,7 @@ fn frame(
                 lines.push(status);
             }
             if columns < 66 {
-                lines.push(format!("{search}  {pane}  {enter}"));
+                lines.push(format!("{search}  {pane}  {enter}{add_hint}"));
                 lines.push(format!("{actions}  {help}  {back}"));
             } else {
                 lines.push(footer);
@@ -1424,15 +1842,65 @@ fn frame(
             lines.push(pending.scope.label().into());
             if let Some(row) = row {
                 lines.push(format!(
-                    "Current: {}   Saved: {}",
+                    "Current ({}): {}   Saved: {}",
+                    source(row),
                     value_label(&row.effective),
                     optional(&row.saved)
                 ));
+                if matches!(
+                    pending.input,
+                    Input::Binding(_) | Input::Abbreviation { .. }
+                ) {
+                    lines.push(format!("Startup: {}", value_label(&row.startup)));
+                }
             }
             let error_rows = usize::from(pending.error.is_some());
             let choice_editor = matches!(pending.input, Input::Choices { .. });
             let footer_rows = 1 + usize::from(choice_editor && columns < 90);
             match &pending.input {
+                Input::Binding(binding) => {
+                    lines.push(if binding.inherit {
+                        "Revert to inherited binding (preset or legacy)".into()
+                    } else {
+                        format!("Chord: {}", if binding.chord { "On" } else { "Off" })
+                    });
+                    let start = lines.len();
+                    if binding.inherit {
+                        cursor = (start - 1, 0);
+                    } else {
+                        let room = height.saturating_sub(start + error_rows + 3).max(1);
+                        let visible = window(binding.selected, binding.words.len(), room);
+                        let mut word_cursor = (start, 0);
+                        for index in visible {
+                            let word = &binding.words[index];
+                            let marked = if binding.selected == index { ">" } else { " " };
+                            let prefix = if index == 0 {
+                                format!("{marked} Command: ")
+                            } else {
+                                format!("{marked} Arg {index}: ")
+                            };
+                            let (text, col) = word.field.render(&prefix, columns);
+                            if index == binding.selected {
+                                word_cursor = (lines.len(), col);
+                            }
+                            lines.push(text);
+                        }
+                        cursor = word_cursor;
+                    }
+                    lines.push("Ctrl-Y Editor action   Ctrl-T Chord   Ctrl-R Inherit".into());
+                    lines.push("Tab/↑/↓ Word   Ctrl-O Add arg   Ctrl-K Remove arg".into());
+                }
+                Input::Abbreviation { expansion, remove } => {
+                    if *remove {
+                        cursor = (lines.len(), 0);
+                        lines.push("Remove this abbreviation".into());
+                    } else {
+                        let (text, column) = expansion.render("Expansion: ", columns);
+                        cursor = (lines.len(), column);
+                        lines.push(text);
+                    }
+                    lines.push("Ctrl-U Clear   Ctrl-R Remove / Edit".into());
+                }
                 Input::Text(field) => {
                     let (text, column) = field.render("Value: ", columns);
                     cursor = (lines.len(), column);
@@ -1495,10 +1963,63 @@ fn frame(
                 lines.push(format!("{enter}  {back}{local}"));
             } else if choice_editor {
                 lines.push(format!("↑/↓ Choose  {search}  {enter}  {back}{local}"));
+            } else if matches!(
+                pending.input,
+                Input::Binding(_) | Input::Abbreviation { .. }
+            ) {
+                lines.push(format!(
+                    "Enter {}  Escape Back{local}",
+                    if pending.scope == Scope::Saved {
+                        "Save"
+                    } else {
+                        "Apply"
+                    }
+                ));
             } else {
                 lines.push(format!("{enter}  {back}{local}"));
             }
         }
+        Overlay::Add(add) => match add {
+            AddEntry::Map { selected } => {
+                lines.push("Add a key binding · Choose keymap".into());
+                let options = BindingMap::ALL.map(|map| map.name().to_owned());
+                let position =
+                    selected_list(&mut lines, &options, *selected, height.saturating_sub(2));
+                cursor = (position, 0);
+                lines.push("Enter Capture keys   Ctrl-T Type keys   Escape Back".into());
+            }
+            AddEntry::Capture { map, keys, error } => {
+                lines.push(format!("Add a key binding · {}", map.name()));
+                lines.push("Press the key or sequence to bind.".into());
+                cursor = (lines.len(), 0);
+                lines.push(format!("Keys: {}", keys.join(" ")));
+                if let Some(error) = error {
+                    lines.push(error.clone());
+                }
+                lines.push("Ctrl-G Finish   Escape Back   Ctrl-C Close   Ctrl-Z Suspend".into());
+            }
+            AddEntry::KeySpelling { map, field, error } => {
+                lines.push(format!("Add a key binding · {}", map.name()));
+                let (text, column) = field.render("Keys: ", columns);
+                cursor = (lines.len(), column);
+                lines.push(text);
+                lines.push("Key names separated by spaces, e.g. ctrl-x ctrl-e".into());
+                if let Some(error) = error {
+                    lines.push(error.clone());
+                }
+                lines.push("Enter Continue   Escape Back".into());
+            }
+            AddEntry::Abbreviation { field, error } => {
+                lines.push("Add an abbreviation".into());
+                let (text, column) = field.render("Trigger: ", columns);
+                cursor = (lines.len(), column);
+                lines.push(text);
+                if let Some(error) = error {
+                    lines.push(error.clone());
+                }
+                lines.push("Enter Continue   Escape Back".into());
+            }
+        },
         Overlay::Conflict {
             pending,
             latest,
@@ -1535,6 +2056,9 @@ fn frame(
             lines.push("Up/Down or Ctrl-P/N Move".into());
             lines.push(format!("{enter} Edit or toggle a preference"));
             lines.push(format!("{actions} Scope, reset, undo and documentation"));
+            lines.push(format!(
+                "{add} Add a key binding or abbreviation in its category"
+            ));
             lines.push("Ctrl-C Close   Ctrl-Z Suspend".into());
             lines.push(format!("{back}   {help}"));
             cursor = (0, 0);
@@ -1582,6 +2106,7 @@ fn action_key(action: EditorAction) -> Option<Event> {
         SearchBackwardDelete => Event::Backspace,
         Cancel => Event::Escape,
         PreferencesActions => Event::Text("a".into()),
+        PreferencesAdd => Event::Text("n".into()),
         PreferencesNextPane => Event::Tab,
         PreferencesPreviousPane => Event::BackTab,
         PreferencesToggle => Event::Text(" ".into()),
@@ -1599,9 +2124,7 @@ pub fn browse_preferences(hooks: &mut dyn PreferencesHooks, start: Option<&str>)
     let rows = hooks.rows();
     let mut browser = Browser::new(&rows, start);
     if let Some(start) = start
-        && let Some(row) = rows
-            .iter()
-            .find(|row| row.id.eq_ignore_ascii_case(start) && row.writable)
+        && let Some(row) = start_row(&rows, start).filter(|row| row.writable)
     {
         let scope = if hooks.persistent() {
             Scope::Saved
@@ -1618,14 +2141,22 @@ pub fn browse_preferences(hooks: &mut dyn PreferencesHooks, start: Option<&str>)
                 &mut output,
                 frame(&browser, &rows, hooks, terminal.viewport()),
             )?;
-            let (event, action) = match input.read_text(
-                &terminal,
-                &mut output,
-                &mut display,
-                BindingMap::PreferencesBrowser,
-                Some(hooks),
-                browser.literal(),
-            )? {
+            let next_event = if browser.raw_input() {
+                // Captured events must reach the editor before any keymap can
+                // dispatch them as browser actions or run bound commands.
+                input = BrowserInput::default();
+                BrowserEvent::Key(terminal.read_event()?)
+            } else {
+                input.read_text(
+                    &terminal,
+                    &mut output,
+                    &mut display,
+                    BindingMap::PreferencesBrowser,
+                    Some(hooks),
+                    browser.literal(),
+                )?
+            };
+            let (event, action) = match next_event {
                 BrowserEvent::Exited => return Ok(()),
                 BrowserEvent::Key(key) => (key, false),
                 BrowserEvent::Action(action) => match action_key(action) {
@@ -1633,7 +2164,9 @@ pub fn browse_preferences(hooks: &mut dyn PreferencesHooks, start: Option<&str>)
                     None => continue,
                 },
             };
-            if matches!(event, Event::Interrupt | Event::End | Event::Ctrl(b'd')) {
+            if matches!(event, Event::Interrupt | Event::End)
+                || (event == Event::Ctrl(b'd') && !browser.capturing())
+            {
                 return Ok(());
             }
             if event == Event::Ctrl(b'z') {
@@ -1941,6 +2474,84 @@ mod tests {
                 matches!(&hooks.edits[..], [PreferenceEdit::Set(setting_id, value, None)] if setting_id == id && *value == selected)
             );
         }
+    }
+
+    #[test]
+    fn binding_action_picker_previews_a_typed_command_before_saving() {
+        let id = "binding.emacs.ctrl-o";
+        let setting = row(id, "emacs.ctrl-o", flag("inherit"));
+        let rows = vec![setting];
+        let mut hooks = TestHooks {
+            rows: rows.clone(),
+            picker_result: Some(Ok(Some("backward-char".into()))),
+            ..TestHooks::default()
+        };
+        let mut browser = Browser::new(&rows, None);
+        browser.reveal(id, &rows, true);
+        assert!(matches!(
+            browser.handle(Event::Ctrl(b'y'), &rows, &mut hooks, false),
+            Command::SearchValue
+        ));
+        let Overlay::Edit(pending) = &mut browser.overlay else {
+            panic!("expected binding editor")
+        };
+        pending.search_choices(&mut hooks);
+        assert_eq!(
+            hooks.picker_context.as_deref(),
+            Some("picker.preferences.binding-action")
+        );
+        let value = Value::Dict(vec![
+            (
+                "command".into(),
+                Value::Vector(vec![
+                    Value::String("editor".into()),
+                    Value::String("backward-char".into()),
+                ]),
+            ),
+            ("chord".into(), Value::Bool(false)),
+        ]);
+        assert_eq!(pending.value().unwrap(), value);
+        assert!(hooks.edits.is_empty());
+        browser.handle(Event::Enter, &rows, &mut hooks, false);
+        assert!(
+            matches!(&hooks.edits[..], [PreferenceEdit::Set(key, saved, None)] if key == id && *saved == value)
+        );
+    }
+
+    #[test]
+    fn collection_editor_preserves_explicit_removal_and_case_sensitive_ids() {
+        let mut removed = row("abbreviation.HI", "HI", flag("remove"));
+        removed.saved = Some(flag("remove"));
+        let new = row("abbreviation.hi", "hi", flag("remove"));
+        let rows = vec![removed.clone(), new.clone()];
+        assert_eq!(start_row(&rows, "abbreviation.hi").unwrap().id, new.id);
+        assert_eq!(
+            Pending::new(&removed, Scope::Saved).value().unwrap(),
+            flag("remove")
+        );
+        assert_eq!(
+            Pending::new(&new, Scope::Saved).value().unwrap(),
+            Value::String(String::new())
+        );
+        let mut inherited = row(
+            "binding.emacs.ctrl-b",
+            "emacs.ctrl-b",
+            Value::Dict(vec![
+                (
+                    "command".into(),
+                    Value::Vector(vec![
+                        Value::String("editor".into()),
+                        Value::String("backward-char".into()),
+                    ]),
+                ),
+                ("chord".into(), Value::Bool(false)),
+            ]),
+        );
+        inherited.local = Some(flag("inherit"));
+        assert_eq!(
+            Pending::new(&inherited, Scope::Local).value().unwrap(),
+            flag("inherit")
+        );
     }
 
     #[test]

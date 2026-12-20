@@ -1,9 +1,9 @@
 # Live configuration
 
 The nine initial live settings, individual menu routes, single-file
-persistence, atomic multi-setting transactions, and synchronization are
-implemented. Key binding and abbreviation collections and further setting
-adapters remain proposed. Make rcrs preferences behave like desktop
+persistence, atomic multi-setting transactions, synchronization, and individual
+key binding and abbreviation edits are implemented. Further setting adapters
+remain proposed. Make rcrs preferences behave like desktop
 application preferences. A change applies to the running shell, can be saved for future
 sessions, and can reach the other rcrs terminals already open. The terminal
 preferences editor and a possible graphical editor will use the same service.
@@ -317,9 +317,29 @@ commands change the current terminal. Frontend definitions and callbacks
 are still provided by rc. A saved reference to an unavailable frontend stays
 pending until the definition is available in that shell.
 
-Add other session settings incrementally. Bindings and
-abbreviations need collection-aware adapters for adding, changing, and
-resetting individual entries without overwriting unrelated customizations.
+Manage individual bindings through `binding.MAP.KEYS` and abbreviations
+through `abbreviation.TRIGGER`.
+
+```rc
+config set 'binding.emacs.ctrl-x ctrl-e' {{command (editor edit-buffer) chord false}}
+config set abbreviation.gco 'git checkout'
+```
+
+Binding keys use canonical spelling from the binding registry. A binding
+value stores the command argument list and whether the sequence is a timed
+chord. An explicit `inherit` value removes the user override, revealing the
+legacy or preset binding. The typed saved form is `{{ inherit true }}`.
+The abbreviation value is literal command text, with `{{ remove true }}`
+explicitly suppressing a trigger inherited from startup. `config reset`
+restores the individual entry's startup behavior. Each setting can be saved,
+tried locally, followed, or included in a multi-setting transaction.
+
+Validate binding changes through the existing binding registry before
+persisting or applying a change. Preserve command argument boundaries and
+reserved recovery keys. Abbreviation edits preserve all unrelated pairs in
+the legacy association list.
+
+Add other session settings incrementally.
 The `prompt` strings, external editor selection, and picker preferences are
 also candidates for live adapters. Environment strings and lists such as
 `path`, `cdpath`, `home`, and `ifs` remain ordinary programmable shell state

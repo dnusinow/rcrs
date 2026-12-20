@@ -1,14 +1,17 @@
 //! Session-owned preferences. The shell, theme and completion registries retain
 //! their effective values; this controller records provenance and resolves changes.
+use super::keymap::KeymapConfig;
 use crate::config::{PreferenceChange, Profile, parse_profile, save_preferences_checked};
 use rcrs::completion::{Candidate, Context, Position, Registry};
 use rcrs::core::{Argument, Shell};
 use rcrs::data::Value;
-use rcrs::editor::{MenuRegistry, PreferenceEdit, PreferenceRow};
+use rcrs::editor::{BindingMap, Bindings, MenuRegistry, PreferenceEdit, PreferenceRow};
 use rcrs::themes::ThemeManager;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -23,6 +26,8 @@ enum Kind<'a> {
     Enum(&'static [&'static str]),
     Bool,
     PositiveInteger,
+    Binding(BindingMap, &'a str),
+    Abbreviation(&'a str),
 }
 
 #[derive(Clone, Copy)]
@@ -131,6 +136,10 @@ const LAUNCH_IDS: &[&str] = &[
     "appearance.color",
 ];
 
+const BINDING_PREFIX: &str = "binding.";
+const ABBREVIATION_PREFIX: &str = "abbreviation.";
+const ABBREVIATIONS: &[u8] = b"rcrs_abbreviations";
+
 const ROUTE_PREFIX: &str = "menu.route.";
 const COMMON_ROUTE_IDS: &[&str] = &[
     "menu.route.default",
@@ -152,10 +161,26 @@ const COMMON_ROUTE_IDS: &[&str] = &[
     "menu.route.picker.preferences.theme",
     "menu.route.picker.preferences.enum",
     "menu.route.picker.preferences.menu",
+    "menu.route.picker.preferences.binding-action",
 ];
 
 pub(super) fn preference_ids() -> impl Iterator<Item = &'static str> {
     writable_preference_ids().chain(LAUNCH_IDS.iter().copied())
+}
+
+pub(super) fn preference_groups() -> impl Iterator<Item = &'static str> {
+    [
+        "appearance",
+        "editor",
+        "completion",
+        "history",
+        "navigation",
+        "menu",
+        "system",
+        "bindings",
+        "abbreviations",
+    ]
+    .into_iter()
 }
 
 pub(super) fn writable_preference_ids() -> impl Iterator<Item = &'static str> {
@@ -208,6 +233,49 @@ fn setting(id: &str) -> Result<Setting<'_>, String> {
             kind: Kind::Route(context),
         });
     }
+    if let Some(rest) = id.strip_prefix(BINDING_PREFIX) {
+        let (map, keys) = rest.split_once('.').ok_or("expected binding.MAP.KEYS")?;
+        let map = BindingMap::parse(OsStr::new(map))?;
+        let canonical = Bindings::canonical_keys(keys)?;
+        if canonical != keys {
+            return Err(format!(
+                "use the canonical preference ID binding.{}.{canonical}",
+                map.name()
+            ));
+        }
+        return Ok(Setting {
+            id,
+            group: "bindings",
+            label: rest,
+            legacy: "bind / rcrs_bindings",
+            description: "Change this key sequence's command or inherit its legacy or preset binding.",
+            variable: None,
+            kind: Kind::Binding(map, keys),
+        });
+    }
+    if let Some(trigger) = id.strip_prefix(ABBREVIATION_PREFIX) {
+        if trigger.contains('\0')
+            || rcrs::core::syntax::command_literal_at_end(
+                trigger,
+                trigger.len(),
+                rcrs::core::Dialect::Plan9Port,
+                true,
+            ) != Some(0..trigger.len())
+        {
+            return Err(format!(
+                "invalid abbreviation trigger {trigger:?}; expected a bare command word"
+            ));
+        }
+        return Ok(Setting {
+            id,
+            group: "abbreviations",
+            label: trigger,
+            legacy: "rcrs_abbreviations",
+            description: "Expand this command abbreviation into literal shell input.",
+            variable: None,
+            kind: Kind::Abbreviation(trigger),
+        });
+    }
     SETTINGS
         .iter()
         .find(|setting| setting.id == id)
@@ -235,6 +303,114 @@ fn inherit_flag(value: &Value) -> Option<&Value> {
     }
 }
 
+fn remove() -> Value {
+    Value::Dict(vec![("remove".into(), Value::Bool(true))])
+}
+
+fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    let Value::Dict(fields) = value else {
+        return None;
+    };
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+fn binding_value(command: &[OsString], chord: bool) -> Value {
+    Value::Dict(vec![
+        (
+            "command".into(),
+            Value::Vector(
+                command
+                    .iter()
+                    .map(|word| {
+                        word.to_str()
+                            .map_or_else(|| Value::Bytes(word.as_bytes().to_vec()), string)
+                    })
+                    .collect(),
+            ),
+        ),
+        ("chord".into(), Value::Bool(chord)),
+    ])
+}
+
+fn binding_words(value: &Value) -> Result<Option<(Vec<OsString>, bool)>, String> {
+    if is_inherit(value) {
+        return Ok(None);
+    }
+    let Value::Dict(fields) = value else {
+        return Err("expected a command vector and chord boolean, or inherit true".into());
+    };
+    let (Some(Value::Vector(command)), Some(Value::Bool(chord))) =
+        (field(value, "command"), field(value, "chord"))
+    else {
+        return Err("expected a command vector and chord boolean, or inherit true".into());
+    };
+    if fields.len() != 2 {
+        return Err("binding record expects exactly command and chord fields".into());
+    }
+    let command = command
+        .iter()
+        .map(|word| match word {
+            Value::String(word) => Ok(OsString::from(word)),
+            Value::Bytes(word) => Ok(OsString::from_vec(word.clone())),
+            _ => Err("binding command arguments must be words"),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if command.first().is_none_or(|word| word.is_empty())
+        || command.iter().any(|word| word.as_bytes().contains(&0))
+    {
+        return Err("binding needs a nonempty command and cannot contain NUL".into());
+    }
+    Ok(Some((command, *chord)))
+}
+
+fn abbreviation_value(shell: &Shell, trigger: &str) -> Value {
+    shell
+        .variable(ABBREVIATIONS)
+        .and_then(|words| {
+            words.as_chunks::<2>().0.iter().rev().find_map(|pair| {
+                (pair[0] == trigger)
+                    .then(|| pair[1].to_str())
+                    .flatten()
+                    .map(string)
+            })
+        })
+        .unwrap_or_else(remove)
+}
+
+fn apply_abbreviation(shell: &mut Shell, trigger: &str, value: &Value) {
+    let mut words = shell.variable(ABBREVIATIONS).unwrap_or_default();
+    let tail = (words.len() % 2 == 1).then(|| words.pop().unwrap());
+    if let Some(expansion) = text(value) {
+        if let Some(pair) = words
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .rev()
+            .find(|pair| pair[0] == trigger && pair[1].to_str().is_some())
+        {
+            pair[1] = expansion.into();
+        } else {
+            words.extend([trigger.into(), expansion.into()]);
+        }
+    } else {
+        words = words
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|pair| pair[0] != trigger)
+            .flat_map(|pair| pair.iter().cloned())
+            .collect();
+    }
+    words.extend(tail);
+    shell.set_variable_arguments(
+        ABBREVIATIONS,
+        Some(words.into_iter().map(Argument::Word).collect()),
+    );
+}
+
 fn string(value: &str) -> Value {
     Value::String(value.into())
 }
@@ -250,6 +426,9 @@ fn text(value: &Value) -> Option<&str> {
 fn display(value: &Value) -> String {
     if is_inherit(value) {
         return "inherit".into();
+    }
+    if *value == remove() {
+        return "(removed)".into();
     }
     text(value).map(str::to_owned).unwrap_or_else(|| {
         rcrs::data::encode("rcrs", value)
@@ -408,6 +587,8 @@ impl Setting<'_> {
             Kind::Theme | Kind::Enum(_) | Kind::Route(_) => "enum",
             Kind::Bool => "boolean",
             Kind::PositiveInteger => "integer",
+            Kind::Binding(_, _) => "binding",
+            Kind::Abbreviation(_) => "string",
         }
     }
 
@@ -419,7 +600,7 @@ impl Setting<'_> {
                 .collect(),
             Kind::Enum(choices) => choices.iter().map(|choice| string(choice)).collect(),
             Kind::Bool => vec![Value::Bool(false), Value::Bool(true)],
-            Kind::PositiveInteger => Vec::new(),
+            Kind::PositiveInteger | Kind::Binding(_, _) | Kind::Abbreviation(_) => Vec::new(),
         }
     }
 
@@ -429,7 +610,18 @@ impl Setting<'_> {
         themes: &ThemeManager,
         completions: &Registry,
         menus: &MenuRegistry,
+        bindings: &Bindings,
     ) -> Value {
+        match self.kind {
+            Kind::Binding(map, keys) => {
+                return bindings
+                    .explicit_binding(map, keys)
+                    .expect("registered key sequence")
+                    .map_or_else(inherit, |(command, chord)| binding_value(&command, chord));
+            }
+            Kind::Abbreviation(trigger) => return abbreviation_value(shell, trigger),
+            _ => {}
+        }
         if let Kind::Route(context) = self.kind {
             return menus.explicit_route(context).map_or_else(inherit, string);
         }
@@ -466,7 +658,35 @@ impl Setting<'_> {
         }
     }
 
+    fn effective(
+        &self,
+        shell: &Shell,
+        themes: &ThemeManager,
+        completions: &Registry,
+        menus: &MenuRegistry,
+        bindings: &Bindings,
+    ) -> Value {
+        if let Kind::Binding(map, keys) = self.kind
+            && let Ok(description) = bindings.describe(map, OsStr::new(keys))
+            && let Some(Value::Vector(command)) = field(&description, "command")
+        {
+            return Value::Dict(vec![
+                ("command".into(), Value::Vector(command.clone())),
+                (
+                    "chord".into(),
+                    Value::Bool(field(&description, "kind").and_then(text) == Some("chord")),
+                ),
+            ]);
+        }
+        self.read(shell, themes, completions, menus, bindings)
+    }
+
     fn validate(&self, value: &Value) -> Result<(), String> {
+        if let Kind::Binding(_, _) = self.kind {
+            return binding_words(value)
+                .map(|_| ())
+                .map_err(|error| format!("{}: {error}", self.id));
+        }
         let valid = match self.kind {
             Kind::Theme => text(value).is_some_and(ThemeManager::valid_name),
             Kind::Route(_) => {
@@ -475,6 +695,10 @@ impl Setting<'_> {
             }
             Kind::Enum(choices) => text(value).is_some_and(|name| choices.contains(&name)),
             Kind::Bool => matches!(value, Value::Bool(_)),
+            Kind::Binding(_, _) => unreachable!(),
+            Kind::Abbreviation(_) => {
+                *value == remove() || text(value).is_some_and(|word| !word.contains('\0'))
+            }
             Kind::PositiveInteger => {
                 matches!(value, Value::Number(number) if number.parse::<u32>().is_ok_and(|n| n > 0))
             }
@@ -488,6 +712,8 @@ impl Setting<'_> {
             Kind::Enum(choices) => choices.join(" or "),
             Kind::Bool => "true or false".into(),
             Kind::PositiveInteger => format!("a positive integer (at most {})", u32::MAX),
+            Kind::Binding(_, _) => unreachable!(),
+            Kind::Abbreviation(_) => "literal UTF-8 expansion or remove true".into(),
         };
         Err(format!("{} expects {expected}", self.id))
     }
@@ -522,7 +748,7 @@ impl Setting<'_> {
     fn parse_argument(&self, argument: &Argument) -> Result<Value, String> {
         let value = match argument {
             Argument::Value(value)
-                if matches!(self.kind, Kind::Route(_))
+                if matches!(self.kind, Kind::Route(_) | Kind::Binding(_, _))
                     && inherit_flag(value).is_some_and(|flag| text(flag) == Some("true")) =>
             {
                 inherit()
@@ -533,7 +759,7 @@ impl Setting<'_> {
                     .to_str()
                     .ok_or_else(|| format!("{}: expected UTF-8 value", self.id))?;
                 match self.kind {
-                    Kind::Route(_) if word == "inherit" => inherit(),
+                    Kind::Route(_) | Kind::Binding(_, _) if word == "inherit" => inherit(),
                     Kind::Route(_) | Kind::Theme | Kind::Enum(_) => string(word),
                     Kind::Bool if matches!(word, "true" | "1") => Value::Bool(true),
                     Kind::Bool if matches!(word, "false" | "0") => Value::Bool(false),
@@ -544,6 +770,37 @@ impl Setting<'_> {
                     _ => string(word),
                 }
             }
+        };
+        let value = match self.kind {
+            Kind::Binding(_, _) if !is_inherit(&value) => {
+                // Shell dictionary expressions project ordinary words into
+                // strings and single-item lists into one word.
+                match (field(&value, "command"), field(&value, "chord")) {
+                    (Some(command), Some(chord)) if matches!(&value, Value::Dict(fields) if fields.len() == 2) =>
+                    {
+                        let command = match command {
+                            Value::String(_) | Value::Bytes(_) => {
+                                Value::Vector(vec![command.clone()])
+                            }
+                            _ => command.clone(),
+                        };
+                        let chord = match text(chord) {
+                            Some("true") => Value::Bool(true),
+                            Some("false") => Value::Bool(false),
+                            _ => chord.clone(),
+                        };
+                        Value::Dict(vec![("command".into(), command), ("chord".into(), chord)])
+                    }
+                    _ => value,
+                }
+            }
+            Kind::Abbreviation(_)
+                if matches!(&value, Value::Dict(fields) if fields.len() == 1)
+                    && field(&value, "remove").and_then(text) == Some("true") =>
+            {
+                remove()
+            }
+            _ => value,
         };
         self.validate(&value)?;
         Ok(value)
@@ -557,6 +814,10 @@ impl Setting<'_> {
         completions: &mut Registry,
         menus: &mut MenuRegistry,
     ) {
+        if let Kind::Abbreviation(trigger) = self.kind {
+            apply_abbreviation(shell, trigger, value);
+            return;
+        }
         if let Kind::Route(context) = self.kind {
             menus
                 .set_route(context, text(value))
@@ -588,7 +849,10 @@ impl Setting<'_> {
 
 fn validate_profile(profile: &Profile) -> Result<(), String> {
     for (id, value) in &profile.values {
-        if id.starts_with(ROUTE_PREFIX) {
+        if id.starts_with(ROUTE_PREFIX)
+            || id.starts_with(BINDING_PREFIX)
+            || id.starts_with(ABBREVIATION_PREFIX)
+        {
             setting(id)?.validate(value)?;
         } else if let Ok(setting) = setting(id) {
             setting.validate(value)?;
@@ -597,13 +861,19 @@ fn validate_profile(profile: &Profile) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct Baseline {
     effective: Value,
+    resolved: Option<Value>,
     binding: Option<Vec<Argument>>,
     default: bool,
 }
 
 impl Baseline {
+    fn displayed(&self) -> &Value {
+        self.resolved.as_ref().unwrap_or(&self.effective)
+    }
+
     fn restore(
         &self,
         setting: &Setting<'_>,
@@ -611,10 +881,11 @@ impl Baseline {
         themes: &mut ThemeManager,
         completions: &mut Registry,
         menus: &mut MenuRegistry,
+        bindings: &Bindings,
     ) {
         if let Some(name) = setting.variable {
             shell.set_variable_arguments(name, self.binding.clone());
-        } else if setting.read(shell, themes, completions, menus) != self.effective {
+        } else if setting.read(shell, themes, completions, menus, bindings) != self.effective {
             setting.apply(&self.effective, shell, themes, completions, menus);
         }
     }
@@ -627,6 +898,7 @@ enum Source {
     Local,
 }
 
+#[derive(Clone)]
 struct State {
     startup: Baseline,
     saved: Option<Value>,
@@ -672,6 +944,7 @@ pub(super) struct Preferences {
     path: Option<PathBuf>,
     states: BTreeMap<String, State>,
     menus: Rc<RefCell<MenuRegistry>>,
+    keys: Rc<KeymapConfig>,
     launch: Vec<PreferenceRow>,
     startup_executable: Option<Vec<u8>>,
     executable_changed: bool,
@@ -704,12 +977,14 @@ impl Preferences {
         completions: &mut Registry,
         profile: Option<Profile>,
         menus: Rc<RefCell<MenuRegistry>>,
+        keys: Rc<KeymapConfig>,
     ) -> Self {
         let mut instance = Self {
             launch: launch_rows(path.as_deref(), shell),
             path,
             states: BTreeMap::new(),
             menus,
+            keys,
             startup_executable: profile.as_ref().map(|p| p.executable.clone()),
             executable_changed: false,
             block: None,
@@ -717,6 +992,9 @@ impl Preferences {
             observed: None,
             invalid: None,
         };
+        if let Err(error) = instance.keys.sync_legacy(shell) {
+            eprintln!("config: {error}");
+        }
         let ids = writable_preference_ids()
             .map(str::to_owned)
             .chain(
@@ -726,24 +1004,45 @@ impl Preferences {
                     .route_contexts()
                     .map(|context| format!("{ROUTE_PREFIX}{context}")),
             )
+            .chain(instance.live_collection_ids(shell))
             .collect::<BTreeSet<_>>();
         for id in ids {
             let setting = setting(&id).expect("registered preference");
-            let value = setting.read(shell, themes, completions, &instance.menus.borrow());
+            let value = setting.read(
+                shell,
+                themes,
+                completions,
+                &instance.menus.borrow(),
+                &instance.keys.bindings.borrow(),
+            );
             let binding = setting
                 .variable
                 .and_then(|name| shell.variable_arguments(name));
             let default = match setting.variable {
                 Some(_) => binding.is_none(),
                 None if matches!(setting.kind, Kind::Route(_)) => is_inherit(&value),
+                None if matches!(setting.kind, Kind::Binding(_, _)) => is_inherit(&value),
+                None if matches!(setting.kind, Kind::Abbreviation(_)) => value == remove(),
                 None if setting.id == "appearance.theme" => value == string("workbench"),
                 None => value == string("strict"),
+            };
+            let resolved = if let Kind::Binding(_, _) = setting.kind {
+                Some(setting.effective(
+                    shell,
+                    themes,
+                    completions,
+                    &instance.menus.borrow(),
+                    &instance.keys.bindings.borrow(),
+                ))
+            } else {
+                None
             };
             instance.states.insert(
                 id,
                 State {
                     startup: Baseline {
                         effective: value.clone(),
+                        resolved,
                         binding,
                         default,
                     },
@@ -755,8 +1054,10 @@ impl Preferences {
             );
         }
         if let Some(profile) = profile {
-            match validate_profile(&profile) {
-                Ok(()) => instance.accept(profile, shell, themes, completions),
+            match validate_profile(&profile)
+                .and_then(|()| instance.accept(profile, shell, themes, completions))
+            {
+                Ok(()) => {}
                 Err(error) => {
                     eprintln!("config: {error}");
                     instance.invalid = Some(error);
@@ -773,29 +1074,96 @@ impl Preferences {
             .map(String::as_str)
     }
 
+    pub(super) fn collection_ids(&self) -> impl Iterator<Item = &str> {
+        self.states
+            .keys()
+            .filter(|id| id.starts_with(BINDING_PREFIX) || id.starts_with(ABBREVIATION_PREFIX))
+            .map(String::as_str)
+    }
+
     fn settings(&self) -> impl Iterator<Item = Setting<'_>> {
         SETTINGS.iter().copied().chain(
             self.route_ids()
-                .map(|id| setting(id).expect("registered route")),
+                .chain(self.collection_ids())
+                .map(|id| setting(id).expect("registered dynamic preference")),
         )
     }
 
-    /// Contexts discovered after startup necessarily began with an absent
-    /// explicit route. They may still inherit any of the startup parents.
-    fn ensure_route(&mut self, id: &str) {
-        if id.starts_with(ROUTE_PREFIX) {
-            self.states.entry(id.into()).or_insert_with(|| State {
-                startup: Baseline {
-                    effective: inherit(),
-                    binding: None,
-                    default: true,
-                },
-                saved: None,
-                local: None,
-                last: inherit(),
-                applied: Source::Startup,
-            });
-        }
+    fn live_collection_ids(&self, shell: &Shell) -> Vec<String> {
+        let bindings = self.keys.bindings.borrow();
+        bindings
+            .binding_keys()
+            .into_iter()
+            .map(|(map, keys)| format!("{BINDING_PREFIX}{}.{keys}", map.name()))
+            .chain(shell.variable(ABBREVIATIONS).into_iter().flat_map(|words| {
+                words
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .filter_map(|pair| {
+                        pair[0]
+                            .to_str()
+                            .map(|trigger| format!("{ABBREVIATION_PREFIX}{trigger}"))
+                    })
+                    .filter(|id| setting(id).is_ok())
+                    .collect::<Vec<_>>()
+            }))
+            .collect()
+    }
+
+    /// Entries discovered after startup began without an explicit value.
+    fn ensure_dynamic(states: &mut BTreeMap<String, State>, id: &str) {
+        let value = if id.starts_with(ABBREVIATION_PREFIX) {
+            remove()
+        } else if id.starts_with(ROUTE_PREFIX) || id.starts_with(BINDING_PREFIX) {
+            inherit()
+        } else {
+            return;
+        };
+        states.entry(id.into()).or_insert_with(|| State {
+            startup: Baseline {
+                effective: value.clone(),
+                resolved: None,
+                binding: None,
+                default: true,
+            },
+            saved: None,
+            local: None,
+            last: value,
+            applied: Source::Startup,
+        });
+    }
+
+    pub(super) fn ensure_entry(
+        &mut self,
+        id: &str,
+        shell: &mut Shell,
+        themes: &ThemeManager,
+        completions: &Registry,
+    ) -> Result<PreferenceRow, String> {
+        let canonical;
+        let id = if let Some(rest) = id.strip_prefix(BINDING_PREFIX) {
+            let (map, keys) = rest.split_once('.').ok_or("expected binding.MAP.KEYS")?;
+            canonical = format!(
+                "{BINDING_PREFIX}{}.{keys}",
+                BindingMap::parse(OsStr::new(map))?.name(),
+                keys = Bindings::canonical_keys(keys)?
+            );
+            &canonical
+        } else {
+            id
+        };
+        let preference = setting(id)?;
+        self.observe_direct(shell, themes, completions);
+        Self::ensure_dynamic(&mut self.states, id);
+        Ok(self.row(
+            &preference,
+            shell,
+            themes,
+            completions,
+            &self.menus.borrow(),
+            &self.keys.bindings.borrow(),
+        ))
     }
 
     fn observe_direct(
@@ -804,20 +1172,25 @@ impl Preferences {
         themes: &ThemeManager,
         completions: &Registry,
     ) -> bool {
+        if let Err(error) = self.keys.sync_legacy(shell) {
+            eprintln!("config: {error}");
+        }
         let dynamic_ids = self
             .menus
             .borrow()
             .route_contexts()
             .map(|context| format!("{ROUTE_PREFIX}{context}"))
+            .chain(self.live_collection_ids(shell))
             .collect::<Vec<_>>();
         for id in &dynamic_ids {
-            self.ensure_route(id);
+            Self::ensure_dynamic(&mut self.states, id);
         }
         let menus = &*self.menus.borrow();
+        let bindings = &*self.keys.bindings.borrow();
         let mut changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
-            let value = setting.read(shell, themes, completions, menus);
+            let value = setting.read(shell, themes, completions, menus, bindings);
             if value != state.last {
                 state.last = value.clone();
                 state.local = Some(value);
@@ -835,28 +1208,83 @@ impl Preferences {
         completions: &mut Registry,
     ) -> bool {
         let menus = &mut *self.menus.borrow_mut();
+        let bindings = &*self.keys.bindings.borrow();
         let mut changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
             let (source, value) = state.desired(&setting, themes, menus);
+            if matches!(setting.kind, Kind::Binding(_, _)) {
+                let effective = setting.read(shell, themes, completions, menus, bindings);
+                changed |= state.last != effective;
+                state.last = effective;
+                state.applied = source;
+                continue;
+            }
             if source != state.applied || state.last != *value {
                 let before = state.last.clone();
                 match source {
                     Source::Startup => {
                         state
                             .startup
-                            .restore(&setting, shell, themes, completions, menus)
+                            .restore(&setting, shell, themes, completions, menus, bindings)
                     }
                     Source::Saved | Source::Local => {
                         setting.apply(value, shell, themes, completions, menus)
                     }
                 }
-                state.last = setting.read(shell, themes, completions, menus);
+                state.last = setting.read(shell, themes, completions, menus, bindings);
                 state.applied = source;
                 changed |= before != state.last;
             }
         }
         changed
+    }
+
+    /// Validate all changes against one registry clone. Remove superseded
+    /// entries first so a valid batch may replace a prefix with another binding.
+    fn plan_bindings(&self, states: &BTreeMap<String, State>) -> Result<Option<Bindings>, String> {
+        let bindings = self.keys.bindings.borrow();
+        let mut changes = Vec::new();
+        for (id, state) in states {
+            let preference = setting(id).expect("registered preference");
+            let Kind::Binding(map, keys) = preference.kind else {
+                continue;
+            };
+            let value = state
+                .local
+                .as_ref()
+                .or(state.saved.as_ref())
+                .unwrap_or(&state.startup.effective);
+            let current = bindings.explicit_binding(map, keys)?;
+            let desired = binding_words(value)?;
+            if current != desired {
+                changes.push((map, keys, desired));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let mut staged = bindings.clone();
+        for (map, keys, _) in &changes {
+            staged.set_explicit_binding(*map, keys, None)?;
+        }
+        for (map, keys, desired) in &changes {
+            if let Some((command, chord)) = desired {
+                staged.set_explicit_binding(*map, keys, Some((command, *chord)))?;
+            }
+        }
+        Ok(Some(staged))
+    }
+
+    fn profile_states(&self, profile: &Profile) -> BTreeMap<String, State> {
+        let mut states = self.states.clone();
+        for id in profile.values.keys() {
+            Self::ensure_dynamic(&mut states, id);
+        }
+        for (id, state) in &mut states {
+            state.saved = profile.values.get(id).cloned();
+        }
+        states
     }
 
     fn accept(
@@ -865,20 +1293,32 @@ impl Preferences {
         shell: &mut Shell,
         themes: &mut ThemeManager,
         completions: &mut Registry,
-    ) {
-        self.block = profile.block;
-        self.executable_changed = self
-            .startup_executable
-            .as_ref()
-            .is_some_and(|startup| startup.trim_ascii_end() != profile.executable.trim_ascii_end());
-        for id in profile.values.keys() {
-            self.ensure_route(id);
+    ) -> Result<(), String> {
+        let states = self.profile_states(&profile);
+        self.install(states, Some(&profile), shell, themes, completions)
+    }
+
+    fn install(
+        &mut self,
+        states: BTreeMap<String, State>,
+        profile: Option<&Profile>,
+        shell: &mut Shell,
+        themes: &mut ThemeManager,
+        completions: &mut Registry,
+    ) -> Result<(), String> {
+        if let Some(bindings) = self.plan_bindings(&states)? {
+            *self.keys.bindings.borrow_mut() = bindings;
         }
-        for (id, state) in &mut self.states {
-            state.saved = profile.values.get(id).cloned();
+        self.states = states;
+        if let Some(profile) = profile {
+            self.block = profile.block;
+            self.executable_changed = self.startup_executable.as_ref().is_some_and(|startup| {
+                startup.trim_ascii_end() != profile.executable.trim_ascii_end()
+            });
+            self.invalid = None;
         }
-        self.invalid = None;
         self.apply_resolved(shell, themes, completions);
+        Ok(())
     }
 
     fn read_source(path: &Path) -> Result<Vec<u8>, String> {
@@ -921,10 +1361,10 @@ impl Preferences {
                     .and_then(|source| parse_profile(&source, shell.dialect()))
                     .and_then(|profile| {
                         validate_profile(&profile)?;
-                        Ok(profile)
+                        self.accept(profile, shell, themes, completions)
                     });
                 match result {
-                    Ok(profile) => self.accept(profile, shell, themes, completions),
+                    Ok(()) => {}
                     Err(error) => {
                         let repeated_startup_error =
                             first_check && self.invalid.as_ref() == Some(&error);
@@ -950,30 +1390,41 @@ impl Preferences {
         completions: &Registry,
     ) -> Vec<PreferenceRow> {
         let menus = &*self.menus.borrow();
+        let bindings = &*self.keys.bindings.borrow();
         self.settings()
-            .map(|setting| {
-                let state = &self.states[setting.id];
-                PreferenceRow {
-                    id: setting.id.into(),
-                    group: setting.group.into(),
-                    label: setting.label.into(),
-                    description: self.description(&setting, themes, menus),
-                    effective: setting.read(shell, themes, completions, menus),
-                    startup: state.startup.effective.clone(),
-                    saved: state.saved.clone(),
-                    local: state.local.clone(),
-                    choices: setting.choices(themes, menus),
-                    writable: true,
-                    pending: state
-                        .saved
-                        .as_ref()
-                        .and_then(|value| setting.pending(value, themes, menus)),
-                    legacy: setting.legacy.into(),
-                    timing: "live".into(),
-                }
-            })
+            .map(|setting| self.row(&setting, shell, themes, completions, menus, bindings))
             .chain(self.launch.iter().cloned())
             .collect()
+    }
+
+    fn row(
+        &self,
+        setting: &Setting<'_>,
+        shell: &Shell,
+        themes: &ThemeManager,
+        completions: &Registry,
+        menus: &MenuRegistry,
+        bindings: &Bindings,
+    ) -> PreferenceRow {
+        let state = &self.states[setting.id];
+        PreferenceRow {
+            id: setting.id.into(),
+            group: setting.group.into(),
+            label: setting.label.into(),
+            description: self.description(setting, themes, menus),
+            effective: setting.effective(shell, themes, completions, menus, bindings),
+            startup: state.startup.displayed().clone(),
+            saved: state.saved.clone(),
+            local: state.local.clone(),
+            choices: setting.choices(themes, menus),
+            writable: true,
+            pending: state
+                .saved
+                .as_ref()
+                .and_then(|value| setting.pending(value, themes, menus)),
+            legacy: setting.legacy.into(),
+            timing: "live".into(),
+        }
     }
 
     pub(super) fn edit(
@@ -1038,8 +1489,33 @@ impl Preferences {
             }
         }
 
-        // Storage checks the expected values against one revision and publishes
-        // once. A failed save also leaves all requested local changes unapplied.
+        let proposed = |profile: Option<&Profile>| {
+            let mut states = profile.map_or_else(
+                || self.states.clone(),
+                |profile| self.profile_states(profile),
+            );
+            for change in &saved {
+                Self::ensure_dynamic(&mut states, change.key);
+                let state = states.get_mut(change.key).expect("registered preference");
+                state.saved = change.value.cloned();
+                state.local = None;
+            }
+            for (id, value) in &local {
+                Self::ensure_dynamic(&mut states, id);
+                let state = states.get_mut(*id).expect("registered preference");
+                state.local = value.cloned();
+                // An explicit local request may restore the exact representation
+                // of a scalar variable even when its effective value matches.
+                if value.is_some() {
+                    state.applied = Source::Startup;
+                }
+            }
+            states
+        };
+
+        // The storage callback sees both the original and resulting profile.
+        // Overlay this patch when validating either revision to permit a batch
+        // that resolves a conflict, and account for unrelated concurrent edits.
         let profile = if saved.is_empty() {
             None
         } else {
@@ -1051,36 +1527,17 @@ impl Preferences {
                 path,
                 shell.dialect(),
                 &saved,
-                validate_profile,
+                |profile| {
+                    validate_profile(profile)?;
+                    self.plan_bindings(&proposed(Some(profile)))?;
+                    Ok(())
+                },
             )?)
         };
-
-        for id in saved_ids {
-            self.ensure_route(id);
-            self.states
-                .get_mut(id)
-                .expect("registered preference")
-                .local = None;
-        }
-        for (id, value) in local {
-            self.ensure_route(id);
-            let setting = setting(id).expect("validated preference");
-            let state = self.states.get_mut(id).expect("registered preference");
-            let menus = &mut *self.menus.borrow_mut();
-            state.local = value.cloned();
-            if let Some(value) = value {
-                if setting.variable.is_some() || state.last != *value {
-                    setting.apply(value, shell, themes, completions, menus);
-                }
-                state.last = setting.read(shell, themes, completions, menus);
-                state.applied = Source::Local;
-            }
-        }
-        if let Some(profile) = profile {
-            self.accept(profile, shell, themes, completions);
+        let states = proposed(profile.as_ref());
+        self.install(states, profile.as_ref(), shell, themes, completions)?;
+        if profile.is_some() {
             self.observed = None;
-        } else {
-            self.apply_resolved(shell, themes, completions);
         }
         Ok(())
     }
@@ -1108,6 +1565,23 @@ impl Preferences {
                 description.push_str(" Effective frontend: stock (default).");
             }
         }
+        if let Kind::Binding(map, keys) = preference.kind {
+            let bindings = self.keys.bindings.borrow();
+            if let Ok(record) = bindings.describe(map, OsStr::new(keys)) {
+                let source = field(&record, "source")
+                    .and_then(text)
+                    .unwrap_or("inherited");
+                let kind = field(&record, "kind").and_then(text).unwrap_or("binding");
+                if let Some(Value::Vector(command)) = field(&record, "command") {
+                    let command = command.iter().map(display).collect::<Vec<_>>().join(" ");
+                    description.push_str(&format!(" Effective {kind}: {command} ({source})."));
+                } else {
+                    description.push_str(&format!(" Effective behavior: {kind} ({source})."));
+                }
+            } else {
+                description.push_str(" No binding is currently assigned.");
+            }
+        }
         description
     }
 
@@ -1133,12 +1607,18 @@ impl Preferences {
                 "choices".into(),
                 Value::Vector(setting.choices(themes, menus)),
             ),
-            ("startup".into(), state.startup.effective.clone()),
+            ("startup".into(), state.startup.displayed().clone()),
             ("saved".into(), optional(state.saved.as_ref())),
             ("local".into(), optional(state.local.as_ref())),
             (
                 "effective".into(),
-                setting.read(shell, themes, completions, menus),
+                setting.effective(
+                    shell,
+                    themes,
+                    completions,
+                    menus,
+                    &self.keys.bindings.borrow(),
+                ),
             ),
             (
                 "source".into(),
@@ -1224,7 +1704,10 @@ impl Preferences {
                     .iter()
                     .filter(|row| group.is_none_or(|group| row.group == group))
                     .collect();
-                if settings.is_empty() && launch.is_empty() {
+                if settings.is_empty()
+                    && launch.is_empty()
+                    && !matches!(group, Some("bindings" | "abbreviations"))
+                {
                     return Err(format!(
                         "unknown preference group {:?}",
                         group.unwrap_or_default()
@@ -1234,7 +1717,13 @@ impl Preferences {
                 let mut lines = String::new();
                 for setting in &settings {
                     let state = &self.states[setting.id];
-                    let effective = setting.read(shell, themes, completions, menus);
+                    let effective = setting.effective(
+                        shell,
+                        themes,
+                        completions,
+                        menus,
+                        &self.keys.bindings.borrow(),
+                    );
                     lines.push_str(&format!(
                         "{}  {}  ({}, {}, live)\n",
                         setting.id,
@@ -1277,10 +1766,16 @@ impl Preferences {
                     )));
                 }
                 let setting = setting(id)?;
-                self.ensure_route(setting.id);
+                Self::ensure_dynamic(&mut self.states, setting.id);
                 let menus = &*self.menus.borrow();
                 let state = &self.states[setting.id];
-                let effective = setting.read(shell, themes, completions, menus);
+                let effective = setting.effective(
+                    shell,
+                    themes,
+                    completions,
+                    menus,
+                    &self.keys.bindings.borrow(),
+                );
                 let show =
                     |value: Option<&Value>| value.map(display).unwrap_or_else(|| "(none)".into());
                 let mut output = format!(
@@ -1290,7 +1785,7 @@ impl Preferences {
                     self.description(&setting, themes, menus),
                     display(&effective),
                     state.source_name(&setting, themes, menus),
-                    display(&state.startup.effective),
+                    display(state.startup.displayed()),
                     show(state.saved.as_ref()),
                     show(state.local.as_ref()),
                     setting.type_name(),
@@ -1455,6 +1950,7 @@ mod tests {
         themes: ThemeManager,
         completions: Registry,
         menus: Rc<RefCell<MenuRegistry>>,
+        keys: Rc<KeymapConfig>,
     }
 
     impl Fixture {
@@ -1481,6 +1977,7 @@ mod tests {
                 themes,
                 completions: Registry::default(),
                 menus: Rc::new(RefCell::new(MenuRegistry::default())),
+                keys: Rc::new(KeymapConfig::default()),
             }
         }
 
@@ -1502,6 +1999,7 @@ mod tests {
                 &mut self.completions,
                 Some(profile),
                 Rc::clone(&self.menus),
+                Rc::clone(&self.keys),
             )
         }
 
@@ -1528,6 +2026,124 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn collection_preferences_preserve_startup_entries_and_live_overrides() {
+        let mut fixture = Fixture::new();
+        fixture
+            .shell
+            .run(b"rcrs_abbreviations=(hi 'echo startup' other 'echo untouched')")
+            .unwrap();
+        let startup_command = ["editor".into(), "forward-char".into()];
+        fixture
+            .keys
+            .bindings
+            .borrow_mut()
+            .set_explicit_binding(BindingMap::Emacs, "ctrl-o", Some((&startup_command, false)))
+            .unwrap();
+        let mut prefs = fixture.initialize("# preserve\n");
+        let key = "binding.emacs.ctrl-o";
+        let abbr = "abbreviation.hi";
+        let command = vec!["editor".into(), "backward-char".into()];
+        let value = binding_value(&command, false);
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set(key.into(), value.clone(), None),
+                    PreferenceEdit::Set(abbr.into(), remove(), None),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture
+                .keys
+                .bindings
+                .borrow()
+                .explicit_binding(BindingMap::Emacs, "ctrl-o")
+                .unwrap(),
+            Some((command, false))
+        );
+        assert_eq!(abbreviation_value(&fixture.shell, "hi"), remove());
+        assert_eq!(
+            abbreviation_value(&fixture.shell, "other"),
+            string("echo untouched")
+        );
+        fixture
+            .shell
+            .run(b"rcrs_abbreviations=(other 'echo untouched' local 'echo new')")
+            .unwrap();
+        fixture.refresh(&mut prefs).unwrap();
+        assert_eq!(
+            prefs.states["abbreviation.local"].local,
+            Some(string("echo new"))
+        );
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Reset(key.into(), Some(value)),
+                    PreferenceEdit::Reset(abbr.into(), Some(remove())),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture
+                .keys
+                .bindings
+                .borrow()
+                .explicit_binding(BindingMap::Emacs, "ctrl-o")
+                .unwrap(),
+            Some((startup_command.to_vec(), false))
+        );
+        assert_eq!(
+            abbreviation_value(&fixture.shell, "hi"),
+            string("echo startup")
+        );
+        assert_eq!(
+            abbreviation_value(&fixture.shell, "local"),
+            string("echo new")
+        );
+        assert!(
+            fs::read_to_string(fixture.path())
+                .unwrap()
+                .starts_with("# preserve\n")
+        );
+    }
+
+    #[test]
+    fn binding_conflicts_reject_the_entire_collection_transaction() {
+        let mut fixture = Fixture::new();
+        let mut prefs = fixture.initialize("");
+        let binding = binding_value(&["editor".into(), "backward-char".into()], false);
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("binding.emacs.ctrl-o".into(), binding.clone()),
+            )
+            .unwrap();
+        let result = fixture.edit(
+            &mut prefs,
+            PreferenceEdit::Batch(vec![
+                PreferenceEdit::Set("binding.emacs.ctrl-o a".into(), binding, None),
+                PreferenceEdit::Set("abbreviation.xx".into(), string("echo failure"), None),
+                PreferenceEdit::Set("history.private".into(), Value::Bool(true), None),
+            ]),
+        );
+        assert!(result.unwrap_err().contains("conflicts"));
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), "");
+        assert_eq!(abbreviation_value(&fixture.shell, "xx"), remove());
+        assert_eq!(fixture.shell.variable(b"rcrs_history_private"), None);
+        assert!(
+            fixture
+                .keys
+                .bindings
+                .borrow()
+                .explicit_binding(BindingMap::Emacs, "ctrl-o a")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

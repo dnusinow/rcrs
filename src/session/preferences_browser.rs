@@ -19,7 +19,14 @@ pub(super) fn browse(edit: &mut EditSession<'_>, start: Option<&str>) -> io::Res
         preview_key: None,
         preview: Evaluation::default(),
     };
-    browse_preferences(&mut adapter, start)
+    let entry = if let Some(id) = start
+        && (id.starts_with("binding.") || id.starts_with("abbreviation."))
+    {
+        Some(adapter.ensure_entry(id).map_err(io::Error::other)?.id)
+    } else {
+        None
+    };
+    browse_preferences(&mut adapter, entry.as_deref().or(start))
 }
 
 struct Adapter<'a, 'shell> {
@@ -80,6 +87,21 @@ impl PreferencesHooks for Adapter<'_, '_> {
         Ok(())
     }
 
+    fn ensure_entry(&mut self, id: &str) -> Result<PreferenceRow, String> {
+        let session = self.edit.session;
+        session
+            .preferences
+            .borrow_mut()
+            .as_mut()
+            .ok_or("preferences unavailable")?
+            .ensure_entry(
+                id,
+                self.edit.shell,
+                &session.themes.borrow(),
+                &session.completions.borrow(),
+            )
+    }
+
     fn persistent(&self) -> bool {
         self.edit
             .session
@@ -122,7 +144,12 @@ impl PreferencesHooks for Adapter<'_, '_> {
             .map(|row| Choice {
                 value: row.id.clone(),
                 display: format!("{} [{}]", row.label, row.id),
-                description: Some(row.description),
+                description: Some(match (&*row.group, &row.effective) {
+                    ("abbreviations", Value::String(expansion)) => {
+                        format!("{} — {}", row.description, expansion)
+                    }
+                    _ => row.description,
+                }),
                 group: Some(row.group),
             })
             .collect();

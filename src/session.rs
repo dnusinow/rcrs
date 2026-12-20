@@ -399,6 +399,7 @@ impl Session {
                 &mut self.completions.borrow_mut(),
                 profile,
                 Rc::clone(&self.menus),
+                Rc::clone(&self.keys),
             );
             if let Some(error) = startup_error {
                 preferences.mark_initial_error(error);
@@ -475,6 +476,7 @@ impl Session {
                 &mut self.completions.borrow_mut(),
                 None,
                 Rc::clone(&self.menus),
+                Rc::clone(&self.keys),
             )));
         }
         shell.set_interactive_data(true);
@@ -911,6 +913,10 @@ impl EditSession<'_> {
             };
             if let Some(preferences) = self.session.preferences.borrow().as_ref() {
                 choices.extend(preferences.route_ids().map(Candidate::word));
+                choices.extend(preferences.collection_ids().map(Candidate::word));
+            }
+            if operation == "browse" {
+                choices.extend(preferences::preference_groups().map(Candidate::word));
             }
             return Some(choices);
         }
@@ -944,14 +950,17 @@ impl Hooks for EditSession<'_> {
         let before_modes = completion_modes(self.session);
         let before_keymap = self.active_keymap();
         let before_routes = self.session.menus.borrow().route_generation();
+        let before_bindings = self.session.keys.bindings.borrow().generation();
         match self.session.refresh_preferences(self.shell, false) {
-            Ok(true) => {
-                self.reconfigure_preferences();
+            Ok(changed) => {
+                if changed {
+                    self.reconfigure_preferences();
+                }
                 before_modes != completion_modes(self.session)
                     || before_keymap != self.active_keymap()
                     || before_routes != self.session.menus.borrow().route_generation()
+                    || before_bindings != self.session.keys.bindings.borrow().generation()
             }
-            Ok(false) => false,
             Err(error) => {
                 self.preference_notice = Some(format!("config: {error}"));
                 false

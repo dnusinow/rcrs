@@ -2,8 +2,8 @@
 
 The stock preferences browser supports live scalar and menu route edits,
 local overrides, theme previews, atomic undo, programmable settings search
-and routed value selectors. Key binding and abbreviation collection editors
-remain proposed. The terminal preferences editor uses the
+and routed value selectors, including dedicated key binding and abbreviation
+editors. The terminal preferences editor uses the
 [live configuration](live-configuration.md) service. The editor should make
 common configuration changes quick, give their effects immediate visibility,
 and keep the user's single `rc` file freely editable. A future graphical
@@ -361,7 +361,7 @@ can report them. Legacy environment and launch settings gain controls as their
 live adapters are implemented. The TUI should never advertise a setting as
 live-editable merely because it appears in the help catalog.
 
-Subsequent dedicated screens make larger collections practical to manage.
+Dedicated collection categories make larger collections practical to manage.
 
 - **Key bindings.** List effective keymaps and bindings including presets and
   legacy entries. Search by physical key, command, or editor action. Capture
@@ -371,17 +371,24 @@ Subsequent dedicated screens make larger collections practical to manage.
   registry, show the existing binding that would be replaced, and make
   changing or resetting one sequence an individual transaction. Offer the
   same recovery behavior as the editor. Reserved interrupt keys remain safe.
+  In the bindings category, `n` adds a binding. Select the keymap and press
+  the key sequence, followed by Ctrl-G. Ctrl-T on the keymap screen accepts
+  typed key names. In the binding editor, Ctrl-Y selects an editor action,
+  Ctrl-T toggles chord behavior, and Ctrl-O/Ctrl-K add/remove arguments.
+  Ctrl-R selects inheritance, revealing the preset or legacy binding.
 - **Abbreviations.** Show trigger and expansion pairs. Add, edit or remove
   one entry and demonstrate the literal expansion. Preserve whitespace and
   rc quoting in the expansion. Validate duplicate triggers and distinguish an
-  entry inherited from startup from a saved override or removal.
+  entry inherited from startup from a saved override or removal. In the
+  abbreviations category, `n` adds a trigger and Ctrl-R in its value editor
+  toggles removal. Reset restores that trigger's startup expansion.
 - **Completion and picker menus.** The `menu` category includes independent
   route settings and shows the winning frontend and its source. Choose among
   registered frontends, remove an explicit route to reveal the inherited
   frontend, or select stock explicitly. A change to Git completion leaves
   file picker and command palette routing intact. Add a dedicated sample
   preview for frontends as a follow-up.
-- **External editor and other list/string settings.** Provide argument-aware
+- **External editor and other list/string settings (proposed).** Provide argument-aware
   editors for supported command words and lists. Offer Add, Remove and Move
   actions and persist collections without losing per-entry identity when the
   adapter supports it.
@@ -416,7 +423,8 @@ Use the existing programmable menu framework for the settings finder
 (`picker.preferences.settings`) and finite value selectors. A preference
 value editor routes `/` to `picker.preferences.theme` for themes,
 `picker.preferences.enum` for other finite choices, and
-`picker.preferences.menu` for menu frontend choices. A custom selector uses
+`picker.preferences.menu` for menu frontend choices. The binding editor's
+Ctrl-Y action selector uses `picker.preferences.binding-action`. A custom selector uses
 the same filtering and foreground bindings as the settings finder, with the
 normal context hierarchy. Accepting a value makes it the pending choice in
 the editor, which still requires explicit confirmation to apply it. The caller owns the selected setting and

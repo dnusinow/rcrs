@@ -1,6 +1,6 @@
 use super::{EditorAction, Mode, input::Event};
 use crate::data::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ pub enum BindingMap {
 }
 
 impl BindingMap {
-    pub(super) const ALL: [Self; 8] = [
+    pub const ALL: [Self; 8] = [
         Self::Emacs,
         Self::ViInsert,
         Self::ViNormal,
@@ -57,7 +57,7 @@ impl BindingMap {
         }
     }
 
-    fn parse(name: &OsStr) -> Result<Self, String> {
+    pub fn parse(name: &OsStr) -> Result<Self, String> {
         Self::ALL
             .into_iter()
             .find(|map| name == map.name())
@@ -102,6 +102,7 @@ pub struct Bindings {
     user: HashMap<(BindingMap, Vec<Event>), Binding>,
     chord_timeout: Duration,
     base_map: BindingMap,
+    generation: u64,
 }
 
 impl Default for Bindings {
@@ -111,6 +112,7 @@ impl Default for Bindings {
             user: HashMap::new(),
             chord_timeout: DEFAULT_CHORD_TIMEOUT,
             base_map: BindingMap::Emacs,
+            generation: 0,
         }
     }
 }
@@ -162,7 +164,10 @@ impl Bindings {
             }
             legacy.insert((map, key), record[2].clone());
         }
-        self.legacy = legacy;
+        if self.legacy != legacy {
+            self.legacy = legacy;
+            self.generation = self.generation.wrapping_add(1);
+        }
         Ok(())
     }
 
@@ -173,6 +178,81 @@ impl Bindings {
     pub fn set_base_map(&mut self, map: BindingMap) {
         if map.is_base() {
             self.base_map = map;
+        }
+    }
+
+    /// Changes to legacy or explicit bindings advance this counter.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Normalize key aliases and whitespace using the bind command's parser.
+    pub fn canonical_keys(keys: &str) -> Result<String, String> {
+        parse_keys(OsStr::new(keys)).map(|sequence| key_sequence(&sequence))
+    }
+
+    /// List the distinct named binding sequences in each map.
+    pub fn binding_keys(&self) -> Vec<(BindingMap, String)> {
+        BindingMap::ALL
+            .into_iter()
+            .flat_map(|map| {
+                let mut keys = BTreeSet::new();
+                keys.extend(presets(map).into_iter().map(|(keys, _)| {
+                    let sequence = parse_keys(OsStr::new(keys)).expect("valid preset key");
+                    key_sequence(&sequence)
+                }));
+                keys.extend(
+                    self.legacy
+                        .keys()
+                        .filter(|(bound_map, _)| *bound_map == map)
+                        .map(|(_, key)| key_name(key)),
+                );
+                keys.extend(
+                    self.user
+                        .iter()
+                        .filter(|((bound_map, _), binding)| {
+                            *bound_map == map && binding.command[0] != "\0menu"
+                        })
+                        .map(|((_, sequence), _)| key_sequence(sequence)),
+                );
+                keys.into_iter().map(move |keys| (map, keys))
+            })
+            .collect()
+    }
+
+    /// Read the exact user override, if present, including its chord flag.
+    pub fn explicit_binding(
+        &self,
+        map: BindingMap,
+        keys: &str,
+    ) -> Result<Option<(Vec<OsString>, bool)>, String> {
+        let sequence = parse_keys(OsStr::new(keys))?;
+        Ok(self
+            .user
+            .get(&(map, sequence))
+            .filter(|binding| binding.command[0] != "\0menu")
+            .map(|binding| (binding.command.clone(), binding.chord)))
+    }
+
+    /// Install a user override or remove it to reveal the inherited binding.
+    pub fn set_explicit_binding(
+        &mut self,
+        map: BindingMap,
+        keys: &str,
+        binding: Option<(&[OsString], bool)>,
+    ) -> Result<(), String> {
+        let sequence = parse_keys(OsStr::new(keys))?;
+        if let Some((command, chord)) = binding {
+            self.set(map, sequence, command, chord)?;
+        } else {
+            self.remove_explicit(map, sequence);
+        }
+        Ok(())
+    }
+
+    fn remove_explicit(&mut self, map: BindingMap, sequence: Vec<Event>) {
+        if self.user.remove(&(map, sequence)).is_some() {
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
@@ -221,8 +301,7 @@ impl Bindings {
                 Ok(Some(self.where_is(current, command)))
             }
             (Some("reset"), [map, keys]) => {
-                self.user
-                    .remove(&(BindingMap::parse(map)?, parse_keys(keys)?));
+                self.remove_explicit(BindingMap::parse(map)?, parse_keys(keys)?);
                 Ok(None)
             }
             (Some("chord"), [map, keys, command @ ..]) if !command.is_empty() => {
@@ -293,6 +372,7 @@ impl Bindings {
             command.extend(operation.iter().map(OsString::from));
             let _ = effective.set(BindingMap::Completion, sequence, &command, false);
         }
+        effective.generation = self.generation;
         effective
     }
 
@@ -303,7 +383,7 @@ impl Bindings {
         command: &[OsString],
         chord: bool,
     ) -> Result<(), String> {
-        if command[0].is_empty() {
+        if command.first().is_none_or(|name| name.is_empty()) {
             return Err("binding command cannot be empty".into());
         }
         if chord && sequence.len() != 2 {
@@ -363,13 +443,15 @@ impl Bindings {
                 "key sequence {canonical:?} conflicts with a legacy binding"
             ));
         }
-        self.user.insert(
-            (map, sequence),
-            Binding {
-                command: command.to_vec(),
-                chord,
-            },
-        );
+        let key = (map, sequence);
+        let binding = Binding {
+            command: command.to_vec(),
+            chord,
+        };
+        if self.user.get(&key) != Some(&binding) {
+            self.user.insert(key, binding);
+            self.generation = self.generation.wrapping_add(1);
+        }
         Ok(())
     }
 
@@ -841,6 +923,16 @@ pub(super) fn key_sequence(sequence: &[Event]) -> String {
     sequence.iter().map(key_name).collect::<Vec<_>>().join(" ")
 }
 
+/// Name only events that can be entered into the binding parser losslessly.
+pub(super) fn capture_key_name(event: &Event) -> Option<String> {
+    if matches!(event, Event::Tick | Event::End | Event::Paste(_)) {
+        return None;
+    }
+    let name = key_name(event);
+    let sequence = parse_keys(OsStr::new(&name)).ok()?;
+    (sequence.as_slice() == std::slice::from_ref(event)).then_some(name)
+}
+
 pub(super) fn parse_keys(keys: &OsStr) -> Result<Vec<Event>, String> {
     let keys = keys
         .to_str()
@@ -1076,6 +1168,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
             ("q", "preferences-close"),
             ("backspace", "search-backward-delete"),
             ("a", "preferences-actions"),
+            ("n", "preferences-add"),
             ("tab", "preferences-next-pane"),
             ("back-tab", "preferences-previous-pane"),
             ("space", "preferences-toggle"),
@@ -1255,6 +1348,177 @@ mod tests {
             bindings.lookup(map, &[Event::Tab]),
             BindingMatch::Command(["editor", "submit"].map(OsString::from).to_vec())
         );
+    }
+
+    #[test]
+    fn explicit_binding_api_distinguishes_inherited_and_local_entries() {
+        let mut bindings =
+            Bindings::parse(&["emacs", "ctrl-o", "submit"].map(OsString::from)).unwrap();
+        let map = BindingMap::Emacs;
+        assert_eq!(bindings.explicit_binding(map, "tab").unwrap(), None);
+        assert_eq!(bindings.explicit_binding(map, "ctrl-o").unwrap(), None);
+
+        let command = ["echo", "one argument"].map(OsString::from);
+        bindings
+            .set_explicit_binding(map, "ctrl-i", Some((&command, false)))
+            .unwrap();
+        assert_eq!(
+            bindings.explicit_binding(map, "tab").unwrap(),
+            Some((command.to_vec(), false))
+        );
+        assert_eq!(
+            bindings
+                .explicit_binding(BindingMap::Completion, "tab")
+                .unwrap(),
+            None
+        );
+        bindings
+            .set_explicit_binding(BindingMap::ViInsert, "k j", Some((&command, true)))
+            .unwrap();
+        let keys = bindings.binding_keys();
+        assert!(keys.contains(&(map, "tab".into())));
+        assert!(keys.contains(&(map, "ctrl-o".into())));
+        assert!(keys.contains(&(BindingMap::ViInsert, "k j".into())));
+        assert!(!keys.contains(&(BindingMap::Completion, "ctrl-o".into())));
+        assert_eq!(
+            bindings
+                .explicit_binding(BindingMap::ViInsert, "k j")
+                .unwrap(),
+            Some((command.to_vec(), true))
+        );
+        bindings.set_explicit_binding(map, "tab", None).unwrap();
+        assert_eq!(bindings.explicit_binding(map, "ctrl-i").unwrap(), None);
+        assert!(bindings.binding_keys().contains(&(map, "tab".into())));
+
+        let overlay = bindings.with_menu_bindings(&BTreeMap::from([
+            ("tab".into(), vec!["next".into()]),
+            ("ctrl-o".into(), vec!["accept".into()]),
+        ]));
+        assert_eq!(overlay.binding_keys(), bindings.binding_keys());
+        assert_eq!(overlay.generation(), bindings.generation());
+        assert_eq!(
+            overlay
+                .explicit_binding(BindingMap::Completion, "ctrl-o")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn generation_advances_only_for_changed_binding_entries() {
+        let map = BindingMap::Emacs;
+        let mut bindings = Bindings::default();
+        assert_eq!(bindings.generation(), 0);
+        bindings.set_base_map(BindingMap::ViInsert);
+        bindings.set_chord_timeout(Duration::from_millis(50));
+        assert_eq!(bindings.generation(), 0);
+
+        let legacy = ["emacs", "ctrl-o", "submit"].map(OsString::from);
+        bindings.set_legacy(&legacy).unwrap();
+        bindings.set_legacy(&legacy).unwrap();
+        assert_eq!(bindings.generation(), 1);
+
+        let bind = ["emacs", "ctrl-o", "echo"].map(OsString::from);
+        bindings.command(&bind, map).unwrap();
+        bindings.command(&bind, map).unwrap();
+        assert_eq!(bindings.generation(), 2);
+        let command = ["echo", "another argument"].map(OsString::from);
+        bindings
+            .set_explicit_binding(map, "ctrl-o", Some((&command, false)))
+            .unwrap();
+        assert_eq!(bindings.generation(), 3);
+        bindings
+            .set_explicit_binding(map, "k j", Some((&command, true)))
+            .unwrap();
+        assert_eq!(bindings.generation(), 4);
+        bindings
+            .set_explicit_binding(map, "k j", Some((&command, false)))
+            .unwrap();
+        assert_eq!(bindings.generation(), 5);
+        let reset = ["reset", "emacs", "ctrl-o"].map(OsString::from);
+        bindings.command(&reset, map).unwrap();
+        bindings.command(&reset, map).unwrap();
+        assert_eq!(bindings.generation(), 6);
+        bindings.set_legacy(&[]).unwrap();
+        assert_eq!(bindings.generation(), 7);
+
+        let mut clone = bindings.clone();
+        clone.set_explicit_binding(map, "k j", None).unwrap();
+        assert_eq!(clone.generation(), 8);
+        assert_eq!(bindings.generation(), 7);
+    }
+
+    #[test]
+    fn binding_api_validates_keys_commands_and_chords_without_mutating() {
+        let map = BindingMap::Emacs;
+        let mut bindings = Bindings::default();
+        let command = [OsString::from("echo")];
+        assert_eq!(
+            Bindings::canonical_keys(" ctrl-I   ctrl-M ").unwrap(),
+            "tab enter"
+        );
+        for keys in ["", "ctrl-c", "ctrl-Z", "k ctrl-c", "unsupported"] {
+            assert!(Bindings::canonical_keys(keys).is_err());
+            assert!(bindings.explicit_binding(map, keys).is_err());
+            assert!(
+                bindings
+                    .set_explicit_binding(map, keys, Some((&command, false)))
+                    .is_err()
+            );
+            assert!(bindings.set_explicit_binding(map, keys, None).is_err());
+        }
+        assert!(
+            bindings
+                .set_explicit_binding(map, "k", Some((&[], false)))
+                .is_err()
+        );
+        assert!(
+            bindings
+                .set_explicit_binding(map, "k", Some((&[OsString::new()], false)))
+                .is_err()
+        );
+        assert!(
+            bindings
+                .set_explicit_binding(map, "k", Some((&command, true)))
+                .is_err()
+        );
+        assert!(
+            bindings
+                .set_explicit_binding(map, "k escape", Some((&command, false)))
+                .is_err()
+        );
+        assert!(
+            bindings
+                .set_explicit_binding(map, "escape k", Some((&command, true)))
+                .is_err()
+        );
+        assert_eq!(bindings.generation(), 0);
+    }
+
+    #[test]
+    fn capture_only_accepts_events_that_round_trip_as_single_bindable_keys() {
+        for (event, key) in [
+            (Event::Enter, "enter"),
+            (Event::Escape, "escape"),
+            (Event::Text(" ".into()), "space"),
+            (Event::Text("é".into()), "é"),
+            (Event::AltLeft, "alt-left"),
+            (Event::Ctrl(b'g'), "ctrl-g"),
+        ] {
+            assert_eq!(capture_key_name(&event).as_deref(), Some(key));
+        }
+        for event in [
+            Event::Interrupt,
+            Event::End,
+            Event::Tick,
+            Event::Paste("k".into()),
+            Event::Text("k j".into()),
+            Event::Text("\u{a0}".into()),
+            Event::Ctrl(b'z'),
+            Event::Alt(b'['),
+        ] {
+            assert_eq!(capture_key_name(&event), None);
+        }
     }
 
     #[test]

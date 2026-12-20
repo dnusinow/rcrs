@@ -125,6 +125,32 @@ route, or `stock` to explicitly select the built-in frontend. See the
 [live configuration](docs/specs/live-configuration.md) and
 [preferences TUI](docs/specs/preferences-tui.md) specifications.
 
+Run `config browse bindings` to edit key bindings, or
+`config browse abbreviations` to manage command abbreviations. Search for an
+existing key sequence, action, or trigger, then press Enter to edit it. Use
+`n` to add a new entry in either category. Each change is saved independently
+and takes effect live.
+
+For a new key binding, choose the keymap, press the desired sequence, and
+finish with Ctrl-G. Use Ctrl-Y to select an editor action, Ctrl-T to toggle
+chord behavior, or enter the command and its individual arguments.
+In the abbreviation editor, enter the literal expansion or use Ctrl-R to
+remove the abbreviation. The Actions menu provides reset and local overrides.
+The editor action picker can also use the finder frontend.
+
+```rc
+config set menu.route.picker.preferences.binding-action finder
+```
+
+For direct configuration, use the individual preference IDs.
+
+```rc
+config set binding.emacs.ctrl-o {{command (editor submit) chord false}}
+config set abbreviation.gco 'git checkout'
+config reset binding.emacs.ctrl-o
+config set abbreviation.gco {{remove true}}
+```
+
 Use `bind emacs ctrl-o editor submit` to rebind one key or
 `bind chord vi-insert 'k j' editor vi-normal` to leave insert mode with a
 quick `k` then `j`. Put bindings in your rc file to keep them across sessions.
