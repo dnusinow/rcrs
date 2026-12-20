@@ -3,7 +3,8 @@
 The stock preferences browser supports live scalar and menu route edits,
 local overrides, theme previews, atomic undo, programmable settings search
 and routed value selectors, including dedicated key binding and abbreviation
-editors. The terminal preferences editor uses the
+editors, external editor commands, rc prompt strings, and provider selection.
+The terminal preferences editor uses the
 [live configuration](live-configuration.md) service. The editor should make
 common configuration changes quick, give their effects immediate visibility,
 and keep the user's single `rc` file freely editable. A future graphical
@@ -388,10 +389,13 @@ Dedicated collection categories make larger collections practical to manage.
   frontend, or select stock explicitly. A change to Git completion leaves
   file picker and command palette routing intact. Add a dedicated sample
   preview for frontends as a follow-up.
-- **External editor and other list/string settings (proposed).** Provide argument-aware
-  editors for supported command words and lists. Offer Add, Remove and Move
-  actions and persist collections without losing per-entry identity when the
-  adapter supports it.
+- **External editor and prompt strings.** The argument-aware list editor
+  preserves spaces, empty words, and argument boundaries. Tab selects a word,
+  Ctrl-O and Ctrl-K add and remove words, Ctrl-B and Ctrl-F move them, and
+  Ctrl-R toggles inheritance. `editor.external-command` manages VISUAL;
+  `appearance.prompt` manages the primary and continuation strings. The default
+  picker provider selector offers the functions available in the current shell.
+  Extend the list editor to other settings as their live adapters become available.
 
 Each collection editor depends on the corresponding live adapter having defined
 atomic validation, saved entry identity, and reset/inheritance behavior.
@@ -424,7 +428,8 @@ Use the existing programmable menu framework for the settings finder
 value editor routes `/` to `picker.preferences.theme` for themes,
 `picker.preferences.enum` for other finite choices, and
 `picker.preferences.menu` for menu frontend choices. The binding editor's
-Ctrl-Y action selector uses `picker.preferences.binding-action`. A custom selector uses
+Ctrl-Y action selector uses `picker.preferences.binding-action`, and the
+provider selector uses `picker.preferences.provider`. A custom selector uses
 the same filtering and foreground bindings as the settings finder, with the
 normal context hierarchy. Accepting a value makes it the pending choice in
 the editor, which still requires explicit confirmation to apply it. The caller owns the selected setting and

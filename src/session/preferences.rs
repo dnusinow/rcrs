@@ -26,6 +26,9 @@ enum Kind<'a> {
     Enum(&'static [&'static str]),
     Bool,
     PositiveInteger,
+    WordList,
+    ExternalEditor,
+    PickerProvider,
     Binding(BindingMap, &'a str),
     Abbreviation(&'a str),
 }
@@ -61,6 +64,15 @@ const SETTINGS: &[Setting<'static>] = &[
         kind: Kind::Enum(&["plain", "powerline"]),
     },
     Setting {
+        id: "appearance.prompt",
+        group: "appearance",
+        label: "rc prompt strings",
+        description: "Set the primary and continuation strings used by the rc theme and rc_prompt segments. Inherit uses the dialect defaults.",
+        legacy: "prompt",
+        variable: Some(b"prompt"),
+        kind: Kind::WordList,
+    },
+    Setting {
         id: "editor.keymap",
         group: "editor",
         label: "Editing style",
@@ -86,6 +98,24 @@ const SETTINGS: &[Setting<'static>] = &[
         legacy: "rcrs_prefix_hints",
         variable: Some(b"rcrs_prefix_hints"),
         kind: Kind::Bool,
+    },
+    Setting {
+        id: "editor.external-command",
+        group: "editor",
+        label: "External editor",
+        description: "Command and arguments for editing drafts and rc. Supports {file}, {line}, and {column}. Inherit uses EDITOR or vi.",
+        legacy: "VISUAL",
+        variable: Some(b"VISUAL"),
+        kind: Kind::ExternalEditor,
+    },
+    Setting {
+        id: "picker.provider",
+        group: "menu",
+        label: "Default picker provider",
+        description: "Choose the function used by pick-provider when no provider is named. An empty choice requires an explicit provider.",
+        legacy: "rcrs_picker_provider",
+        variable: Some(b"rcrs_picker_provider"),
+        kind: Kind::PickerProvider,
     },
     Setting {
         id: "completion.matching",
@@ -162,6 +192,7 @@ const COMMON_ROUTE_IDS: &[&str] = &[
     "menu.route.picker.preferences.enum",
     "menu.route.picker.preferences.menu",
     "menu.route.picker.preferences.binding-action",
+    "menu.route.picker.preferences.provider",
 ];
 
 pub(super) fn preference_ids() -> impl Iterator<Item = &'static str> {
@@ -194,6 +225,7 @@ pub(super) fn writable_preference_ids() -> impl Iterator<Item = &'static str> {
 /// in this session. An empty list is intentional for an open-ended value.
 pub(super) fn argument_choices(
     context: &Context,
+    shell: &Shell,
     themes: &ThemeManager,
     menus: &MenuRegistry,
 ) -> Option<Vec<Candidate>> {
@@ -207,11 +239,18 @@ pub(super) fn argument_choices(
         return None;
     }
     let values = if rest.is_empty() {
-        setting(id).map_or_else(|_| Vec::new(), |setting| setting.choices(themes, menus))
+        setting(id).map_or_else(
+            |_| Vec::new(),
+            |setting| setting.choices(shell, themes, menus),
+        )
     } else {
         Vec::new()
     };
-    let words = values.iter().map(display).collect::<BTreeSet<_>>();
+    let words = values
+        .iter()
+        .map(display)
+        .filter(|word| !word.is_empty())
+        .collect::<BTreeSet<_>>();
     Some(words.into_iter().map(Candidate::word).collect())
 }
 
@@ -319,20 +358,41 @@ fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
 
 fn binding_value(command: &[OsString], chord: bool) -> Value {
     Value::Dict(vec![
-        (
-            "command".into(),
-            Value::Vector(
-                command
-                    .iter()
-                    .map(|word| {
-                        word.to_str()
-                            .map_or_else(|| Value::Bytes(word.as_bytes().to_vec()), string)
-                    })
-                    .collect(),
-            ),
-        ),
+        ("command".into(), words_value(command)),
         ("chord".into(), Value::Bool(chord)),
     ])
+}
+
+fn words_value(words: &[OsString]) -> Value {
+    Value::Vector(
+        words
+            .iter()
+            .map(|word| {
+                word.to_str()
+                    .map_or_else(|| Value::Bytes(word.as_bytes().to_vec()), string)
+            })
+            .collect(),
+    )
+}
+
+fn value_words(value: &Value) -> Result<Vec<OsString>, String> {
+    let Value::Vector(words) = value else {
+        return Err("expected a list of words".into());
+    };
+    words
+        .iter()
+        .map(|word| {
+            let word = match word {
+                Value::String(text) => OsString::from(text),
+                Value::Bytes(bytes) => OsString::from_vec(bytes.clone()),
+                _ => return Err("list entries must be words".into()),
+            };
+            if word.as_bytes().contains(&0) {
+                return Err("words cannot contain NUL".into());
+            }
+            Ok(word)
+        })
+        .collect()
 }
 
 fn binding_words(value: &Value) -> Result<Option<(Vec<OsString>, bool)>, String> {
@@ -589,10 +649,12 @@ impl Setting<'_> {
             Kind::PositiveInteger => "integer",
             Kind::Binding(_, _) => "binding",
             Kind::Abbreviation(_) => "string",
+            Kind::WordList | Kind::ExternalEditor => "words",
+            Kind::PickerProvider => "enum",
         }
     }
 
-    fn choices(&self, themes: &ThemeManager, menus: &MenuRegistry) -> Vec<Value> {
+    fn choices(&self, shell: &Shell, themes: &ThemeManager, menus: &MenuRegistry) -> Vec<Value> {
         match self.kind {
             Kind::Theme => themes.names().map(string).collect(),
             Kind::Route(_) => std::iter::once(inherit())
@@ -600,7 +662,21 @@ impl Setting<'_> {
                 .collect(),
             Kind::Enum(choices) => choices.iter().map(|choice| string(choice)).collect(),
             Kind::Bool => vec![Value::Bool(false), Value::Bool(true)],
-            Kind::PositiveInteger | Kind::Binding(_, _) | Kind::Abbreviation(_) => Vec::new(),
+            Kind::PickerProvider => std::iter::once("")
+                .chain(
+                    shell
+                        .functions()
+                        .filter_map(|name| std::str::from_utf8(name).ok()),
+                )
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(string)
+                .collect(),
+            Kind::PositiveInteger
+            | Kind::Binding(_, _)
+            | Kind::Abbreviation(_)
+            | Kind::WordList
+            | Kind::ExternalEditor => Vec::new(),
         }
     }
 
@@ -620,6 +696,20 @@ impl Setting<'_> {
                     .map_or_else(inherit, |(command, chord)| binding_value(&command, chord));
             }
             Kind::Abbreviation(trigger) => return abbreviation_value(shell, trigger),
+            Kind::WordList | Kind::ExternalEditor => {
+                return shell
+                    .variable(self.variable.expect("word list variable"))
+                    .map_or_else(inherit, |words| words_value(&words));
+            }
+            Kind::PickerProvider => {
+                return shell
+                    .variable(b"rcrs_picker_provider")
+                    .and_then(|words| match words.as_slice() {
+                        [name] => name.to_str().map(string),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| string(""));
+            }
             _ => {}
         }
         if let Kind::Route(context) = self.kind {
@@ -666,6 +756,13 @@ impl Setting<'_> {
         menus: &MenuRegistry,
         bindings: &Bindings,
     ) -> Value {
+        match self.kind {
+            Kind::ExternalEditor => {
+                return words_value(&super::buffer_editor::editor_command(shell));
+            }
+            Kind::WordList => return words_value(&super::prompt_words(shell)),
+            _ => {}
+        }
         if let Kind::Binding(map, keys) = self.kind
             && let Ok(description) = bindings.describe(map, OsStr::new(keys))
             && let Some(Value::Vector(command)) = field(&description, "command")
@@ -687,6 +784,21 @@ impl Setting<'_> {
                 .map(|_| ())
                 .map_err(|error| format!("{}: {error}", self.id));
         }
+        if matches!(self.kind, Kind::WordList | Kind::ExternalEditor) {
+            if is_inherit(value) {
+                return Ok(());
+            }
+            let words = value_words(value).map_err(|error| format!("{}: {error}", self.id))?;
+            if matches!(self.kind, Kind::ExternalEditor)
+                && words.first().is_some_and(|word| word.is_empty())
+            {
+                return Err(
+                    "External editor command must be nonempty, or use an empty list to inherit"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
         let valid = match self.kind {
             Kind::Theme => text(value).is_some_and(ThemeManager::valid_name),
             Kind::Route(_) => {
@@ -696,6 +808,8 @@ impl Setting<'_> {
             Kind::Enum(choices) => text(value).is_some_and(|name| choices.contains(&name)),
             Kind::Bool => matches!(value, Value::Bool(_)),
             Kind::Binding(_, _) => unreachable!(),
+            Kind::WordList | Kind::ExternalEditor => unreachable!(),
+            Kind::PickerProvider => text(value).is_some_and(|word| !word.contains('\0')),
             Kind::Abbreviation(_) => {
                 *value == remove() || text(value).is_some_and(|word| !word.contains('\0'))
             }
@@ -713,6 +827,8 @@ impl Setting<'_> {
             Kind::Bool => "true or false".into(),
             Kind::PositiveInteger => format!("a positive integer (at most {})", u32::MAX),
             Kind::Binding(_, _) => unreachable!(),
+            Kind::WordList | Kind::ExternalEditor => unreachable!(),
+            Kind::PickerProvider => "a provider function name or an empty string".into(),
             Kind::Abbreviation(_) => "literal UTF-8 expansion or remove true".into(),
         };
         Err(format!("{} expects {expected}", self.id))
@@ -721,6 +837,7 @@ impl Setting<'_> {
     fn pending(
         &self,
         value: &Value,
+        shell: &Shell,
         themes: &ThemeManager,
         menus: &MenuRegistry,
     ) -> Option<String> {
@@ -742,18 +859,50 @@ impl Setting<'_> {
                 ));
             }
         }
+        if matches!(self.kind, Kind::PickerProvider) {
+            let name = text(value)?;
+            if !name.is_empty()
+                && !shell
+                    .functions()
+                    .any(|function| function == name.as_bytes())
+            {
+                return Some(format!(
+                    "{}: provider function {name:?} is unavailable in this session",
+                    self.id
+                ));
+            }
+        }
+        if matches!(self.kind, Kind::ExternalEditor)
+            && let Ok(words) = value_words(value)
+            && let Some(command) = words.first()
+            && shell.command_paths(command.as_bytes()).next().is_none()
+        {
+            return Some(format!(
+                "{}: editor {:?} is unavailable in this session",
+                self.id, command
+            ));
+        }
         None
     }
 
     fn parse_argument(&self, argument: &Argument) -> Result<Value, String> {
         let value = match argument {
             Argument::Value(value)
-                if matches!(self.kind, Kind::Route(_) | Kind::Binding(_, _))
-                    && inherit_flag(value).is_some_and(|flag| text(flag) == Some("true")) =>
+                if matches!(
+                    self.kind,
+                    Kind::Route(_) | Kind::Binding(_, _) | Kind::WordList | Kind::ExternalEditor
+                ) && inherit_flag(value).is_some_and(|flag| text(flag) == Some("true")) =>
             {
                 inherit()
             }
             Argument::Value(value) => value.clone(),
+            Argument::Word(word) if matches!(self.kind, Kind::WordList | Kind::ExternalEditor) => {
+                if word == "inherit" {
+                    inherit()
+                } else {
+                    words_value(std::slice::from_ref(word))
+                }
+            }
             Argument::Word(word) => {
                 let word = word
                     .to_str()
@@ -772,6 +921,11 @@ impl Setting<'_> {
             }
         };
         let value = match self.kind {
+            Kind::WordList | Kind::ExternalEditor
+                if matches!(value, Value::String(_) | Value::Bytes(_)) =>
+            {
+                Value::Vector(vec![value])
+            }
             Kind::Binding(_, _) if !is_inherit(&value) => {
                 // Shell dictionary expressions project ordinary words into
                 // strings and single-item lists into one word.
@@ -825,6 +979,25 @@ impl Setting<'_> {
             return;
         }
         if let Some(name) = self.variable {
+            if matches!(self.kind, Kind::WordList | Kind::ExternalEditor) {
+                let arguments = if is_inherit(value) {
+                    None
+                } else {
+                    Some(
+                        value_words(value)
+                            .expect("validated words")
+                            .into_iter()
+                            .map(Argument::Word)
+                            .collect(),
+                    )
+                };
+                shell.set_variable_arguments(name, arguments);
+                return;
+            }
+            if matches!(self.kind, Kind::PickerProvider) && text(value) == Some("") {
+                shell.set_variable_arguments(name, Some(Vec::new()));
+                return;
+            }
             let word = match value {
                 Value::Bool(true) => "1".into(),
                 Value::Bool(false) => "0".into(),
@@ -911,13 +1084,14 @@ impl State {
     fn desired<'a>(
         &'a self,
         setting: &Setting<'_>,
+        shell: &Shell,
         themes: &ThemeManager,
         menus: &MenuRegistry,
     ) -> (Source, &'a Value) {
         if let Some(value) = &self.local {
             (Source::Local, value)
         } else if let Some(value) = &self.saved
-            && setting.pending(value, themes, menus).is_none()
+            && setting.pending(value, shell, themes, menus).is_none()
         {
             (Source::Saved, value)
         } else {
@@ -928,10 +1102,11 @@ impl State {
     fn source_name(
         &self,
         setting: &Setting<'_>,
+        shell: &Shell,
         themes: &ThemeManager,
         menus: &MenuRegistry,
     ) -> &'static str {
-        match self.desired(setting, themes, menus).0 {
+        match self.desired(setting, shell, themes, menus).0 {
             Source::Local => "local",
             Source::Saved => "saved",
             Source::Startup if self.startup.default => "default",
@@ -1026,7 +1201,10 @@ impl Preferences {
                 None if setting.id == "appearance.theme" => value == string("workbench"),
                 None => value == string("strict"),
             };
-            let resolved = if let Kind::Binding(_, _) = setting.kind {
+            let resolved = if matches!(
+                setting.kind,
+                Kind::Binding(_, _) | Kind::ExternalEditor | Kind::WordList
+            ) {
                 Some(setting.effective(
                     shell,
                     themes,
@@ -1212,7 +1390,7 @@ impl Preferences {
         let mut changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
-            let (source, value) = state.desired(&setting, themes, menus);
+            let (source, value) = state.desired(&setting, shell, themes, menus);
             if matches!(setting.kind, Kind::Binding(_, _)) {
                 let effective = setting.read(shell, themes, completions, menus, bindings);
                 changed |= state.last != effective;
@@ -1411,17 +1589,17 @@ impl Preferences {
             id: setting.id.into(),
             group: setting.group.into(),
             label: setting.label.into(),
-            description: self.description(setting, themes, menus),
+            description: self.description(setting, shell, themes, menus),
             effective: setting.effective(shell, themes, completions, menus, bindings),
             startup: state.startup.displayed().clone(),
             saved: state.saved.clone(),
             local: state.local.clone(),
-            choices: setting.choices(themes, menus),
+            choices: setting.choices(shell, themes, menus),
             writable: true,
             pending: state
                 .saved
                 .as_ref()
-                .and_then(|value| setting.pending(value, themes, menus)),
+                .and_then(|value| setting.pending(value, shell, themes, menus)),
             legacy: setting.legacy.into(),
             timing: "live".into(),
         }
@@ -1471,7 +1649,7 @@ impl Preferences {
             let setting = setting(id)?;
             if let Some(value) = value {
                 setting.validate(value)?;
-                if let Some(error) = setting.pending(value, themes, &self.menus.borrow()) {
+                if let Some(error) = setting.pending(value, shell, themes, &self.menus.borrow()) {
                     return Err(error);
                 }
             }
@@ -1545,6 +1723,7 @@ impl Preferences {
     fn description(
         &self,
         preference: &Setting<'_>,
+        shell: &Shell,
         themes: &ThemeManager,
         menus: &MenuRegistry,
     ) -> String {
@@ -1555,7 +1734,7 @@ impl Preferences {
                 let id = format!("{ROUTE_PREFIX}{route}");
                 let source = self.states.get(&id).map_or("local", |state| {
                     let route_setting = setting(&id).expect("registered route");
-                    state.source_name(&route_setting, themes, menus)
+                    state.source_name(&route_setting, shell, themes, menus)
                 });
                 description.push_str(&format!(
                     " Effective frontend: {} via {} ({}).",
@@ -1600,12 +1779,12 @@ impl Preferences {
             ("label".into(), string(setting.label)),
             (
                 "description".into(),
-                string(&self.description(setting, themes, menus)),
+                string(&self.description(setting, shell, themes, menus)),
             ),
             ("type".into(), string(setting.type_name())),
             (
                 "choices".into(),
-                Value::Vector(setting.choices(themes, menus)),
+                Value::Vector(setting.choices(shell, themes, menus)),
             ),
             ("startup".into(), state.startup.displayed().clone()),
             ("saved".into(), optional(state.saved.as_ref())),
@@ -1622,7 +1801,7 @@ impl Preferences {
             ),
             (
                 "source".into(),
-                string(state.source_name(setting, themes, menus)),
+                string(state.source_name(setting, shell, themes, menus)),
             ),
             ("timing".into(), string("live")),
             ("writable".into(), Value::Bool(true)),
@@ -1632,7 +1811,7 @@ impl Preferences {
                 state
                     .saved
                     .as_ref()
-                    .and_then(|value| setting.pending(value, themes, menus))
+                    .and_then(|value| setting.pending(value, shell, themes, menus))
                     .map(Value::String)
                     .unwrap_or(Value::Null),
             ),
@@ -1728,7 +1907,7 @@ impl Preferences {
                         "{}  {}  ({}, {}, live)\n",
                         setting.id,
                         display(&effective),
-                        state.source_name(setting, themes, menus),
+                        state.source_name(setting, shell, themes, menus),
                         setting.type_name(),
                     ));
                 }
@@ -1782,16 +1961,16 @@ impl Preferences {
                     "{} — {}\n{}\nEffective: {} ({})\nStartup: {}\nSaved: {}\nLocal: {}\nType: {}\nTiming: live\nControl: {}\n",
                     setting.id,
                     setting.label,
-                    self.description(&setting, themes, menus),
+                    self.description(&setting, shell, themes, menus),
                     display(&effective),
-                    state.source_name(&setting, themes, menus),
+                    state.source_name(&setting, shell, themes, menus),
                     display(state.startup.displayed()),
                     show(state.saved.as_ref()),
                     show(state.local.as_ref()),
                     setting.type_name(),
                     setting.legacy,
                 );
-                let choices = setting.choices(themes, menus);
+                let choices = setting.choices(shell, themes, menus);
                 if !choices.is_empty() {
                     output.push_str(&format!(
                         "Choices: {}\n",
@@ -1801,7 +1980,7 @@ impl Preferences {
                 if let Some(reason) = state
                     .saved
                     .as_ref()
-                    .and_then(|value| setting.pending(value, themes, menus))
+                    .and_then(|value| setting.pending(value, shell, themes, menus))
                 {
                     output.push_str(&format!("Pending: {reason}\n"));
                 }
@@ -1810,9 +1989,24 @@ impl Preferences {
                     output,
                 )))
             }
-            "set" | "try" if args.len() == 3 => {
+            "set" | "try" if args.len() >= 3 => {
                 let setting = setting(word(1).ok_or_else(usage)?)?;
-                let value = setting.parse_argument(&args[2])?;
+                let value = match &args[2..] {
+                    [argument] => setting.parse_argument(argument)?,
+                    arguments if matches!(setting.kind, Kind::WordList | Kind::ExternalEditor) => {
+                        let words = arguments
+                            .iter()
+                            .map(|argument| match argument {
+                                Argument::Word(word) => Ok(word.clone()),
+                                _ => Err("expected separate literal words"),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let value = words_value(&words);
+                        setting.validate(&value)?;
+                        value
+                    }
+                    _ => return Err(usage()),
+                };
                 let edit = if subcommand == "try" {
                     PreferenceEdit::Try(setting.id.into(), value)
                 } else {
@@ -2026,6 +2220,179 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn word_list_preferences_preserve_arguments_and_restore_original_variables() {
+        let mut fixture = Fixture::new();
+        fixture
+            .shell
+            .run(b"VISUAL=(); EDITOR=(/bin/echo fallback); prompt=('original> ' 'continued> ')")
+            .unwrap();
+        let mut prefs = fixture.initialize("# executable source\n");
+        let command = words_value(&[
+            "/bin/sh".into(),
+            "-c".into(),
+            "two words".into(),
+            "".into(),
+            "{file}".into(),
+        ]);
+        let prompt = words_value(&["new> ".into(), "".into()]);
+        let editor = "editor.external-command";
+        let prompts = "appearance.prompt";
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set(editor.into(), command.clone(), None),
+                    PreferenceEdit::Set(prompts.into(), prompt.clone(), None),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            words_value(&super::super::buffer_editor::editor_command(&fixture.shell)),
+            command
+        );
+        assert_eq!(
+            words_value(&super::super::prompt_words(&fixture.shell)),
+            prompt
+        );
+        let stored =
+            parse_profile(&fs::read(fixture.path()).unwrap(), fixture.shell.dialect()).unwrap();
+        assert_eq!(stored.values[editor], command);
+        assert_eq!(stored.values[prompts], prompt);
+
+        fixture.shell.run(b"VISUAL=(/bin/cat 'local arg')").unwrap();
+        fixture.refresh(&mut prefs).unwrap();
+        assert_eq!(
+            prefs.states[editor].local,
+            Some(words_value(&["/bin/cat".into(), "local arg".into()]))
+        );
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Follow(editor.into()))
+            .unwrap();
+        assert_eq!(
+            words_value(&super::super::buffer_editor::editor_command(&fixture.shell)),
+            command
+        );
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Reset(editor.into(), Some(command)),
+                    PreferenceEdit::Reset(prompts.into(), Some(prompt)),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(fixture.shell.variable(b"VISUAL"), Some(Vec::new()));
+        assert_eq!(
+            super::super::buffer_editor::editor_command(&fixture.shell),
+            ["/bin/echo", "fallback"]
+        );
+        assert_eq!(
+            fixture.shell.variable(b"prompt").unwrap(),
+            ["original> ", "continued> "]
+        );
+        assert!(
+            fs::read_to_string(fixture.path())
+                .unwrap()
+                .starts_with("# executable source\n")
+        );
+    }
+
+    #[test]
+    fn picker_provider_choices_follow_functions_and_missing_saved_references_recover() {
+        let mut fixture = Fixture::new();
+        fixture
+            .shell
+            .run(b"fn baseline { yield () }; rcrs_picker_provider=baseline")
+            .unwrap();
+        let mut prefs = fixture.initialize("config preferences {{ 'picker.provider' 'future' }}\n");
+        let row = |fixture: &Fixture, prefs: &Preferences| {
+            prefs
+                .rows(&fixture.shell, &fixture.themes, &fixture.completions)
+                .into_iter()
+                .find(|row| row.id == "picker.provider")
+                .unwrap()
+        };
+        let initial = row(&fixture, &prefs);
+        assert_eq!(initial.effective, string("baseline"));
+        assert!(initial.pending.is_some());
+        assert!(initial.choices.contains(&string("baseline")));
+        fixture.shell.run(b"fn future { yield () }").unwrap();
+        fixture.refresh(&mut prefs).unwrap();
+        let resolved = row(&fixture, &prefs);
+        assert_eq!(resolved.effective, string("future"));
+        assert!(resolved.pending.is_none());
+        assert!(resolved.choices.contains(&string("future")));
+        assert!(
+            fixture
+                .edit(
+                    &mut prefs,
+                    PreferenceEdit::Try("picker.provider".into(), string("missing"))
+                )
+                .is_err()
+        );
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("picker.provider".into(), string("")),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"rcrs_picker_provider"),
+            Some(Vec::new())
+        );
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Follow("picker.provider".into()))
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"rcrs_picker_provider").unwrap(),
+            ["future"]
+        );
+    }
+
+    #[test]
+    fn saved_external_editor_tracks_availability_without_overwriting_startup_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut fixture = Fixture::new();
+        fixture.shell.run(b"VISUAL=(/bin/cat)").unwrap();
+        let editor = fixture.directory.join("future-editor");
+        let command = words_value(&[editor.clone().into_os_string(), "{file}".into()]);
+        let profile = format!(
+            "config preferences {{{{ 'editor.external-command' {} }}}}\n",
+            rcrs::data::encode("rcrs", &command).unwrap()
+        );
+        let mut prefs = fixture.initialize(&profile);
+        let get_row = |fixture: &Fixture, prefs: &Preferences| {
+            prefs
+                .rows(&fixture.shell, &fixture.themes, &fixture.completions)
+                .into_iter()
+                .find(|row| row.id == "editor.external-command")
+                .unwrap()
+        };
+        assert!(get_row(&fixture, &prefs).pending.is_some());
+        assert_eq!(
+            super::super::buffer_editor::editor_command(&fixture.shell),
+            ["/bin/cat"]
+        );
+        fs::write(&editor, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+        fixture.refresh(&mut prefs).unwrap();
+        assert!(get_row(&fixture, &prefs).pending.is_none());
+        assert_eq!(
+            words_value(&super::super::buffer_editor::editor_command(&fixture.shell)),
+            command
+        );
+        fs::remove_file(&editor).unwrap();
+        fixture.refresh(&mut prefs).unwrap();
+        assert!(get_row(&fixture, &prefs).pending.is_some());
+        assert_eq!(
+            super::super::buffer_editor::editor_command(&fixture.shell),
+            ["/bin/cat"]
+        );
+        assert_eq!(fs::read_to_string(fixture.path()).unwrap(), profile);
     }
 
     #[test]

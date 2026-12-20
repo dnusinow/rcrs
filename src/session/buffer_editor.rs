@@ -47,17 +47,21 @@ pub(super) fn edit(shell: &mut Shell, source: &str, cursor: usize) -> io::Result
     fs::read_to_string(path)
 }
 
+pub(super) fn editor_command(shell: &Shell) -> Vec<OsString> {
+    [b"VISUAL".as_slice(), b"EDITOR"]
+        .into_iter()
+        .filter_map(|name| shell.variable(name))
+        .find(|words| words.first().is_some_and(|word| !word.is_empty()))
+        .unwrap_or_else(|| vec!["vi".into()])
+}
+
 pub(super) fn edit_file(
     shell: &mut Shell,
     path: &Path,
     line: usize,
     column: usize,
 ) -> io::Result<()> {
-    let mut words = [b"VISUAL".as_slice(), b"EDITOR"]
-        .into_iter()
-        .filter_map(|name| shell.variable(name))
-        .find(|words| words.first().is_some_and(|word| !word.is_empty()))
-        .unwrap_or_else(|| vec!["vi".into()]);
+    let mut words = editor_command(shell);
     let executable = shell
         .command_paths(words[0].as_bytes())
         .next()

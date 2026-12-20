@@ -1600,6 +1600,49 @@ fn external_editor_loads_a_multiline_draft_and_keeps_a_failed_edit_out() {
 }
 
 #[test]
+fn external_editor_preference_applies_argv_to_the_real_editor() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(
+                concat!(
+                    "config try editor.external-command /bin/sh -c '",
+                    "test \"$1\" = \"two words\" && test -z \"$2\" && ",
+                    "printf \"echo CONFIGURED\\n\" > \"$3\"' sh 'two words' '' '{file}'\r"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo draft\x1be").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "CONFIGURED\n",
+    );
+}
+
+#[test]
+fn picker_provider_preference_completes_function_names_and_uses_the_selection() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn zzpref-picker { yield ({{label 'preferred result' value 'from picker'}}) }; bind emacs ctrl-o editor pick-provider\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config try picker.provider zzpref-p\t")
+                .unwrap();
+            read_until(tty, received, "config try picker.provider zzpref-picker ");
+            tty.write_all(b"\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo \x0f").unwrap();
+            read_until(tty, received, "preferred result");
+            tty.write_all(b"\r\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "from picker\n",
+    );
+}
+
+#[test]
 fn cursor_help_opens_the_pipeline_segments_docs_and_preserves_the_draft() {
     with_keys_prompt(
         |tty, received| {

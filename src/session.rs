@@ -821,6 +821,9 @@ impl<'a> EditSession<'a> {
     }
 
     fn reconfigure_preferences(&mut self) {
+        let prompt = prompt_words(self.shell);
+        self.context.primary = prompt.first().cloned().unwrap_or_default();
+        self.context.continuation = prompt.get(1).cloned().unwrap_or_default();
         self.appearance = Appearance::new(self.shell, self.session.color, self.session.no_color);
         self.history.set_private(
             self.shell
@@ -922,6 +925,7 @@ impl EditSession<'_> {
         }
         preferences::argument_choices(
             context,
+            self.shell,
             &self.session.themes.borrow(),
             &self.session.menus.borrow(),
         )
@@ -951,6 +955,7 @@ impl Hooks for EditSession<'_> {
         let before_keymap = self.active_keymap();
         let before_routes = self.session.menus.borrow().route_generation();
         let before_bindings = self.session.keys.bindings.borrow().generation();
+        let before_provider = self.shell.variable(b"rcrs_picker_provider");
         match self.session.refresh_preferences(self.shell, false) {
             Ok(changed) => {
                 if changed {
@@ -960,6 +965,7 @@ impl Hooks for EditSession<'_> {
                     || before_keymap != self.active_keymap()
                     || before_routes != self.session.menus.borrow().route_generation()
                     || before_bindings != self.session.keys.bindings.borrow().generation()
+                    || before_provider != self.shell.variable(b"rcrs_picker_provider")
             }
             Err(error) => {
                 self.preference_notice = Some(format!("config: {error}"));
@@ -1815,12 +1821,17 @@ fn configured_editor_mode(shell: &Shell) -> Option<EditorMode> {
         .then_some(EditorMode::Insert)
 }
 
+fn prompt_words(shell: &Shell) -> Vec<OsString> {
+    shell
+        .variable(b"prompt")
+        .unwrap_or_else(|| match shell.dialect() {
+            Dialect::Plan9Port => vec!["% ".into(), " ".into()],
+            Dialect::Rakitzis => vec!["; ".into(), OsString::new()],
+        })
+}
+
 fn prompt_context(shell: &Shell, status: i32, duration: Option<Duration>) -> PromptContext {
-    let dialect = shell.dialect();
-    let prompt = shell.variable(b"prompt").unwrap_or_else(|| match dialect {
-        Dialect::Plan9Port => vec!["% ".into(), " ".into()],
-        Dialect::Rakitzis => vec!["; ".into(), OsString::new()],
-    });
+    let prompt = prompt_words(shell);
     PromptContext {
         cwd: env::current_dir().unwrap_or_default(),
         home: shell

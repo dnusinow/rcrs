@@ -142,6 +142,23 @@ The editor action picker can also use the finder frontend.
 config set menu.route.picker.preferences.binding-action finder
 ```
 
+Configure the external editor, rc prompt strings, or the default provider
+used by `editor pick-provider` in settings.
+
+```rc
+config browse editor.external-command
+config set editor.external-command emacsclient -nw '+{line}:{column}' '{file}'
+config set appearance.prompt 'rc> ' '...> '
+config browse picker.provider
+```
+
+The external editor setting updates `VISUAL` and is used for both editing
+drafts and opening `rc`. Choose `inherit` to use `EDITOR` or `vi`.
+In list editors, Tab selects a word, Ctrl-O adds one, Ctrl-K removes it,
+and Ctrl-B/Ctrl-F move it earlier/later. Ctrl-R toggles inheritance.
+The prompt strings are used by the `rc` theme and `rc_prompt` segments.
+Picker provider choices include functions defined in the current shell.
+
 For direct configuration, use the individual preference IDs.
 
 ```rc

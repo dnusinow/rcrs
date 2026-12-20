@@ -201,6 +201,10 @@ enum Input {
         query: Option<Field>,
     },
     Text(Field),
+    Words {
+        list: WordListInput,
+        inherit: bool,
+    },
     Binding(BindingInput),
     Abbreviation {
         expansion: Field,
@@ -261,25 +265,99 @@ impl CommandWord {
     }
 }
 
-struct BindingInput {
+struct WordListInput {
     words: Vec<CommandWord>,
     selected: usize,
+}
+
+impl WordListInput {
+    fn new(value: Option<&Value>) -> Self {
+        let words = match value {
+            Some(Value::Vector(words)) => words.iter().map(CommandWord::from_value).collect(),
+            _ => Vec::new(),
+        };
+        Self { words, selected: 0 }
+    }
+
+    fn values(&self) -> Vec<Value> {
+        self.words.iter().map(CommandWord::value).collect()
+    }
+
+    fn handle(&mut self, key: &Event) -> bool {
+        match key {
+            Event::Ctrl(b'o') => {
+                if !self.words.is_empty() {
+                    self.selected += 1;
+                }
+                self.words
+                    .insert(self.selected, CommandWord::text(String::new()));
+            }
+            Event::Ctrl(b'k') if !self.words.is_empty() => {
+                self.words.remove(self.selected);
+                self.selected = self.selected.min(self.words.len().saturating_sub(1));
+            }
+            Event::Ctrl(b'b') if self.selected > 0 => {
+                self.words.swap(self.selected, self.selected - 1);
+                self.selected -= 1;
+            }
+            Event::Ctrl(b'f') if self.selected + 1 < self.words.len() => {
+                self.words.swap(self.selected, self.selected + 1);
+                self.selected += 1;
+            }
+            Event::Tab | Event::Down | Event::Ctrl(b'n') => {
+                self.selected = move_index(self.selected, 1, self.words.len());
+            }
+            Event::BackTab | Event::Up | Event::Ctrl(b'p') => {
+                self.selected = move_index(self.selected, -1, self.words.len());
+            }
+            _ => {
+                if let Some(word) = self.words.get_mut(self.selected) {
+                    return word.field.handle(key);
+                }
+                return false;
+            }
+        }
+        true
+    }
+
+    fn render(
+        &self,
+        lines: &mut Vec<String>,
+        columns: usize,
+        room: usize,
+        label: impl Fn(usize) -> String,
+    ) -> (usize, usize) {
+        let mut cursor = (lines.len(), 0);
+        if self.words.is_empty() {
+            lines.push("(empty list — Ctrl-O adds a word)".into());
+        }
+        for index in window(self.selected, self.words.len(), room.max(1)) {
+            let marked = if self.selected == index { ">" } else { " " };
+            let prefix = format!("{marked} {}: ", label(index));
+            let (text, column) = self.words[index].field.render(&prefix, columns);
+            if self.selected == index {
+                cursor = (lines.len(), column);
+            }
+            lines.push(text);
+        }
+        cursor
+    }
+}
+
+struct BindingInput {
+    list: WordListInput,
     chord: bool,
     inherit: bool,
 }
 
 impl BindingInput {
     fn new(value: &Value) -> Self {
-        let mut words = match record_field(value, "command") {
-            Some(Value::Vector(words)) => words.iter().map(CommandWord::from_value).collect(),
-            _ => Vec::new(),
-        };
-        if words.is_empty() {
-            words.push(CommandWord::text(String::new()));
+        let mut list = WordListInput::new(record_field(value, "command"));
+        if list.words.is_empty() {
+            list.words.push(CommandWord::text(String::new()));
         }
         Self {
-            words,
-            selected: 0,
+            list,
             chord: record_field(value, "chord") == Some(&Value::Bool(true)),
             inherit: false,
         }
@@ -289,8 +367,11 @@ impl BindingInput {
         if self.inherit {
             return Ok(flag("inherit"));
         }
-        let words: Vec<_> = self.words.iter().map(CommandWord::value).collect();
-        if words[0] == Value::String(String::new()) {
+        let words = self.list.values();
+        if words
+            .first()
+            .is_none_or(|word| *word == Value::String(String::new()))
+        {
             return Err("Enter a command or choose an editor action".into());
         }
         Ok(Value::Dict(vec![
@@ -304,26 +385,10 @@ impl BindingInput {
             self.inherit = !self.inherit;
         } else if self.inherit {
             return false;
+        } else if *key == Event::Ctrl(b't') {
+            self.chord = !self.chord;
         } else {
-            match key {
-                Event::Ctrl(b't') => self.chord = !self.chord,
-                Event::Ctrl(b'o') => {
-                    self.selected += 1;
-                    self.words
-                        .insert(self.selected, CommandWord::text(String::new()));
-                }
-                Event::Ctrl(b'k') if self.selected > 0 => {
-                    self.words.remove(self.selected);
-                    self.selected -= 1;
-                }
-                Event::Tab | Event::Down | Event::Ctrl(b'n') => {
-                    self.selected = move_index(self.selected, 1, self.words.len());
-                }
-                Event::BackTab | Event::Up | Event::Ctrl(b'p') => {
-                    self.selected = move_index(self.selected, -1, self.words.len());
-                }
-                _ => return self.words[self.selected].field.handle(key),
-            }
+            return self.list.handle(key);
         }
         true
     }
@@ -335,6 +400,8 @@ impl Pending {
             "picker.preferences.theme"
         } else if self.id.starts_with("menu.route.") {
             "picker.preferences.menu"
+        } else if self.id == "picker.provider" {
+            "picker.preferences.provider"
         } else {
             "picker.preferences.enum"
         }
@@ -353,6 +420,19 @@ impl Pending {
             Input::Abbreviation {
                 expansion: Field::new(expansion),
                 remove: row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("remove")),
+            }
+        } else if matches!(
+            row.id.as_str(),
+            "appearance.prompt" | "editor.external-command"
+        ) {
+            let configured = row.local.as_ref().or(row.saved.as_ref());
+            let inherit = configured == Some(&flag("inherit"));
+            let value = configured
+                .filter(|value| matches!(value, Value::Vector(_)))
+                .unwrap_or(&row.effective);
+            Input::Words {
+                list: WordListInput::new(Some(value)),
+                inherit,
             }
         } else if let Value::Bool(_) = row.effective {
             Input::Choices {
@@ -391,12 +471,12 @@ impl Pending {
         }
     }
 
-    fn choices(values: &[Value], query: &Option<Field>) -> Vec<usize> {
+    fn choices(id: &str, values: &[Value], query: &Option<Field>) -> Vec<usize> {
         values
             .iter()
             .enumerate()
             .filter_map(|(index, value)| {
-                let label = value_label(value).to_lowercase();
+                let label = choice_label(id, value).to_lowercase();
                 query
                     .as_ref()
                     .is_none_or(|query| {
@@ -438,7 +518,7 @@ impl Pending {
                 selected,
                 query,
             } => {
-                if Self::choices(values, query).contains(selected) {
+                if Self::choices(&self.id, values, query).contains(selected) {
                     Ok(values[*selected].clone())
                 } else {
                     Err("Choose an available value".into())
@@ -458,6 +538,11 @@ impl Pending {
             }
             Input::Text(field) => data::parse("rcrs", field.text.as_bytes()),
             Input::Binding(binding) => binding.value(),
+            Input::Words { list, inherit } => Ok(if *inherit {
+                flag("inherit")
+            } else {
+                Value::Vector(list.values())
+            }),
             Input::Abbreviation { expansion, remove } => Ok(if *remove {
                 flag("remove")
             } else {
@@ -472,6 +557,7 @@ impl Pending {
             Input::Text(_)
                 | Input::Choices { query: Some(_), .. }
                 | Input::Binding(_)
+                | Input::Words { .. }
                 | Input::Abbreviation { .. }
         )
     }
@@ -483,7 +569,7 @@ impl Pending {
             query,
         } = &mut self.input
         {
-            let matching = Self::choices(values, query);
+            let matching = Self::choices(&self.id, values, query);
             let current = matching
                 .iter()
                 .position(|index| index == selected)
@@ -498,6 +584,14 @@ impl Pending {
         match &mut self.input {
             Input::Text(field) => field.handle(key),
             Input::Binding(binding) => binding.handle(key),
+            Input::Words { list, inherit } => {
+                if *key == Event::Ctrl(b'r') {
+                    *inherit = !*inherit;
+                    true
+                } else {
+                    !*inherit && list.handle(key)
+                }
+            }
             Input::Abbreviation { expansion, remove } => {
                 if *key == Event::Ctrl(b'r') {
                     *remove = !*remove;
@@ -514,7 +608,7 @@ impl Pending {
                 if !query.handle(key) {
                     return false;
                 }
-                let matching = Self::choices(values, &Some(query.clone()));
+                let matching = Self::choices(&self.id, values, &Some(query.clone()));
                 if !matching.contains(selected)
                     && let Some(index) = matching.first()
                 {
@@ -551,9 +645,9 @@ impl Pending {
                 .collect::<Vec<_>>();
             match hooks.choose_preference_value("picker.preferences.binding-action", choices, "") {
                 Ok(Some(name)) if valid.contains(&name) => {
-                    binding.words =
+                    binding.list.words =
                         vec![CommandWord::text("editor".into()), CommandWord::text(name)];
-                    binding.selected = 0;
+                    binding.list.selected = 0;
                     binding.inherit = false;
                     self.error = None;
                 }
@@ -577,7 +671,7 @@ impl Pending {
             .enumerate()
             .map(|(index, value)| Choice {
                 value: index.to_string(),
-                display: value_label(value),
+                display: choice_label(&self.id, value),
                 description: (index == *selected).then(|| "Current choice".into()),
                 group: None,
             })
@@ -826,7 +920,7 @@ impl Browser {
             &self.overlay,
             Overlay::Add(_)
                 | Overlay::Edit(Pending {
-                    input: Input::Binding(_) | Input::Abbreviation { .. },
+                    input: Input::Binding(_) | Input::Abbreviation { .. } | Input::Words { .. },
                     ..
                 })
         )
@@ -1461,6 +1555,14 @@ fn value_label(value: &Value) -> String {
     }
 }
 
+fn choice_label(id: &str, value: &Value) -> String {
+    if id == "picker.provider" && matches!(value, Value::String(name) if name.is_empty()) {
+        "None (require explicit provider)".into()
+    } else {
+        value_label(value)
+    }
+}
+
 fn category_label(group: &str) -> &str {
     match group {
         "bindings" => "Key bindings",
@@ -1509,6 +1611,22 @@ fn window(selected: usize, count: usize, room: usize) -> std::ops::Range<usize> 
     let size = room.min(count);
     let start = selected.saturating_sub(size / 2).min(count - size);
     start..start + size
+}
+
+fn command_word_label(index: usize) -> String {
+    if index == 0 {
+        "Command".into()
+    } else {
+        format!("Arg {index}")
+    }
+}
+
+fn prompt_word_label(index: usize) -> String {
+    match index {
+        0 => "Primary".into(),
+        1 => "Continuation".into(),
+        _ => format!("Word {}", index + 1),
+    }
 }
 
 fn selected_list(
@@ -1849,7 +1967,7 @@ fn frame(
                 ));
                 if matches!(
                     pending.input,
-                    Input::Binding(_) | Input::Abbreviation { .. }
+                    Input::Binding(_) | Input::Abbreviation { .. } | Input::Words { .. }
                 ) {
                     lines.push(format!("Startup: {}", value_label(&row.startup)));
                 }
@@ -1864,31 +1982,37 @@ fn frame(
                     } else {
                         format!("Chord: {}", if binding.chord { "On" } else { "Off" })
                     });
-                    let start = lines.len();
                     if binding.inherit {
-                        cursor = (start - 1, 0);
+                        cursor = (lines.len() - 1, 0);
                     } else {
-                        let room = height.saturating_sub(start + error_rows + 3).max(1);
-                        let visible = window(binding.selected, binding.words.len(), room);
-                        let mut word_cursor = (start, 0);
-                        for index in visible {
-                            let word = &binding.words[index];
-                            let marked = if binding.selected == index { ">" } else { " " };
-                            let prefix = if index == 0 {
-                                format!("{marked} Command: ")
-                            } else {
-                                format!("{marked} Arg {index}: ")
-                            };
-                            let (text, col) = word.field.render(&prefix, columns);
-                            if index == binding.selected {
-                                word_cursor = (lines.len(), col);
-                            }
-                            lines.push(text);
-                        }
-                        cursor = word_cursor;
+                        let room = height.saturating_sub(lines.len() + error_rows + 4);
+                        cursor = binding
+                            .list
+                            .render(&mut lines, columns, room, command_word_label);
                     }
                     lines.push("Ctrl-Y Editor action   Ctrl-T Chord   Ctrl-R Inherit".into());
-                    lines.push("Tab/↑/↓ Word   Ctrl-O Add arg   Ctrl-K Remove arg".into());
+                    lines.push("Tab/↑/↓ Word   Ctrl-O Add   Ctrl-K Remove".into());
+                    lines.push("Ctrl-B/F Move word".into());
+                }
+                Input::Words { list, inherit } => {
+                    if *inherit {
+                        cursor = (lines.len(), 0);
+                        lines.push(if pending.id == "editor.external-command" {
+                            "Use EDITOR or vi".into()
+                        } else {
+                            "Use dialect default prompt strings".into()
+                        });
+                    } else {
+                        let room = height.saturating_sub(lines.len() + error_rows + 3);
+                        let label = if pending.id == "editor.external-command" {
+                            command_word_label
+                        } else {
+                            prompt_word_label
+                        };
+                        cursor = list.render(&mut lines, columns, room, label);
+                    }
+                    lines.push("Tab/↑/↓ Word   Ctrl-O Add   Ctrl-K Remove".into());
+                    lines.push("Ctrl-B/F Move word   Ctrl-R Inherit   Ctrl-U Clear field".into());
                 }
                 Input::Abbreviation { expansion, remove } => {
                     if *remove {
@@ -1929,14 +2053,14 @@ fn frame(
                         theme_preview = hooks.theme_preview(&pending.id, &value, viewport);
                     }
                     let preview_room = if theme_preview.is_some() { 2 } else { 0 };
-                    let matches = Pending::choices(values, query);
+                    let matches = Pending::choices(&pending.id, values, query);
                     let selected_index = matches
                         .iter()
                         .position(|index| index == selected)
                         .unwrap_or_default();
                     let options = matches
                         .iter()
-                        .map(|index| value_label(&values[*index]))
+                        .map(|index| choice_label(&pending.id, &values[*index]))
                         .collect::<Vec<_>>();
                     let room = height
                         .saturating_sub(lines.len() + error_rows + preview_room + footer_rows)
@@ -1965,7 +2089,7 @@ fn frame(
                 lines.push(format!("↑/↓ Choose  {search}  {enter}  {back}{local}"));
             } else if matches!(
                 pending.input,
-                Input::Binding(_) | Input::Abbreviation { .. }
+                Input::Binding(_) | Input::Abbreviation { .. } | Input::Words { .. }
             ) {
                 lines.push(format!(
                     "Enter {}  Escape Back{local}",
@@ -2447,6 +2571,12 @@ mod tests {
                 Value::Dict(vec![("inherit".into(), Value::Bool(true))]),
                 "picker.preferences.menu",
             ),
+            (
+                "picker.provider",
+                Value::String(String::new()),
+                Value::String("pick-custom".into()),
+                "picker.preferences.provider",
+            ),
         ] {
             let mut setting = row(id, "Preference", original.clone());
             setting.choices = vec![original, selected.clone()];
@@ -2551,6 +2681,47 @@ mod tests {
         assert_eq!(
             Pending::new(&inherited, Scope::Local).value().unwrap(),
             flag("inherit")
+        );
+    }
+
+    #[test]
+    fn word_list_editor_keeps_exact_words_and_supports_insert_remove_move_and_inherit() {
+        let value = Value::Vector(vec![
+            Value::String("/bin/editor".into()),
+            Value::String("two words".into()),
+            Value::String("".into()),
+        ]);
+        let setting = row("editor.external-command", "External editor", value.clone());
+        let mut pending = Pending::new(&setting, Scope::Saved);
+        assert_eq!(pending.value().unwrap(), value);
+        for event in [
+            Event::Tab,
+            Event::Ctrl(b'f'),
+            Event::Ctrl(b'o'),
+            Event::Paste("{file}".into()),
+        ] {
+            assert!(pending.field_key(&event));
+        }
+        assert_eq!(
+            pending.value().unwrap(),
+            Value::Vector(vec![
+                Value::String("/bin/editor".into()),
+                Value::String("".into()),
+                Value::String("two words".into()),
+                Value::String("{file}".into())
+            ])
+        );
+        assert!(pending.field_key(&Event::Ctrl(b'k')));
+        assert!(pending.field_key(&Event::Ctrl(b'r')));
+        assert_eq!(pending.value().unwrap(), flag("inherit"));
+        assert!(pending.field_key(&Event::Ctrl(b'r')));
+        assert_eq!(
+            pending.value().unwrap(),
+            Value::Vector(vec![
+                Value::String("/bin/editor".into()),
+                Value::String("".into()),
+                Value::String("two words".into())
+            ])
         );
     }
 

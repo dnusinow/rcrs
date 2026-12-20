@@ -1,8 +1,9 @@
 # Live configuration
 
 The nine initial live settings, individual menu routes, single-file
-persistence, atomic multi-setting transactions, synchronization, and individual
-key binding and abbreviation edits are implemented. Further setting adapters
+persistence, atomic multi-setting transactions, synchronization, individual
+key binding and abbreviation edits, external editor commands, rc prompt strings,
+and default picker provider selection are implemented. Further setting adapters
 remain proposed. Make rcrs preferences behave like desktop
 application preferences. A change applies to the running shell, can be saved for future
 sessions, and can reach the other rcrs terminals already open. The terminal
@@ -339,9 +340,29 @@ persisting or applying a change. Preserve command argument boundaries and
 reserved recovery keys. Abbreviation edits preserve all unrelated pairs in
 the legacy association list.
 
-Add other session settings incrementally.
-The `prompt` strings, external editor selection, and picker preferences are
-also candidates for live adapters. Environment strings and lists such as
+Manage these additional settings through the existing variables.
+
+| ID | Existing setting | Apply behavior |
+| --- | --- | --- |
+| `editor.external-command` | `VISUAL` | Use the command words for draft editing and external editing of rc. `inherit` unsets VISUAL and reveals EDITOR or vi. An empty list sets VISUAL to an empty list and also reveals the fallback. |
+| `appearance.prompt` | `prompt` | Use the literal first and second words for the rc theme and rc_prompt segments. Empty lists and empty strings retain their ordinary meanings. `inherit` unsets the variable, revealing dialect defaults. |
+| `picker.provider` | `rcrs_picker_provider` | Choose the default provider function for `editor pick-provider`. An empty string disables the default. Available choices come from the session's functions. |
+
+The word-list adapters accept a list value in a patch or separate literal
+command arguments to `config set` and `config try`. They never split a word
+on whitespace or evaluate its contents. Preserve unset and empty bindings
+when resetting. An unavailable saved external editor or provider is pending
+until it becomes available in that shell, with startup behavior used in the
+meantime. The editor still supports the existing `{file}`, `{line}`, and
+`{column}` placeholders.
+
+```rc
+config set editor.external-command emacsclient -nw '+{line}:{column}' '{file}'
+config set appearance.prompt 'rc> ' '...> '
+config set picker.provider pick-environment
+```
+
+Add other session settings incrementally. Environment strings and lists such as
 `path`, `cdpath`, `home`, and `ifs` remain ordinary programmable shell state
 until a dedicated adapter defines when and how it is appropriate to save
 or synchronize them.
