@@ -45,7 +45,7 @@ greeting Ada | tr a-z A-Z
 
 A simple command first expands its words. That is where variable references, glob patterns, concatenation, and substitutions gain their actual arguments. The evaluator then applies redirections. Its descriptor guard can restore the originals when a command finishes. A bare `exec` with redirects commits the descriptor changes. When lookup reaches an external utility, the evaluator searches `$path` and builds the child environment. The environment codec handles dialect-specific encodings for names and lists, and named functions can be rendered into environment entries. [Expansion, redirection, and external execution](https://github.com/dnusinow/rcrs/blob/main/src/core/eval.rs) · [Environment codec](https://github.com/dnusinow/rcrs/blob/main/src/core/environment.rs)
 
-This boundary also explains why an embedded parser can cover more syntax than an embedded shell can execute. Running the pipeline above requires pipe descriptors, process launch, executable lookup, and wait semantics. A [data pipe](/data/) can hand values from stage to stage directly, though its stages can still request Unix I/O. [Process primitives](https://github.com/dnusinow/rcrs/blob/main/src/core/process.rs) · [Data pipeline loop](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
+This boundary also explains why an embedded parser can cover more syntax than an embedded shell can execute. Running the pipeline above requires pipe descriptors, process launch, executable lookup, and wait semantics. A [data pipe](../data/) can hand values from stage to stage directly, though its stages can still request Unix I/O. [Process primitives](https://github.com/dnusinow/rcrs/blob/main/src/core/process.rs) · [Data pipeline loop](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
 
 ## How terminal jobs fit in
 
@@ -63,7 +63,7 @@ job group:  [greeting child] ---bytes---> [tr child]
 shell terminal + restored terminal modes
 ```
 
-`jobs`, `fg`, `bg`, and `wait` operate on that bookkeeping. The [interactive session](/interactive/) can poll for notifications and use job counts when rendering the prompt. For behavior that depends on which process owns the terminal, start with the PTY cases in the job tests. [Job control spec](https://github.com/dnusinow/rcrs/blob/main/docs/specs/job-control.md) · [Job control tests](https://github.com/dnusinow/rcrs/blob/main/tests/jobs.rs)
+`jobs`, `fg`, `bg`, and `wait` operate on that bookkeeping. The [interactive session](../interactive/) can poll for notifications and use job counts when rendering the prompt. For behavior that depends on which process owns the terminal, start with the PTY cases in the job tests. [Job control spec](https://github.com/dnusinow/rcrs/blob/main/docs/specs/job-control.md) · [Job control tests](https://github.com/dnusinow/rcrs/blob/main/tests/jobs.rs)
 
 ## Directory changes keep session state in sync
 

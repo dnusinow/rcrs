@@ -7,10 +7,10 @@ hero:
   tagline: Follow a command from keystroke to execution. Then find the seams where new menus and prompts could fit.
   actions:
     - text: Follow a command
-      link: /syntax/
+      link: ./syntax/
       icon: right-arrow
     - text: Open the browser lab
-      link: /lab/
+      link: ./lab/
       variant: secondary
 ---
 
@@ -23,16 +23,16 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 <CardGrid>
   <Card title="How commands run">
-    Start with the [lexer and parser](/syntax/), follow the AST through [evaluation and processes](/runtime/), then trace [structured values](/data/) through commands.
+    Start with the [lexer and parser](./syntax/), follow the AST through [evaluation and processes](./runtime/), then trace [structured values](./data/) through commands.
   </Card>
   <Card title="How the terminal feels">
-    Follow a keystroke through the [session and line editor](/interactive/), then see how [completion, help, and the tutorial](/completion/) feed it.
+    Follow a keystroke through the [session and line editor](./interactive/), then see how [completion, help, and the tutorial](./completion/) feed it.
   </Card>
   <Card title="Where to extend rcrs">
-    Trace the boundaries around [pluggable menus and Starship](/extensions/) and see how the [language server and editor clients](/integrations/) already use separate interfaces.
+    Trace the boundaries around [pluggable menus and Starship](./extensions/) and see how the [language server and editor clients](./integrations/) already use separate interfaces.
   </Card>
   <Card title="Try the language">
-    Use the [browser lab](/lab/) to inspect the data structures behind small rc examples.
+    Use the [browser lab](./lab/) to inspect the data structures behind small rc examples.
   </Card>
 </CardGrid>
 
@@ -49,4 +49,4 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 | A prompt, theme, or picker | `src/session/` and `src/themes/` |
 | Diagnostics, hover, or editor completions | `src/analysis.rs` and `src/lsp.rs` |
 
-[Markdown index for this guide](/llms.txt)
+[Markdown index for this guide](./llms.txt)

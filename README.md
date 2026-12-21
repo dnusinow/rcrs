@@ -6,6 +6,11 @@ Use `--rc-compat` with either dialect to run in classic rc mode.
 
 ## Install
 
+See the [installation guide](docs/install.md) for platform packages, the
+Homebrew tap, manual pages, optional scripts, upgrades, and removal.
+The [release page](https://github.com/dnusinow/rcrs/releases) hosts published
+archives.
+
 From the checkout root with Rust and Cargo available, run these commands in
 your current shell.
 
@@ -321,7 +326,9 @@ default.
 
 ### Programmable menus
 
-Source `examples/menus/ribbon.rc` in an interactive session to try one-line
+From a checkout, source `examples/menus/ribbon.rc` in an interactive session.
+For installed releases, see [optional menus](docs/install.md#enable-optional-menus-and-themes).
+The ribbon provides one-line
 completion and editor-action menus. Escape clears the filter, and Escape
 again closes the menu. Ctrl-T opens `fzf` when the installed version
 supports `--accept-nth`. Use `menu show completion.path` to inspect the

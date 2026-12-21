@@ -70,7 +70,8 @@ fn grid-layout {
                 target = selected + step
                 if (action == "tab" && target > NR) target = 1
                 if (action == "back-tab") target = selected <= 1 ? NR : selected - 1
-                if (NR) print ids[target < 1 ? 1 : target > NR ? NR : target]
+                target = target < 1 ? 1 : (target > NR ? NR : target)
+                if (NR) print ids[target]
                 exit
             }
             printf "{\"rows\":["

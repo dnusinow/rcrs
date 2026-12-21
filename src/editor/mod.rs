@@ -1986,14 +1986,14 @@ impl Editor {
                         active_menu.query.get_or_insert_with(String::new);
                         continue;
                     }
-                    Event::Text(text) | Event::Paste(text)
-                        if let Some(query) = &mut active_menu.query =>
-                    {
+                    Event::Text(text) | Event::Paste(text) if active_menu.query.is_some() => {
+                        let query = active_menu.query.as_mut().unwrap();
                         query.push_str(&text);
                         active_menu.update_matches();
                         continue;
                     }
-                    Event::Backspace if let Some(query) = &mut active_menu.query => {
+                    Event::Backspace if active_menu.query.is_some() => {
+                        let query = active_menu.query.as_mut().unwrap();
                         if let Some((last, _)) = query.grapheme_indices(true).next_back() {
                             query.truncate(last);
                             active_menu.update_matches();

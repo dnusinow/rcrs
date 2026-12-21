@@ -85,8 +85,10 @@ impl QueueState {
                     }
                 }
             }
-            Some(_) if let Some(id) = packet.get("id") => {
-                self.pending.insert(id.to_string());
+            Some(_) => {
+                if let Some(id) = packet.get("id") {
+                    self.pending.insert(id.to_string());
+                }
             }
             _ => {}
         }

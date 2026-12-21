@@ -54,4 +54,4 @@ History entries carry the command source, timestamp, and an optional working dir
 
 While the editor waits for input, its notification hook polls the shell for job events and updates the job counts used by the prompt. The session checks for stopped jobs on EOF and hangs up jobs when it exits. On an enabled Ghostty terminal it also emits directory, prompt, and command lifecycle markers to stderr around the editor and evaluator. [Job tracking](https://github.com/dnusinow/rcrs/blob/main/src/jobs.rs) · [Terminal markers](https://github.com/dnusinow/rcrs/blob/main/src/session/terminal_integration.rs)
 
-Follow the draft into [syntax analysis](/syntax/) and [execution](/runtime/), or see how the editor asks for [completion and help](/completion/).
+Follow the draft into [syntax analysis](../syntax/) and [execution](../runtime/), or see how the editor asks for [completion and help](../completion/).

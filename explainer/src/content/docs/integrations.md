@@ -32,7 +32,7 @@ printf 'fn greet { echo hello }\ngreet\n' | rcrs --analyze -
 
 [Server dispatch](https://github.com/dnusinow/rcrs/blob/main/src/lsp.rs) · [Position conversion](https://github.com/dnusinow/rcrs/blob/main/src/lsp/text.rs) · [Workspace source lookup](https://github.com/dnusinow/rcrs/blob/main/src/lsp/workspace.rs)
 
-LSP completion uses `completion_context` and `static_completions` from analysis. The terminal session has access to live shell state and programmable completions, so its candidate list can differ. The custom `rcrs/help` request exposes catalog records on demand, even before a document is opened. [Language server contract](https://github.com/dnusinow/rcrs/blob/main/docs/specs/language-server.md) · [Terminal completion and help](/completion/)
+LSP completion uses `completion_context` and `static_completions` from analysis. The terminal session has access to live shell state and programmable completions, so its candidate list can differ. The custom `rcrs/help` request exposes catalog records on demand, even before a document is opened. [Language server contract](https://github.com/dnusinow/rcrs/blob/main/docs/specs/language-server.md) · [Terminal completion and help](../completion/)
 
 ## When you send code from an editor
 

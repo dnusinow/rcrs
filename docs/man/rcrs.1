@@ -1,0 +1,220 @@
+.TH RCRS 1 "December 21, 2026" "rcrs" "User Commands"
+.SH NAME
+rcrs \- interactive and scripting shell based on Plan 9 rc
+.SH SYNOPSIS
+.B rcrs
+.RI [ options ]
+.RB [ \-c
+.IR command " | " script ]
+.RI [ argument " ...]"
+.br
+.B rcrs
+.RI [ dialect-options ]
+.BR \-\-check " | " \-\-analyze
+.I file
+.br
+.B rcrs
+.RI [ dialect-options ]
+.B \-\-lsp
+.br
+.B rcrs
+.B \-\-tutorial
+.RB [ beginner " | " experienced ]
+.br
+.B rcrs
+.B \-\-init
+.br
+.B rcrs
+.B \-\-import-zsh-history
+.I file
+.br
+.B rcrs
+.BR \-\-help " | " \-\-version
+.SH DESCRIPTION
+.B rcrs
+implements the rc shell language and adds structured data, interactive
+completion, searchable history, programmable menus and prompts.
+The default dialect follows plan9port.
+When standard input is a terminal and no script or command is supplied,
+rcrs enters an interactive session.
+Otherwise it reads a script file, command string, or standard input.
+.PP
+Words are separated by whitespace.
+Single quotes preserve literal text, and a doubled single quote inside
+a quoted word represents a literal single quote.
+Variables hold lists of words and are expanded using a dollar sign.
+The caret joins adjacent words.
+The vertical bar connects commands using a byte stream.
+In native mode, the operator
+.B |>
+passes a structured result as the final argument of the next command.
+.SH OPTIONS
+.TP
+.BI \-\-dialect= plan9port|rakitzis
+Select the rc dialect.
+.TP
+.B \-\-rc-compat
+Disable the native structured-data extensions for classic rc compatibility.
+.TP
+.B \-\-structured-data
+Enable the native structured-data extensions explicitly.
+.TP
+.BI \-c " command"
+Execute a command string.
+Remaining arguments are available as positional parameters.
+.TP
+.B \-i
+Force interactive mode.
+.TP
+.B \-I
+Force noninteractive mode.
+.TP
+.B \-e
+Exit on an unsuccessful command outside a conditional context.
+.TP
+.B \-l
+Set the rc login flag.
+.TP
+.B \-n
+Check syntax without executing commands.
+.TP
+.B \-p
+Skip the interactive startup file.
+.TP
+.B \-s
+Read commands from standard input in the Rakitzis dialect.
+.TP
+.B \-v
+Print script input as it is read.
+.TP
+.B \-x
+Trace commands as they execute.
+.TP
+.BI \-\-check " file"
+Check the syntax of a file without executing it.
+Use
+.B \-
+to read from standard input.
+.TP
+.BI \-\-analyze " file"
+Emit JSON diagnostics and symbols with byte ranges.
+Use
+.B \-
+for standard input.
+.TP
+.B \-\-lsp
+Run the language server over standard input and output.
+.TP
+.BI \-\-tutorial " [beginner|experienced]"
+Start the interactive tutorial.
+.TP
+.B \-\-init
+Create the starter configuration file if missing, or report the existing
+file.
+.TP
+.BI \-\-import-zsh-history " file"
+Import commands from a Zsh history file into rcrs history.
+.TP
+.BR \-h ", " \-\-help
+Print command-line usage.
+.TP
+.B \-\-version
+Print the installed version.
+.SH INTERACTIVE USE
+Run
+.B help
+to browse commands, syntax, settings and keys.
+For example,
+.B help syntax data-pipe
+describes structured pipelines and
+.B help menu
+describes programmable menus.
+.PP
+Tab completes the current word.
+Control-R searches history.
+Alt-X opens the Emacs-style command picker.
+Run
+.B config
+to open interactive preferences and
+.B theme browse
+to explore the bundled prompt themes.
+Optional menu scripts can be sourced from the installation's
+.I share/rcrs/menus/
+directory.
+.SH ENVIRONMENT
+.TP
+.B HOME
+Home directory and fallback location for configuration and state.
+.TP
+.B XDG_CONFIG_HOME
+Configuration root.
+Defaults to
+.IR ~/.config .
+.TP
+.B XDG_STATE_HOME
+Absolute state root.
+Defaults to
+.IR ~/.local/state .
+.TP
+.B RCRS_DIALECT
+Default dialect when no explicit dialect option is supplied.
+.TP
+.B RCRS_COMPAT
+Set to 1 to default to classic rc compatibility.
+.TP
+.B RCRS_HISTORY_PERSIST
+Set to 0 to keep history in memory only.
+.TP
+.B RCRS_HISTORY_SIZE
+Default number of history entries retained in an interactive session.
+.TP
+.B SHELL
+Interactive rcrs exports its executable path to children.
+The startup file may override this value.
+Noninteractive rcrs inherits it.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/rcrs/rc
+Interactive startup file and saved preferences.
+The default location is
+.IR ~/.config/rcrs/rc .
+.TP
+.I $XDG_STATE_HOME/rcrs/history
+History journal, normally under
+.IR ~/.local/state .
+.SH EXIT STATUS
+Script and command execution return the shell's resulting status as a
+process exit code.
+Syntax checking returns zero for valid input and a nonzero status on error.
+Analysis returns zero when no diagnostics are produced and one when
+diagnostics are present.
+.SH EXAMPLES
+.nf
+rcrs -c 'echo hello'
+rcrs --check script.rc
+rcrs --rc-compat script.rc
+.fi
+.PP
+Inside rcrs, define a function and run it:
+.PP
+.nf
+fn greet { echo hello $1 }
+greet world
+.fi
+.PP
+Read a structured document and select a field:
+.PP
+.nf
+read json config.json |> get (server host) |> emit json
+.fi
+.SH SEE ALSO
+.BR sh (1),
+.BR man (1)
+.PP
+.UR https://github.com/dnusinow/rcrs
+Project source, user guide, and release downloads
+.UE
+.PP
+.UR https://dnusinow.github.io/rcrs/
+Internals guide and browser lab
+.UE

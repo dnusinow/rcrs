@@ -8,6 +8,12 @@ use serde_json::{Value, json};
 mod data {
     #[derive(Clone, Debug)]
     pub struct Value;
+
+    // The native CLI uses this special lexer path when loading an on-disk
+    // preferences profile. The browser only analyzes ordinary shell source.
+    pub fn native_dictionary_prefix(_bytes: &[u8]) -> Result<(Vec<()>, usize), String> {
+        Err("configuration profiles are unavailable in the browser lab".into())
+    }
 }
 
 #[path = "../../../src/core/syntax.rs"]

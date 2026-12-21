@@ -29,7 +29,7 @@ emit json <incoming number>
 stdout
 ```
 
-The [parser](/syntax/) builds a `Command::DataPipe` tree with simple command stages. `Shell::eval_data_pipe` collects the stages, expands each stage's written arguments, and appends the incoming result as one argument. It runs in the current evaluator. A nonfinal stage must succeed and yield a result. A result of `null` or `false` is still present, because status and the optional value are tracked independently. The final stage can return another value or handle the value itself, as `emit` does. [Data pipeline loop](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
+The [parser](../syntax/) builds a `Command::DataPipe` tree with simple command stages. `Shell::eval_data_pipe` collects the stages, expands each stage's written arguments, and appends the incoming result as one argument. It runs in the current evaluator. A nonfinal stage must succeed and yield a result. A result of `null` or `false` is still present, because status and the optional value are tracked independently. The final stage can return another value or handle the value itself, as `emit` does. [Data pipeline loop](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
 
 ## Keep the shape until you need bytes
 

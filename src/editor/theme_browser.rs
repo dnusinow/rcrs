@@ -156,7 +156,8 @@ pub fn browse_themes_with_bindings(
                 Event::Escape | Event::Interrupt | Event::End | Event::Ctrl(b'd') => {
                     return Ok(None);
                 }
-                Event::Text(text) | Event::Paste(text) if let Some(query) = &mut browser.query => {
+                Event::Text(text) | Event::Paste(text) if browser.query.is_some() => {
+                    let query = browser.query.as_mut().unwrap();
                     query.extend(
                         text.chars()
                             .map(|ch| if ch.is_whitespace() { ' ' } else { ch }),

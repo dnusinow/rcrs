@@ -53,4 +53,4 @@ Expensive catalog or registered provider work runs in a forked `CompletionWorker
 
 `rcrs --tutorial` enters the lesson runner. The lesson definitions and progress logic live alongside the terminal view. `:hint` and `:solution` reveal lesson guidance, while `:find TOPIC` connects the lesson interface to the help catalog. The `:try` path uses a temporary practice directory and runs rcrs with bounded process capture so the tutorial can show output and evaluate drills. A configured coach can propose a drill. `Drill::parse` checks the reply's shape, field sizes, and solution syntax before the tutorial offers it as an exercise. [Tutorial runner](https://github.com/dnusinow/rcrs/blob/main/src/tutorial.rs) · [Lessons](https://github.com/dnusinow/rcrs/blob/main/src/tutorial/lessons.rs) · [Process capture](https://github.com/dnusinow/rcrs/blob/main/src/tutorial/process.rs)
 
-For a custom search window fed by an rcrs function, see [pickers and prompt extensions](/extensions/).
+For a custom search window fed by an rcrs function, see [pickers and prompt extensions](../extensions/).

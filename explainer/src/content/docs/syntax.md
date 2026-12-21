@@ -3,7 +3,7 @@ title: Lexer and parser
 description: Follow rc source bytes through tokenization, precedence, contextual words, and syntax checking.
 ---
 
-The parser turns rc source bytes into a tree of commands and words. Commands describe what runs. Words describe how to get arguments, so a word for `$name` still contains a variable reference at this point. Expansion happens later, when the [evaluator](/runtime/) has access to the shell's current state. [Token and tree definitions](https://github.com/dnusinow/rcrs/blob/main/src/core/syntax.rs)
+The parser turns rc source bytes into a tree of commands and words. Commands describe what runs. Words describe how to get arguments, so a word for `$name` still contains a variable reference at this point. Expansion happens later, when the [evaluator](../runtime/) has access to the shell's current state. [Token and tree definitions](https://github.com/dnusinow/rcrs/blob/main/src/core/syntax.rs)
 
 ```text
 source bytes
@@ -43,7 +43,7 @@ List
    └─ Simple     printf 'done\n'
 ```
 
-See the tokens and the tree side by side in the [browser lab](/lab/). Paste a pipeline and select **Inspect syntax**.
+See the tokens and the tree side by side in the [browser lab](../lab/). Paste a pipeline and select **Inspect syntax**.
 
 ## Where adjacency changes meaning
 

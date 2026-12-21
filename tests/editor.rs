@@ -1901,7 +1901,11 @@ fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
             read_until(tty, received, "Filter (1): east");
             tty.write_all(b"\x1b").unwrap();
             read_until(tty, received, "Filter (2): ");
-            tty.write_all(b"\x14\r").unwrap();
+            tty.write_all(b"\x14").unwrap();
+            read_until(tty, received, "\x1b[?2004l");
+            read_until(tty, received, "\x1b[?2004h");
+            read_until(tty, received, "echo program-west");
+            tty.write_all(b"\r").unwrap();
             wait_for_keys_prompt(tty, received);
         },
         "program-west\n",
@@ -1985,6 +1989,8 @@ fn menu_frontend_foreground_stop_resume_and_interrupt_restore_the_terminal() {
 
             tty.write_all(b"echo program\t\x14").unwrap();
             read_until(tty, received, "FOREGROUND-FIXTURE-READY");
+            let foreground = unsafe { libc::tcgetpgrp(tty.as_raw_fd()) };
+            assert!(foreground > 0);
             tty.write_all(b"\x1a").unwrap();
             read_until(tty, received, "\x1b[?2004h");
             read_until(tty, received, "Filter (2)");
@@ -1993,6 +1999,23 @@ fn menu_frontend_foreground_stop_resume_and_interrupt_restore_the_terminal() {
 
             tty.write_all(b"fg\r").unwrap();
             read_until(tty, received, "\x1b[?2004l");
+            // The editor disables bracketed paste before the resumed job owns
+            // the terminal. Wait for the actual handoff before sending input.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let mut modes = std::mem::MaybeUninit::<libc::termios>::uninit();
+                let group = unsafe { libc::tcgetpgrp(tty.as_raw_fd()) };
+                assert_eq!(
+                    unsafe { libc::tcgetattr(tty.as_raw_fd(), modes.as_mut_ptr()) },
+                    0
+                );
+                let modes = unsafe { modes.assume_init() };
+                if group == foreground && modes.c_lflag & libc::ICANON != 0 {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "job did not regain the terminal");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             tty.write_all(b"resume-fixture\r").unwrap();
             read_until(tty, received, "test result:");
             read_until(tty, received, "\x1b[?2004h");
@@ -2020,7 +2043,9 @@ fn menu_frontend_timeout_falls_back_to_stock_once() {
             read_until(tty, received, "timed out");
             read_until(tty, received, "Filter (2)");
             tty.write_all(b"\r\r").unwrap();
-            let transcript = read_until(tty, received, "keys> ");
+            let mut transcript = read_until(tty, received, "\x1b[?2004l");
+            transcript.extend(read_until(tty, received, "\x1b[?2004h"));
+            transcript.extend(read_until(tty, received, "keys> "));
             let transcript = String::from_utf8_lossy(&transcript);
             assert!(!transcript.contains("STALE-MENU-RENDER"));
             assert!(!transcript.contains("timed out"));
@@ -2416,7 +2441,8 @@ fn shared_environment_preferences_update_command_lookup_completion_and_shell_exp
         b.expect("keys> ");
         b.command("env-probe-gamma", Some("new-command\r\n"));
         b.command(
-            "/usr/bin/printenv PATH",
+            // GNU printenv may quote values when stdout is a terminal.
+            "/usr/bin/printenv PATH | /bin/cat",
             Some(&format!("{}:/bin:/usr/bin\r\n", new_bin.display())),
         );
 
@@ -2480,7 +2506,7 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
         a.send(b"q");
         a.expect("keys> ");
         b.command(
-            "/usr/bin/printenv PREFS_GENERIC_CREATED",
+            "/usr/bin/printenv PREFS_GENERIC_CREATED | /bin/cat",
             Some("literal value; still text\r\n"),
         );
 
@@ -2492,7 +2518,7 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
         a.send(b"q");
         a.expect("keys> ");
         b.command(
-            "/usr/bin/printenv MANPATH",
+            "/usr/bin/printenv MANPATH | /bin/cat",
             Some("/first:/middle:/last\r\n"),
         );
 

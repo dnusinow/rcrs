@@ -1,0 +1,188 @@
+name: Release packages
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Validate tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Install Linux test tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y man-db mandoc
+      - name: Test
+        # Interactive callbacks have real deadlines. Avoid competing PTY fixtures.
+        run: cargo test --locked -- --test-threads=1
+      - name: Build
+        run: cargo build --locked --release --target "${{ matrix.target }}"
+      - name: Validate and stage archive
+        run: |
+          mandoc -T lint docs/man/rcrs.1
+          scripts/release/package.sh "target/${{ matrix.target }}/release/rcrs" "${{ matrix.target }}" release
+          python3 scripts/release/smoke.py release/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-input-${{ matrix.target }}
+          path: release/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+
+  linux-compatibility:
+    name: Installed shell on ${{ matrix.image }}
+    needs: package
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            dependencies: apt-get update && apt-get install -y python3 man-db tar gzip
+          - image: debian:12
+            dependencies: apt-get update && apt-get install -y python3 man-db tar gzip
+          - image: fedora:44
+            dependencies: dnf install -y python3 man-db tar gzip gawk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-input-x86_64-unknown-linux-gnu
+          path: release
+      - name: Smoke test in distribution container
+        env:
+          IMAGE: ${{ matrix.image }}
+          DEPENDENCIES: ${{ matrix.dependencies }}
+        run: |
+          docker run --rm --init -v "$PWD:/source:ro" "$IMAGE" sh -ec "
+            $DEPENDENCIES
+            if [ -x /usr/bin/man.REAL ]; then
+              mv /usr/bin/man /usr/bin/man.minimized
+              dpkg-divert --rename --remove /usr/bin/man
+            fi
+            python3 /source/scripts/release/smoke.py /source/release/*.tar.gz
+          "
+
+  explainer:
+    runs-on: ubuntu-22.04
+    env:
+      EXPLAINER_SITE: ${{ vars.EXPLAINER_SITE || 'https://dnusinow.github.io/rcrs/' }}
+      ASTRO_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and WebAssembly target
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: explainer/package-lock.json
+      - name: Build explainer from the same sources
+        run: |
+          sh explainer/lab/build.sh
+          node explainer/lab/smoke.mjs
+          npm ci --prefix explainer
+          npm run build --prefix explainer
+          python3 scripts/release/check_site.py explainer/dist "$EXPLAINER_SITE"
+      - name: Archive site
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+          mkdir -p release
+          tar -czf "release/rcrs-$version-explainer.tar.gz" -C explainer/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-input-explainer
+          path: release/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-pages-artifact@v3
+        if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_EXPLAINER == 'true'
+        with:
+          path: explainer/dist
+
+  assemble:
+    needs: [package, linux-compatibility, explainer]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-input-*
+          merge-multiple: true
+          path: release
+      - name: Generate Homebrew formula and checksums
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+          python3 scripts/release/formula.py "$version" release --repository "$GITHUB_REPOSITORY"
+          ruby -c release/rcrs.rb
+          (cd release && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release/*
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: assemble
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --generate-notes
+
+  deploy-explainer:
+    if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_EXPLAINER == 'true'
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

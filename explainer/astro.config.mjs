@@ -6,10 +6,12 @@ import codeblocks, { linksValidatorExclude } from 'starlight-codeblocks';
 import linksValidator from 'starlight-links-validator';
 
 const grammarUrl = new URL('../editor/vscode/syntaxes/rcrs.tmLanguage.json', import.meta.url);
+const site = new URL(process.env.EXPLAINER_SITE ?? 'http://localhost:4321');
 const grammar = JSON.parse(readFileSync(grammarUrl, 'utf8'));
 
 export default defineConfig({
-  site: process.env.EXPLAINER_SITE ?? 'http://localhost:4321',
+  site: site.origin,
+  base: site.pathname,
   trailingSlash: 'always',
   integrations: [
     starlight({
@@ -19,7 +21,7 @@ export default defineConfig({
       components: { Head: './src/components/GuideHead.astro' },
       social: [{ icon: 'github', label: 'rcrs source', href: 'https://github.com/dnusinow/rcrs' }],
       expressiveCode: { shiki: { langs: [{ ...grammar, aliases: ['rc'] }] } },
-      plugins: [codeblocks(), linksValidator({ exclude: linksValidatorExclude })],
+      plugins: [codeblocks(), linksValidator({ exclude: linksValidatorExclude, errorOnRelativeLinks: false })],
       sidebar: [
         { label: 'Overview', slug: '' },
         { label: 'Language', items: [

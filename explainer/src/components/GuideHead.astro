@@ -2,9 +2,10 @@
 import Head from '@astrojs/starlight/components/Head.astro';
 const { id } = Astro.locals.starlightRoute;
 const root = id === 'index' || !id;
-const image = new URL('/guide-card.png', Astro.site);
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const image = new URL(`${base}/guide-card.png`, Astro.site);
 ---
 <Head><slot /></Head>
 <meta property="og:image" content={image.href} />
 <meta name="twitter:image" content={image.href} />
-<link rel="alternate" type="text/markdown" href={root ? '/index.md' : `/${id}.md`} />
+{id !== '404' && <link rel="alternate" type="text/markdown" href={`${base}/${root ? 'index' : id}.md`} />}

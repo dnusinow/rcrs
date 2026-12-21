@@ -2,7 +2,8 @@
 
 ## Install and configure
 
-Run these commands from the rcrs checkout root in Zsh.
+For release archives and Homebrew, see the [installation guide](../install.md).
+For a developer install, run these commands from the rcrs checkout root in Zsh.
 
 ```zsh
 cargo install --locked --path .
@@ -47,8 +48,7 @@ rcrs_bin="$PWD/target/debug/rcrs"
 ```
 
 Run `exit` in rcrs to return to the same Zsh session. You can also open a
-new Ghostty window or tab and run the built binary from Zsh there. Both
-launches leave your login shell and Zsh configuration in place.
+new Ghostty window or tab and run the built binary from Zsh there.
 
 To try the defaults with a fresh rcrs config and history, run the following
 from Zsh after exiting the first session. Keep the temporary directory path
