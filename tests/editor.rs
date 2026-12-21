@@ -264,6 +264,77 @@ fn wait_for_pty_child(
 }
 
 #[test]
+fn interactive_backslash_newline_continues_the_command() {
+    let (mut tty, slave) = editor_pty();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(slave))
+        .spawn()
+        .unwrap();
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "% ");
+        tty.write_all(b"theme use rc; prompt=(ready^'> ' more^'> ')\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "ready> ");
+
+        tty.write_all(b"echo one \\\r").unwrap();
+        read_until(&mut tty, &mut received, "more> ");
+        read_until(
+            &mut tty,
+            &mut received,
+            "escaped newline requires more input",
+        );
+        tty.write_all(b"two\\\r").unwrap();
+        read_until(
+            &mut tty,
+            &mut received,
+            "escaped newline requires more input",
+        );
+        tty.write_all(b"three\r").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[?2004l");
+        read_until(&mut tty, &mut received, "ready> ");
+
+        tty.write_all(b"echo blank\\\r").unwrap();
+        read_until(&mut tty, &mut received, "more> ");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[?2004l");
+        read_until(&mut tty, &mut received, "ready> ");
+
+        tty.write_all(b"echo comment # \\\r").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[?2004l");
+        read_until(&mut tty, &mut received, "ready> ");
+        tty.write_all(b"echo 'literal\\\r").unwrap();
+        read_until(&mut tty, &mut received, "more> ");
+        tty.write_all(b"value'\r").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[?2004l");
+        read_until(&mut tty, &mut received, "ready> ");
+
+        tty.write_all(b"\x04").unwrap();
+        assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        assert_eq!(stdout, "one two three\nblank\ncomment\nliteral\\\nvalue\n");
+    }));
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
 fn timed_chords_and_bound_shell_commands_preserve_the_draft() {
     let (mut master, slave) = editor_pty();
     let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))

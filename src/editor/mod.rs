@@ -2067,7 +2067,13 @@ fn submit(
     output: &mut impl Write,
     hooks: &mut impl Hooks,
 ) -> io::Result<Option<Outcome>> {
-    Ok(match hooks.check(state.source()) {
+    // Let the lexer see the newline supplied by Enter when a backslash may
+    // escape it. A blank line following an escaped newline also needs its
+    // own newline to terminate the command.
+    let source = state.source();
+    let terminated =
+        (source.ends_with('\\') || source.ends_with("\\\n")).then(|| format!("{source}\n"));
+    Ok(match hooks.check(terminated.as_deref().unwrap_or(source)) {
         validation @ (Validation::Incomplete | Validation::Pending(_)) => {
             if let Validation::Pending(reason) = validation {
                 state.pending_syntax = Some(reason);
@@ -2078,7 +2084,9 @@ fn submit(
         }
         Validation::Complete => {
             display.finish(output)?;
-            Some(Outcome::Submitted(std::mem::take(&mut state.text)))
+            Some(Outcome::Submitted(
+                terminated.unwrap_or_else(|| std::mem::take(&mut state.text)),
+            ))
         }
         Validation::Error(message) => {
             display.finish(output)?;
