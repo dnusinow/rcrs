@@ -204,16 +204,23 @@ pub(super) const SETTINGS: &[Topic] = &[
     ),
     setting(
         "RCRS_HISTORY_SIZE",
-        "Set the maximum number of retained history entries.",
+        "Set the number of history entries available in the interactive session.",
         "1000",
-        "A nonnegative integer. Zero disables retention.",
+        "A nonnegative integer. Zero disables recording. Use config set history.capacity to change the live window. The inherited launch value also supplies the journal retention default.",
+        "launch",
+    ),
+    setting(
+        "RCRS_HISTORY_RETENTION",
+        "Set the launch default for the shared history journal limit.",
+        "Inherited history size, or 1000.",
+        "A positive integer. Use config set history.retention to change the shared policy live. Lower values can prune old entries during compaction.",
         "launch",
     ),
     setting(
         "RCRS_HISTORY_PERSIST",
         "Enable or disable the history journal.",
         "1",
-        "0 for memory-only history. Persistence also needs a state directory.",
+        "0 for memory-only history. Use config set history.persistence to change the live setting. Commands recorded in memory-only mode never get uploaded to the journal.",
         "launch",
     ),
     setting(

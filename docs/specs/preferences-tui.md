@@ -4,7 +4,7 @@ The stock preferences browser supports live scalar and menu route edits,
 local overrides, theme previews, atomic undo, programmable settings search
 and routed value selectors, including dedicated key binding and abbreviation
 editors, external editor commands, rc prompt strings, provider selection,
-and interactive menu frontend previews.
+interactive menu frontend previews, and live history policy controls.
 The terminal preferences editor uses the
 [live configuration](live-configuration.md) service. The editor should make
 common configuration changes quick, give their effects immediate visibility,
@@ -354,7 +354,7 @@ configuration specification, using the same registry. Group them as follows.
 | Appearance | Prompt theme, prompt glyphs. |
 | Editor | Editing style, chord timeout, prefix hints. |
 | Completion | Matching behavior, short/long option-prefix behavior. |
-| History | Private history mode. |
+| History | Private history mode, interactive capacity, shared journal retention, and persistence. |
 | Navigation | Automatic directory changes. |
 | System | Read-only information such as dialect, compatibility mode, terminal capabilities, and storage locations. |
 
@@ -364,6 +364,13 @@ live adapters are implemented. The TUI should never advertise a setting as
 live-editable merely because it appears in the help catalog.
 
 Dedicated collection categories make larger collections practical to manage.
+
+The History category offers numeric editors for the recall window and journal
+retention, alongside the persistence and privacy toggles. The retention editor
+explains that later compaction can discard old durable entries and offers only
+shared edits. Capacity and persistence also offer local overrides. Storage
+errors are visible in the persistence setting; the user can retry by selecting
+On again or refreshing the profile.
 
 - **Key bindings.** List effective keymaps and bindings including presets and
   legacy entries. Search by physical key, command, or editor action. Capture

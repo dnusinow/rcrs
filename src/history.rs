@@ -2,7 +2,7 @@
 
 mod zsh;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -11,6 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,7 @@ const MAGIC: &[u8; 9] = b"RCRSHIST\x02";
 const HEADER_LEN: usize = 12;
 const MAX_SOURCE: usize = 16 * 1024 * 1024;
 const MAX_DIRECTORY: usize = 64 * 1024;
-const DEFAULT_CAPACITY: usize = 1000;
+pub const DEFAULT_CAPACITY: usize = 1000;
 
 #[derive(Debug, Clone)]
 pub struct HistoryConfig {
@@ -28,26 +29,43 @@ pub struct HistoryConfig {
 }
 
 impl HistoryConfig {
-    pub fn from_env() -> Self {
-        let state_root = env::var_os("XDG_STATE_HOME")
+    pub fn journal_path() -> Option<PathBuf> {
+        env::var_os("XDG_STATE_HOME")
             .filter(|path| !path.is_empty() && Path::new(path).is_absolute())
             .map(PathBuf::from)
             .or_else(|| {
                 env::var_os("HOME")
                     .filter(|home| !home.is_empty())
                     .map(|home| PathBuf::from(home).join(".local/state"))
-            });
+            })
+            .map(|root| root.join("rcrs/history"))
+    }
+
+    pub fn from_env() -> Self {
         let capacity = env::var("RCRS_HISTORY_SIZE")
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(DEFAULT_CAPACITY);
         let persistence = env::var_os("RCRS_HISTORY_PERSIST").is_none_or(|value| value != "0");
         Self {
-            path: state_root
-                .filter(|_| persistence)
-                .map(|root| root.join("rcrs/history")),
+            path: Self::journal_path().filter(|_| persistence),
             capacity,
         }
+    }
+
+    pub fn startup_retention() -> usize {
+        env::var("RCRS_HISTORY_RETENTION")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or_else(|| {
+                let capacity = Self::from_env().capacity;
+                if capacity == 0 {
+                    DEFAULT_CAPACITY
+                } else {
+                    capacity
+                }
+            })
     }
 }
 
@@ -57,24 +75,49 @@ impl Default for HistoryConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
     pub source: Vec<u8>,
     pub timestamp: i64,
     pub directory: Option<PathBuf>,
 }
 
+struct MemoryEntry {
+    entry: Entry,
+    // Remember the durable entry seen just before recording locally. This
+    // keeps later journal appends ordered after a memory-only command even
+    // when their timestamps have the same second.
+    anchor: Option<Arc<Entry>>,
+    anchored: bool,
+}
+
 pub struct History {
     config: HistoryConfig,
+    requested_path: Option<PathBuf>,
+    retention: usize,
     entries: Vec<Entry>,
+    visible_local: Vec<bool>,
+    memory_entries: Vec<MemoryEntry>,
+    last_disk: Option<Arc<Entry>>,
+    disk_known: bool,
+    storage_error: Option<String>,
     private: bool,
 }
 
 impl History {
     pub fn new(config: HistoryConfig) -> Self {
+        let requested_path = config.path.clone();
+        let retention = config.capacity;
         Self {
             config,
+            requested_path,
+            retention,
             entries: Vec::new(),
+            visible_local: Vec::new(),
+            memory_entries: Vec::new(),
+            last_disk: None,
+            disk_known: false,
+            storage_error: None,
             private: false,
         }
     }
@@ -87,16 +130,67 @@ impl History {
         self.private = private;
     }
 
+    pub fn storage_error(&self) -> Option<&str> {
+        self.storage_error.as_deref()
+    }
+
+    pub fn retry_persistence(&mut self) {
+        if self.storage_error.is_some() {
+            self.requested_path = None;
+        }
+    }
+
+    /// Reconfigure the visible window and journal independently. Disabling
+    /// persistence retains the current window. Re-enabling never uploads
+    /// commands recorded while the journal was inactive.
+    pub fn configure(
+        &mut self,
+        capacity: usize,
+        retention: usize,
+        path: Option<PathBuf>,
+    ) -> io::Result<()> {
+        if retention == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "journal retention must be positive",
+            ));
+        }
+        let resize = self.config.capacity != capacity;
+        self.config.capacity = capacity;
+        self.retention = retention;
+        let switch = self.requested_path != path;
+        if switch {
+            self.requested_path = path.clone();
+            self.config.path = path;
+            self.storage_error = None;
+        }
+        self.trim();
+        if switch && let Some(path) = &self.config.path {
+            // Validate access when the user explicitly enables the journal.
+            let result = open_history(path).and_then(|(_lock, file)| read_log(file, capacity));
+            match result {
+                Ok(log) => self.merge_disk(log.entries.into()),
+                Err(error) => return Err(self.fail_storage(error)),
+            }
+        } else if resize {
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
     pub fn refresh(&mut self) -> io::Result<()> {
         let Some(path) = &self.config.path else {
             return Ok(());
         };
         match load(path, self.config.capacity) {
-            Ok(Some(entries)) => self.entries = entries,
-            Ok(None) => {}
+            Ok(Some(entries)) => self.merge_disk(entries),
+            Ok(None) => {
+                if self.last_disk.is_none() {
+                    self.disk_known = true;
+                }
+            }
             Err(error) => {
-                self.config.path = None;
-                return Err(error);
+                return Err(self.fail_storage(error));
             }
         }
         Ok(())
@@ -109,6 +203,17 @@ impl History {
 
     /// Record the working directory at submission, before evaluation can change it.
     pub fn record_in(&mut self, source: &[u8], directory: Option<&Path>) -> io::Result<()> {
+        self.record_with_compaction(source, directory, true)
+    }
+
+    /// When the shared retention policy cannot be established, still record
+    /// the command but defer compaction until a later, authoritative write.
+    pub fn record_with_compaction(
+        &mut self,
+        source: &[u8],
+        directory: Option<&Path>,
+        compact: bool,
+    ) -> io::Result<()> {
         if self.private || self.config.capacity == 0 || source.iter().all(u8::is_ascii_whitespace) {
             return Ok(());
         }
@@ -124,19 +229,18 @@ impl History {
                 .unwrap_or(0),
         };
         if let Some(path) = &self.config.path {
-            match append(path, self.config.capacity, &entry) {
+            match append(path, self.config.capacity, self.retention, &entry, compact) {
                 Ok(entries) => {
-                    self.entries = entries;
+                    self.merge_disk(entries);
                     return Ok(());
                 }
                 Err(error) => {
-                    self.config.path = None;
-                    self.push(entry);
-                    return Err(error);
+                    self.push_local(entry);
+                    return Err(self.fail_storage(error));
                 }
             }
         }
-        self.push(entry);
+        self.push_local(entry);
         Ok(())
     }
 
@@ -185,7 +289,7 @@ impl History {
                 "expected a Zsh history file",
             ));
         }
-        let incoming = zsh::read(BufReader::new(input), self.config.capacity)?;
+        let incoming = zsh::read(BufReader::new(input), self.retention)?;
         if incoming.is_empty() {
             return Ok(0);
         }
@@ -197,8 +301,8 @@ impl History {
                 "source is the rcrs history file",
             ));
         }
-        let mut log = read_log(file, self.config.capacity)?;
-        let available = self.config.capacity - log.entries.len();
+        let mut log = read_log(file, self.retention)?;
+        let available = self.retention - log.entries.len();
         let mut seen: HashSet<_> = log
             .entries
             .iter()
@@ -218,15 +322,96 @@ impl History {
             }
             replace(path, &log.entries)?;
         }
-        self.entries = log.entries.into();
+        self.merge_disk(log.entries.into());
         Ok(count)
     }
 
-    fn push(&mut self, entry: Entry) {
-        if self.entries.len() == self.config.capacity {
-            self.entries.remove(0);
-        }
+    fn fail_storage(&mut self, error: io::Error) -> io::Error {
+        self.config.path = None;
+        self.storage_error = Some(error.to_string());
+        error
+    }
+
+    fn push_local(&mut self, entry: Entry) {
+        self.memory_entries.push(MemoryEntry {
+            entry: entry.clone(),
+            anchor: self.last_disk.clone(),
+            anchored: self.disk_known,
+        });
         self.entries.push(entry);
+        self.visible_local.push(true);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let dropped = self.entries.len().saturating_sub(self.config.capacity);
+        let local = self.visible_local[..dropped]
+            .iter()
+            .filter(|local| **local)
+            .count();
+        self.entries.drain(..dropped);
+        self.visible_local.drain(..dropped);
+        self.memory_entries.drain(..local);
+    }
+
+    fn merge_disk(&mut self, disk: Vec<Entry>) {
+        self.last_disk = disk.last().cloned().map(Arc::new);
+        self.disk_known = true;
+        if self.memory_entries.is_empty() {
+            self.visible_local = vec![false; disk.len()];
+            self.entries = disk;
+            self.trim();
+            return;
+        }
+        let positions: HashMap<_, _> = disk
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry, index + 1))
+            .collect();
+        let mut insertions = vec![Vec::new(); disk.len() + 1];
+        let mut previous = 0;
+        let mut anchors = HashMap::<usize, Arc<Entry>>::new();
+        for local in &mut self.memory_entries {
+            let known_position = match (&local.anchor, local.anchored) {
+                (Some(anchor), _) => positions.get(anchor.as_ref()).copied(),
+                (None, true) => Some(0),
+                (None, false) => None,
+            };
+            let position = known_position
+                .unwrap_or_else(|| {
+                    disk.iter()
+                        .rposition(|entry| {
+                            entry.timestamp < local.entry.timestamp
+                                || (!local.anchored && entry.timestamp == local.entry.timestamp)
+                        })
+                        .map_or(0, |index| index + 1)
+                })
+                .max(previous);
+            if known_position != Some(position) {
+                local.anchor = position.checked_sub(1).map(|index| {
+                    Arc::clone(
+                        anchors
+                            .entry(index)
+                            .or_insert_with(|| Arc::new(disk[index].clone())),
+                    )
+                });
+                local.anchored = true;
+            }
+            insertions[position].push(local.entry.clone());
+            previous = position;
+        }
+        self.entries.clear();
+        self.visible_local.clear();
+        for (index, locals) in insertions.into_iter().enumerate() {
+            self.visible_local
+                .extend(std::iter::repeat_n(true, locals.len()));
+            self.entries.extend(locals);
+            if let Some(entry) = disk.get(index) {
+                self.entries.push(entry.clone());
+                self.visible_local.push(false);
+            }
+        }
+        self.trim();
     }
 }
 
@@ -391,7 +576,13 @@ fn open_history(path: &Path) -> io::Result<(File, File)> {
     Ok((lock, file))
 }
 
-fn append(path: &Path, capacity: usize, entry: &Entry) -> io::Result<Vec<Entry>> {
+fn append(
+    path: &Path,
+    capacity: usize,
+    retention: usize,
+    entry: &Entry,
+    compact: bool,
+) -> io::Result<Vec<Entry>> {
     if entry.source.len() > MAX_SOURCE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -399,9 +590,27 @@ fn append(path: &Path, capacity: usize, entry: &Entry) -> io::Result<Vec<Entry>>
         ));
     }
     let (_lock, mut file) = open_history(path)?;
-    let mut log = read_log(&file, capacity.saturating_sub(1))?;
+    // An ordinary append only needs the visible window. Load the larger
+    // retention window under the same journal lock when compaction is due.
+    let visible = capacity.saturating_sub(1);
+    let mut log = read_log(&file, visible)?;
+    let rewrite =
+        log.legacy || compact && log.count >= retention.saturating_add((retention / 10).max(1));
+    let rewrite_capacity = if compact {
+        retention.saturating_sub(1)
+    } else {
+        usize::MAX
+    };
+    if rewrite && rewrite_capacity > visible {
+        file.seek(SeekFrom::Start(0))?;
+        log = read_log(&file, rewrite_capacity)?;
+    }
     log.entries.push_back(entry.clone());
-    if log.legacy || log.count >= capacity.saturating_add((capacity / 10).max(1)) {
+    if rewrite {
+        if compact {
+            let excess = log.entries.len().saturating_sub(retention.max(1));
+            log.entries.drain(..excess);
+        }
         replace(path, &log.entries)?;
     } else {
         file.set_len(log.valid_end)?;
@@ -412,6 +621,8 @@ fn append(path: &Path, capacity: usize, entry: &Entry) -> io::Result<Vec<Entry>>
         write_frame(&mut file, entry)?;
         file.sync_data()?;
     }
+    let excess = log.entries.len().saturating_sub(capacity);
+    log.entries.drain(..excess);
     Ok(log.entries.into())
 }
 

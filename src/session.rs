@@ -452,6 +452,93 @@ impl Session {
         }
     }
 
+    fn history_policy(&self) -> (usize, usize, Option<PathBuf>) {
+        if let Some(preferences) = self.preferences.borrow().as_ref() {
+            (
+                preferences.history_capacity(),
+                preferences.history_retention(),
+                HistoryConfig::journal_path().filter(|_| preferences.history_persistence()),
+            )
+        } else {
+            let config = HistoryConfig::from_env();
+            (
+                config.capacity,
+                HistoryConfig::startup_retention(),
+                config.path,
+            )
+        }
+    }
+
+    fn update_history_status(&self, history: &History) {
+        if let Some(preferences) = self.preferences.borrow_mut().as_mut() {
+            preferences.set_history_error(history.storage_error().map(str::to_owned));
+        }
+    }
+
+    fn configure_history(&self, shell: &Shell, history: &mut History) -> io::Result<()> {
+        let (capacity, retention, path) = self.history_policy();
+        if self
+            .preferences
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(Preferences::take_history_retry)
+        {
+            history.retry_persistence();
+        }
+        history.set_private(
+            shell
+                .variable(b"rcrs_history_private")
+                .is_some_and(|value| value == ["1"]),
+        );
+        let result = history.configure(capacity, retention, path);
+        self.update_history_status(history);
+        result
+    }
+
+    fn record_history(
+        &self,
+        shell: &mut Shell,
+        history: &mut History,
+        source: &[u8],
+        directory: Option<&std::path::Path>,
+    ) {
+        // Serialize a history append with saves to the active profile so a
+        // terminal cannot compact using an older shared retention policy.
+        let profile = self
+            .preferences
+            .borrow()
+            .as_ref()
+            .and_then(|preferences| preferences.path().map(ToOwned::to_owned));
+        let profile_lock = profile
+            .as_deref()
+            .map(crate::config::lock_active_profile)
+            .transpose();
+        if let Some(preferences) = self.preferences.borrow_mut().as_mut() {
+            preferences.check_at_command_boundary();
+        }
+        if let Err(error) = self.refresh_preferences(shell, false) {
+            eprintln!("config: {error}");
+        }
+        if let Err(error) = self.configure_history(shell, history) {
+            eprintln!("rcrs: history: {error}");
+        }
+        let compact = profile_lock.is_ok()
+            && self
+                .preferences
+                .borrow()
+                .as_ref()
+                .is_none_or(Preferences::valid_revision);
+        if let Some(preferences) = self.preferences.borrow_mut().as_mut() {
+            preferences.set_retention_error(profile_lock.as_ref().err().map(ToString::to_string));
+        }
+        // Hold the profile lock until the journal's append/compaction finishes.
+        if let Err(error) = history.record_with_compaction(source, directory, compact) {
+            eprintln!("rcrs: history: {error}");
+        }
+        drop(profile_lock);
+        self.update_history_status(history);
+    }
+
     fn open_preferences(&self, shell: &mut Shell, target: Option<&str>) -> io::Result<()> {
         if self.preferences.borrow().is_none() {
             return Err(io::Error::other("preferences unavailable during startup"));
@@ -464,6 +551,7 @@ impl Session {
         let status = shell.status();
         let words = shell.variable(b"status").unwrap_or_default();
         let mut hooks = EditSession::new(self, shell, &mut history, &terminal, status, words);
+        hooks.history_active = false;
         preferences_browser::browse(&mut hooks, target)
     }
 
@@ -505,14 +593,13 @@ impl Session {
             if let Err(error) = shell.run_directory_hook() {
                 eprintln!("rcrs: rcrs_chpwd: {error}");
             }
+            if let Err(error) = self.configure_history(shell, &mut history) {
+                eprintln!("rcrs: history: {error}");
+            }
             if let Err(error) = history.refresh() {
                 eprintln!("rcrs: history: {error}");
             }
-            history.set_private(
-                shell
-                    .variable(b"rcrs_history_private")
-                    .is_some_and(|value| value == ["1"]),
-            );
+            self.update_history_status(&history);
             let semantic_prompt = terminal.enabled() && io::stderr().is_terminal();
             let outcome = {
                 let mut hooks =
@@ -536,17 +623,12 @@ impl Session {
                         terminal.command_start(&mut io::stderr().lock())?;
                     }
                     let directory = env::current_dir().ok();
-                    if let Err(error) = self.refresh_preferences(shell, false) {
-                        eprintln!("config: {error}");
-                    }
-                    history.set_private(
-                        shell
-                            .variable(b"rcrs_history_private")
-                            .is_some_and(|value| value == ["1"]),
+                    self.record_history(
+                        shell,
+                        &mut history,
+                        source.as_bytes(),
+                        directory.as_deref(),
                     );
-                    if let Err(error) = history.record_in(source.as_bytes(), directory.as_deref()) {
-                        eprintln!("rcrs: history: {error}");
-                    }
                     let result = self.evaluate(shell, source.as_bytes(), &mut status);
                     if mark_command && io::stderr().is_terminal() {
                         terminal.command_end(&mut io::stderr().lock(), result)?;
@@ -736,6 +818,7 @@ struct EditSession<'a> {
     session: &'a Session,
     shell: &'a mut Shell,
     history: &'a mut History,
+    history_active: bool,
     terminal: &'a TerminalIntegration,
     context: PromptContext,
     semantic_prompt: bool,
@@ -779,6 +862,7 @@ impl<'a> EditSession<'a> {
             session,
             shell,
             history,
+            history_active: true,
             terminal,
             context,
             semantic_prompt: false,
@@ -825,11 +909,11 @@ impl<'a> EditSession<'a> {
         self.context.primary = prompt.first().cloned().unwrap_or_default();
         self.context.continuation = prompt.get(1).cloned().unwrap_or_default();
         self.appearance = Appearance::new(self.shell, self.session.color, self.session.no_color);
-        self.history.set_private(
-            self.shell
-                .variable(b"rcrs_history_private")
-                .is_some_and(|value| value == ["1"]),
-        );
+        if self.history_active
+            && let Err(error) = self.session.configure_history(self.shell, self.history)
+        {
+            self.preference_notice = Some(format!("history: {error}"));
+        }
         self.program = Evaluation::default();
         self.captures.clear();
         self.results.clear();
@@ -1344,6 +1428,9 @@ impl Hooks for EditSession<'_> {
         if let Err(error) = self.history.refresh() {
             eprintln!("rcrs: history: {error}");
         }
+        if self.history_active {
+            self.session.update_history_status(self.history);
+        }
         self.history
             .entries()
             .iter()
@@ -1828,6 +1915,23 @@ fn prompt_words(shell: &Shell) -> Vec<OsString> {
             Dialect::Plan9Port => vec!["% ".into(), " ".into()],
             Dialect::Rakitzis => vec!["; ".into(), OsString::new()],
         })
+}
+
+fn history_capacity(shell: &Shell) -> usize {
+    shell
+        .variable(b"RCRS_HISTORY_SIZE")
+        .and_then(|words| match words.as_slice() {
+            [value] => value.to_str()?.parse().ok(),
+            _ => None,
+        })
+        .unwrap_or(rcrs::history::DEFAULT_CAPACITY)
+}
+
+fn history_persistence(shell: &Shell) -> bool {
+    HistoryConfig::journal_path().is_some()
+        && !shell
+            .variable(b"RCRS_HISTORY_PERSIST")
+            .is_some_and(|value| value == ["0"])
 }
 
 fn prompt_context(shell: &Shell, status: i32, duration: Option<Duration>) -> PromptContext {

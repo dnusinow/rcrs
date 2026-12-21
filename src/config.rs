@@ -190,7 +190,7 @@ fn adjacent_file(target: &Path, suffix: &str) -> PathBuf {
     target.with_file_name(name)
 }
 
-fn lock_target(target: &Path) -> io::Result<File> {
+fn lock_target(target: &Path, operation: libc::c_int) -> io::Result<File> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -205,7 +205,7 @@ fn lock_target(target: &Path) -> io::Result<File> {
         ));
     }
     loop {
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        if unsafe { libc::flock(lock.as_raw_fd(), operation) } == 0 {
             return Ok(lock);
         }
         let error = io::Error::last_os_error();
@@ -213,6 +213,20 @@ fn lock_target(target: &Path) -> io::Result<File> {
             return Err(error);
         }
     }
+}
+
+/// Hold the same lock used by preference saves while applying the shared
+/// journal retention policy to a history append.
+pub(crate) fn lock_active_profile(path: &Path) -> io::Result<File> {
+    if let Some(directory) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(directory)?;
+    }
+    let target = target_path(path)?;
+    let lock = lock_target(&target, libc::LOCK_SH)?;
+    if target_path(path)? != target {
+        return Err(io::Error::other("configuration path changed while locking"));
+    }
+    Ok(lock)
 }
 
 fn replace_spelling(source: &mut Vec<u8>, span: Range<usize>, spelling: &[u8]) {
@@ -413,7 +427,7 @@ pub(crate) fn save_preferences_checked(
         fs::create_dir_all(directory).map_err(file_error)?;
     }
     let target = target_path(path).map_err(file_error)?;
-    let _lock = lock_target(&target).map_err(file_error)?;
+    let _lock = lock_target(&target, libc::LOCK_EX).map_err(file_error)?;
     if target_path(path).map_err(file_error)? != target {
         return Err("rc path changed while saving preferences; refresh and try again".into());
     }

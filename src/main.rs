@@ -170,7 +170,16 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         let [_, file] = args else {
             return Err((2, "--import-zsh-history requires one file".into()));
         };
-        let count = History::new(HistoryConfig::from_env())
+        let configuration = HistoryConfig::from_env();
+        let mut history = History::new(configuration.clone());
+        history
+            .configure(
+                configuration.capacity,
+                HistoryConfig::startup_retention(),
+                configuration.path,
+            )
+            .map_err(|error| (1, format!("history import: {error}")))?;
+        let count = history
             .import_zsh(Path::new(file))
             .map_err(|error| (1, format!("history import: {error}")))?;
         let noun = if count == 1 { "entry" } else { "entries" };

@@ -3,7 +3,8 @@
 The nine initial live settings, individual menu routes, single-file
 persistence, atomic multi-setting transactions, synchronization, individual
 key binding and abbreviation edits, external editor commands, rc prompt strings,
-and default picker provider selection are implemented. Further setting adapters
+default picker provider selection, live history capacity, persistence, and
+shared retention are implemented. Further setting adapters
 remain proposed. Make rcrs preferences behave like desktop
 application preferences. A change applies to the running shell, can be saved for future
 sessions, and can reach the other rcrs terminals already open. The terminal
@@ -370,13 +371,46 @@ or synchronize them.
 Launch-only settings include dialect, classic compatibility, configuration and
 state directory selection, and inherited terminal capabilities. Show them
 as informational entries with their timing and existing launch controls.
-History capacity, history persistence, terminal integration opt-out and
-color policy are currently sampled at launch or editor startup. Move them to
-live settings in a subsequent stage, after defining history resize and journal
-transition semantics, terminal protocol boundaries, and how a color override
-interacts with `NO_COLOR` and detected capabilities. A retention change must
-have an explicit policy for the shared journal and existing entries. Display
-these settings with their present timing until their implementation changes.
+### Live history policy
+
+| ID | Existing setting | Apply behavior |
+| --- | --- | --- |
+| `history.capacity` | `RCRS_HISTORY_SIZE` (launch default) | Resize the current recall and suggestion window immediately. Zero clears the window and stops recording. Increasing it reloads available durable entries when persistence is enabled. |
+| `history.persistence` | `RCRS_HISTORY_PERSIST` (launch default) | Enable or disable reading and writing the shared journal. Memory-only commands remain available in their originating terminal even after persistence resumes. |
+| `history.retention` | `RCRS_HISTORY_RETENTION` (launch default) | Set the shared journal's positive entry limit. Reducing it does not rewrite the file during a preferences save; subsequent journal compaction prunes old entries. |
+
+The inherited launch value of `RCRS_HISTORY_SIZE` initializes both limits
+unless `RCRS_HISTORY_RETENTION` supplies a separate journal default. A change
+to interactive capacity never changes the journal limit. Live policies are
+session state, leaving the launch environment intact so that a nested shell
+does not treat a local capacity override as a smaller journal limit. Retention is a
+shared-only preference because removing journal entries would affect other
+terminals. Native sessions following the same profile consult its latest
+accepted retention policy under the profile lock before appending history.
+If the revision or lock cannot be established, defer compaction while still
+recording to the journal. Journal appends continue to use the journal's own
+lock. Existing compaction batching makes the disk limit approximate between
+compactions. Memory-only and private modes leave the existing journal intact.
+
+Turning persistence off keeps the current visible window, stops journal reads
+and writes, and records new commands in the session's memory. Turning it on
+merges the current journal with still-retained local entries without appending
+those local entries to disk. Private history independently stops new recording
+in both places. As before, a command changing a history preference may already
+have been recorded using the prior policy. A journal error is shown as a
+pending persistence setting and the shell continues with memory-only history;
+selecting persistence On again or explicitly refreshing retries access.
+
+```rc
+config set history.capacity 5000
+config set history.retention 50000
+config try history.persistence false
+config follow history.persistence
+```
+
+Terminal integration opt-out and color policy are still launch settings.
+Define terminal protocol boundaries and how a color override interacts with
+`NO_COLOR` and detected capabilities before adding their live adapters.
 
 ## Applying changes while the shell is running
 

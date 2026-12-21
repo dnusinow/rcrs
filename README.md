@@ -189,9 +189,24 @@ draft. Choose `describe-key` and press a key sequence to inspect its binding.
 Use `help key 'ctrl-x ctrl-e'`, `help syntax data-pipe`, or
 `help setting rcrs_keymap` for a specific topic. Pipe a query into
 `emit json` with `|>` to get a structured result.
-History uses the rcrs state directory. `RCRS_HISTORY_PERSIST=0` in the launch
-environment keeps history in memory, and `rcrs_history_private=1` suppresses
-recording for subsequent commands.
+History uses the rcrs state directory. Set its interactive capacity, shared
+journal retention and persistence live in `config browse history`.
+
+```rc
+config set history.capacity 5000
+config set history.retention 50000
+config try history.persistence false
+config follow history.persistence
+```
+
+Capacity changes affect the current history window. The shared journal
+retention limit is applied at a later journal compaction; lowering it can
+discard older saved commands. Retention accepts shared saves, while capacity
+and persistence also accept terminal-local overrides. Memory-only history
+stays readable in that terminal and is never uploaded when persistence
+resumes. `rcrs_history_private=1` suppresses all subsequent recording.
+`RCRS_HISTORY_SIZE` and `RCRS_HISTORY_PERSIST` remain launch defaults, and
+`RCRS_HISTORY_RETENTION` supplies a separate launch default for the journal.
 
 Type the start of a previous command to see an inline suggestion. Right Arrow
 or Ctrl-F accepts it, and Alt-Right or Alt-F accepts the next word. Ctrl-R

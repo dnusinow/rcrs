@@ -26,6 +26,8 @@ enum Kind<'a> {
     Enum(&'static [&'static str]),
     Bool,
     PositiveInteger,
+    HistoryCapacity,
+    HistoryRetention,
     WordList,
     ExternalEditor,
     PickerProvider,
@@ -145,6 +147,33 @@ const SETTINGS: &[Setting<'static>] = &[
         kind: Kind::Bool,
     },
     Setting {
+        id: "history.capacity",
+        group: "history",
+        label: "History capacity",
+        description: "Number of commands available for recall and suggestions in this terminal. Zero stops recording and clears the in-memory window. Increasing it can reload existing journal entries.",
+        legacy: "RCRS_HISTORY_SIZE",
+        variable: None,
+        kind: Kind::HistoryCapacity,
+    },
+    Setting {
+        id: "history.retention",
+        group: "history",
+        label: "Journal retention",
+        description: "Shared disk journal limit. A reduction takes effect during later journal compaction and may discard old entries. This preference is shared by following terminals.",
+        legacy: "RCRS_HISTORY_RETENTION (launch default)",
+        variable: None,
+        kind: Kind::HistoryRetention,
+    },
+    Setting {
+        id: "history.persistence",
+        group: "history",
+        label: "History persistence",
+        description: "Read and write the shared journal. Turning off keeps history in this terminal; enabling it again does not upload commands recorded in memory-only mode.",
+        legacy: "RCRS_HISTORY_PERSIST",
+        variable: None,
+        kind: Kind::Bool,
+    },
+    Setting {
         id: "navigation.autocd",
         group: "navigation",
         label: "Automatic directory changes",
@@ -160,8 +189,6 @@ const LAUNCH_IDS: &[&str] = &[
     "system.compatibility",
     "system.config-root",
     "system.state-root",
-    "history.capacity",
-    "history.persistence",
     "system.terminal-integration",
     "appearance.color",
 ];
@@ -508,7 +535,6 @@ fn path_value(path: Option<&Path>) -> Value {
 }
 
 fn launch_rows(path: Option<&Path>, shell: &Shell) -> Vec<PreferenceRow> {
-    let history = rcrs::history::HistoryConfig::from_env();
     let state_root = env::var_os("XDG_STATE_HOME")
         .filter(|path| Path::new(path).is_absolute())
         .map(PathBuf::from)
@@ -561,20 +587,6 @@ fn launch_rows(path: Option<&Path>, shell: &Shell) -> Vec<PreferenceRow> {
             path_value(state_root.as_deref()),
         ),
         (
-            "history",
-            "History capacity",
-            "Maximum number of retained commands.",
-            "RCRS_HISTORY_SIZE",
-            Value::Number(history.capacity.to_string()),
-        ),
-        (
-            "history",
-            "History persistence",
-            "Save history in a disk journal.",
-            "RCRS_HISTORY_PERSIST",
-            Value::Bool(history.path.is_some()),
-        ),
-        (
             "system",
             "Terminal integration",
             "Enable prompt and directory reporting for supported terminals.",
@@ -606,6 +618,7 @@ fn launch_rows(path: Option<&Path>, shell: &Shell) -> Vec<PreferenceRow> {
                 local: None,
                 choices: Vec::new(),
                 writable: false,
+                shared_only: false,
                 pending: None,
                 legacy: legacy.into(),
                 timing: "launch".into(),
@@ -642,11 +655,18 @@ fn launch_record(row: &PreferenceRow) -> Value {
 }
 
 impl Setting<'_> {
+    fn session_history_policy(&self) -> bool {
+        matches!(
+            self.id,
+            "history.capacity" | "history.retention" | "history.persistence"
+        )
+    }
+
     fn type_name(&self) -> &'static str {
         match self.kind {
             Kind::Theme | Kind::Enum(_) | Kind::Route(_) => "enum",
             Kind::Bool => "boolean",
-            Kind::PositiveInteger => "integer",
+            Kind::PositiveInteger | Kind::HistoryCapacity | Kind::HistoryRetention => "integer",
             Kind::Binding(_, _) => "binding",
             Kind::Abbreviation(_) => "string",
             Kind::WordList | Kind::ExternalEditor => "words",
@@ -673,6 +693,8 @@ impl Setting<'_> {
                 .map(string)
                 .collect(),
             Kind::PositiveInteger
+            | Kind::HistoryCapacity
+            | Kind::HistoryRetention
             | Kind::Binding(_, _)
             | Kind::Abbreviation(_)
             | Kind::WordList
@@ -743,6 +765,11 @@ impl Setting<'_> {
                 "strict"
             }),
             "history.private" => Value::Bool(equals("1")),
+            "history.capacity" => Value::Number(super::history_capacity(shell).to_string()),
+            "history.retention" => {
+                Value::Number(rcrs::history::HistoryConfig::startup_retention().to_string())
+            }
+            "history.persistence" => Value::Bool(super::history_persistence(shell)),
             "navigation.autocd" => Value::Bool(shell.autocd_enabled()),
             _ => unreachable!("registered preference"),
         }
@@ -816,6 +843,12 @@ impl Setting<'_> {
             Kind::PositiveInteger => {
                 matches!(value, Value::Number(number) if number.parse::<u32>().is_ok_and(|n| n > 0))
             }
+            Kind::HistoryCapacity => {
+                matches!(value, Value::Number(number) if number.parse::<usize>().is_ok())
+            }
+            Kind::HistoryRetention => {
+                matches!(value, Value::Number(number) if number.parse::<usize>().is_ok_and(|n| n > 0))
+            }
         };
         if valid {
             return Ok(());
@@ -826,6 +859,8 @@ impl Setting<'_> {
             Kind::Enum(choices) => choices.join(" or "),
             Kind::Bool => "true or false".into(),
             Kind::PositiveInteger => format!("a positive integer (at most {})", u32::MAX),
+            Kind::HistoryCapacity => format!("a nonnegative integer (at most {})", usize::MAX),
+            Kind::HistoryRetention => format!("a positive integer (at most {})", usize::MAX),
             Kind::Binding(_, _) => unreachable!(),
             Kind::WordList | Kind::ExternalEditor => unreachable!(),
             Kind::PickerProvider => "a provider function name or an empty string".into(),
@@ -841,6 +876,12 @@ impl Setting<'_> {
         themes: &ThemeManager,
         menus: &MenuRegistry,
     ) -> Option<String> {
+        if self.id == "history.persistence"
+            && *value == Value::Bool(true)
+            && rcrs::history::HistoryConfig::journal_path().is_none()
+        {
+            return Some("history.persistence: no state directory is available".into());
+        }
         if matches!(self.kind, Kind::Route(_)) {
             let name = text(value)?;
             if !menus.has_frontend(name) {
@@ -914,6 +955,10 @@ impl Setting<'_> {
                     Kind::Bool if matches!(word, "false" | "0") => Value::Bool(false),
                     Kind::PositiveInteger => word
                         .parse::<u32>()
+                        .map(|number| Value::Number(number.to_string()))
+                        .unwrap_or_else(|_| string(word)),
+                    Kind::HistoryCapacity | Kind::HistoryRetention => word
+                        .parse::<usize>()
                         .map(|number| Value::Number(number.to_string()))
                         .unwrap_or_else(|_| string(word)),
                     _ => string(word),
@@ -1127,6 +1172,9 @@ pub(super) struct Preferences {
     last_check: Option<Instant>,
     observed: Option<Result<Vec<u8>, String>>,
     invalid: Option<String>,
+    history_error: Option<String>,
+    retention_error: Option<String>,
+    retry_history: bool,
 }
 
 impl Preferences {
@@ -1143,6 +1191,44 @@ impl Preferences {
             self.executable_changed
                 .then(|| "Executable rc has changed since startup".into())
         })
+    }
+
+    pub(super) fn history_retention(&self) -> usize {
+        let Value::Number(value) = &self.states["history.retention"].last else {
+            unreachable!("history retention type")
+        };
+        value.parse().expect("validated retention")
+    }
+
+    pub(super) fn history_capacity(&self) -> usize {
+        let Value::Number(value) = &self.states["history.capacity"].last else {
+            unreachable!("history capacity type")
+        };
+        value.parse().expect("validated capacity")
+    }
+
+    pub(super) fn history_persistence(&self) -> bool {
+        self.states["history.persistence"].last == Value::Bool(true)
+    }
+
+    pub(super) fn set_history_error(&mut self, error: Option<String>) {
+        self.history_error = error;
+    }
+
+    pub(super) fn set_retention_error(&mut self, error: Option<String>) {
+        self.retention_error = error;
+    }
+
+    pub(super) fn take_history_retry(&mut self) -> bool {
+        std::mem::take(&mut self.retry_history)
+    }
+
+    pub(super) fn valid_revision(&self) -> bool {
+        self.invalid.is_none()
+    }
+
+    pub(super) fn check_at_command_boundary(&mut self) {
+        self.last_check = None;
     }
 
     pub(super) fn initialize(
@@ -1166,6 +1252,9 @@ impl Preferences {
             last_check: None,
             observed: None,
             invalid: None,
+            history_error: None,
+            retention_error: None,
+            retry_history: false,
         };
         if let Err(error) = instance.keys.sync_legacy(shell) {
             eprintln!("config: {error}");
@@ -1198,6 +1287,16 @@ impl Preferences {
                 None if matches!(setting.kind, Kind::Route(_)) => is_inherit(&value),
                 None if matches!(setting.kind, Kind::Binding(_, _)) => is_inherit(&value),
                 None if matches!(setting.kind, Kind::Abbreviation(_)) => value == remove(),
+                None if matches!(setting.kind, Kind::HistoryRetention) => {
+                    env::var_os("RCRS_HISTORY_RETENTION").is_none()
+                        && env::var_os("RCRS_HISTORY_SIZE").is_none()
+                }
+                None if setting.id == "history.capacity" => {
+                    shell.variable(b"RCRS_HISTORY_SIZE").is_none()
+                }
+                None if setting.id == "history.persistence" => {
+                    shell.variable(b"RCRS_HISTORY_PERSIST").is_none()
+                }
                 None if setting.id == "appearance.theme" => value == string("workbench"),
                 None => value == string("strict"),
             };
@@ -1368,6 +1467,9 @@ impl Preferences {
         let mut changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
+            if setting.session_history_policy() {
+                continue;
+            }
             let value = setting.read(shell, themes, completions, menus, bindings);
             if value != state.last {
                 state.last = value.clone();
@@ -1391,6 +1493,12 @@ impl Preferences {
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
             let (source, value) = state.desired(&setting, shell, themes, menus);
+            if setting.session_history_policy() {
+                changed |= state.last != *value;
+                state.last = value.clone();
+                state.applied = source;
+                continue;
+            }
             if matches!(setting.kind, Kind::Binding(_, _)) {
                 let effective = setting.read(shell, themes, completions, menus, bindings);
                 changed |= state.last != effective;
@@ -1590,19 +1698,59 @@ impl Preferences {
             group: setting.group.into(),
             label: setting.label.into(),
             description: self.description(setting, shell, themes, menus),
-            effective: setting.effective(shell, themes, completions, menus, bindings),
+            effective: self.effective(setting, shell, themes, completions, menus, bindings),
             startup: state.startup.displayed().clone(),
             saved: state.saved.clone(),
             local: state.local.clone(),
             choices: setting.choices(shell, themes, menus),
-            writable: true,
-            pending: state
-                .saved
-                .as_ref()
-                .and_then(|value| setting.pending(value, shell, themes, menus)),
+            writable: !matches!(setting.kind, Kind::HistoryRetention) || self.path.is_some(),
+            shared_only: matches!(setting.kind, Kind::HistoryRetention),
+            pending: self.pending_reason(setting, shell, themes, menus),
             legacy: setting.legacy.into(),
             timing: "live".into(),
         }
+    }
+
+    fn effective(
+        &self,
+        setting: &Setting<'_>,
+        shell: &Shell,
+        themes: &ThemeManager,
+        completions: &Registry,
+        menus: &MenuRegistry,
+        bindings: &Bindings,
+    ) -> Value {
+        if setting.id == "history.persistence" && self.history_error.is_some() {
+            Value::Bool(false)
+        } else if setting.session_history_policy() {
+            self.states[setting.id].last.clone()
+        } else {
+            setting.effective(shell, themes, completions, menus, bindings)
+        }
+    }
+
+    fn pending_reason(
+        &self,
+        setting: &Setting<'_>,
+        shell: &Shell,
+        themes: &ThemeManager,
+        menus: &MenuRegistry,
+    ) -> Option<String> {
+        if setting.id == "history.retention"
+            && let Some(error) = &self.retention_error
+        {
+            return Some(format!("Compaction deferred · {error}"));
+        }
+        if setting.id == "history.persistence"
+            && self.history_persistence()
+            && let Some(error) = &self.history_error
+        {
+            return Some(format!("Journal unavailable · {error}"));
+        }
+        self.states[setting.id]
+            .saved
+            .as_ref()
+            .and_then(|value| setting.pending(value, shell, themes, menus))
     }
 
     pub(super) fn edit(
@@ -1647,6 +1795,12 @@ impl Preferences {
                 }
             };
             let setting = setting(id)?;
+            if matches!(setting.kind, Kind::HistoryRetention)
+                && expected.is_none()
+                && value.is_some()
+            {
+                return Err("history.retention is a shared journal policy; use config set".into());
+            }
             if let Some(value) = value {
                 setting.validate(value)?;
                 if let Some(error) = setting.pending(value, shell, themes, &self.menus.borrow()) {
@@ -1714,6 +1868,9 @@ impl Preferences {
         };
         let states = proposed(profile.as_ref());
         self.install(states, profile.as_ref(), shell, themes, completions)?;
+        if edits.iter().any(|edit| matches!(edit, PreferenceEdit::Set(id, Value::Bool(true), _) | PreferenceEdit::Try(id, Value::Bool(true)) if id == "history.persistence")) {
+            self.retry_history = true;
+        }
         if profile.is_some() {
             self.observed = None;
         }
@@ -1791,7 +1948,8 @@ impl Preferences {
             ("local".into(), optional(state.local.as_ref())),
             (
                 "effective".into(),
-                setting.effective(
+                self.effective(
+                    setting,
                     shell,
                     themes,
                     completions,
@@ -1804,14 +1962,18 @@ impl Preferences {
                 string(state.source_name(setting, shell, themes, menus)),
             ),
             ("timing".into(), string("live")),
-            ("writable".into(), Value::Bool(true)),
+            (
+                "writable".into(),
+                Value::Bool(!matches!(setting.kind, Kind::HistoryRetention) || self.path.is_some()),
+            ),
+            (
+                "shared-only".into(),
+                Value::Bool(matches!(setting.kind, Kind::HistoryRetention)),
+            ),
             ("legacy".into(), string(setting.legacy)),
             (
                 "pending".into(),
-                state
-                    .saved
-                    .as_ref()
-                    .and_then(|value| setting.pending(value, shell, themes, menus))
+                self.pending_reason(setting, shell, themes, menus)
                     .map(Value::String)
                     .unwrap_or(Value::Null),
             ),
@@ -1896,7 +2058,8 @@ impl Preferences {
                 let mut lines = String::new();
                 for setting in &settings {
                     let state = &self.states[setting.id];
-                    let effective = setting.effective(
+                    let effective = self.effective(
+                        setting,
                         shell,
                         themes,
                         completions,
@@ -1948,7 +2111,8 @@ impl Preferences {
                 Self::ensure_dynamic(&mut self.states, setting.id);
                 let menus = &*self.menus.borrow();
                 let state = &self.states[setting.id];
-                let effective = setting.effective(
+                let effective = self.effective(
+                    &setting,
                     shell,
                     themes,
                     completions,
@@ -1977,11 +2141,7 @@ impl Preferences {
                         choices.iter().map(display).collect::<Vec<_>>().join(", ")
                     ));
                 }
-                if let Some(reason) = state
-                    .saved
-                    .as_ref()
-                    .and_then(|value| setting.pending(value, shell, themes, menus))
-                {
+                if let Some(reason) = self.pending_reason(&setting, shell, themes, menus) {
                     output.push_str(&format!("Pending: {reason}\n"));
                 }
                 Ok(Some((
@@ -2095,6 +2255,7 @@ impl Preferences {
                     return Err("the preferences profile is inactive".into());
                 }
                 self.refresh(shell, themes, completions, true)?;
+                self.retry_history = true;
                 Ok(None)
             }
             "file" if args.len() == 1 => {
@@ -2220,6 +2381,68 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn shared_history_retention_is_independent_of_local_capacity_and_rejects_local_edits() {
+        let mut fixture = Fixture::new();
+        fixture
+            .shell
+            .run(b"RCRS_HISTORY_SIZE=25; RCRS_HISTORY_PERSIST=0")
+            .unwrap();
+        let mut prefs = fixture.initialize("");
+        let number = |n: usize| Value::Number(n.to_string());
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set("history.capacity".into(), number(8), None),
+                    PreferenceEdit::Set("history.retention".into(), number(50), None),
+                ]),
+            )
+            .unwrap();
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("history.capacity".into(), number(2)),
+            )
+            .unwrap();
+        assert_eq!(prefs.history_capacity(), 2);
+        assert_eq!(
+            fixture.shell.variable(b"RCRS_HISTORY_SIZE").unwrap(),
+            ["25"]
+        );
+        assert_eq!(prefs.history_retention(), 50);
+        let before = fs::read(fixture.path()).unwrap();
+        let error = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Try("history.capacity".into(), number(0)),
+                    PreferenceEdit::Try("history.retention".into(), number(1)),
+                ]),
+            )
+            .unwrap_err();
+        assert!(error.contains("shared journal policy"));
+        assert_eq!(prefs.history_capacity(), 2);
+        assert_eq!(prefs.history_retention(), 50);
+        assert_eq!(fs::read(fixture.path()).unwrap(), before);
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Reset("history.capacity".into(), Some(number(8))),
+            )
+            .unwrap();
+        assert_eq!(prefs.history_capacity(), 25);
+        assert_eq!(prefs.history_retention(), 50);
+        let row = prefs
+            .rows(&fixture.shell, &fixture.themes, &fixture.completions)
+            .into_iter()
+            .find(|row| row.id == "history.retention")
+            .unwrap();
+        assert_eq!(row.effective, number(50));
+        assert!(row.shared_only);
+        assert!(row.writable);
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub struct PreferenceRow {
     pub startup: Value,
     pub choices: Vec<Value>,
     pub writable: bool,
+    pub shared_only: bool,
     pub pending: Option<String>,
     pub legacy: String,
     pub timing: String,
@@ -191,6 +192,7 @@ impl Field {
 struct Pending {
     id: String,
     scope: Scope,
+    shared_only: bool,
     expected: Option<Value>,
     input: Input,
     original: Value,
@@ -468,6 +470,7 @@ impl Pending {
         Self {
             id: row.id.clone(),
             scope,
+            shared_only: row.shared_only,
             expected: row.saved.clone(),
             input,
             original: row.effective.clone(),
@@ -1007,7 +1010,9 @@ impl Browser {
                 if persistent {
                     actions.push(Action::Save);
                 }
-                actions.push(Action::Try);
+                if !row.shared_only {
+                    actions.push(Action::Try);
+                }
                 if row.local.is_some() {
                     if persistent {
                         actions.push(Action::SaveLocal);
@@ -1464,8 +1469,10 @@ impl Browser {
                     self.submit(pending, hooks)
                 } else {
                     if key == Event::Ctrl(b'l') {
-                        pending.scope = Scope::Local;
-                        pending.error = None;
+                        if !pending.shared_only {
+                            pending.scope = Scope::Local;
+                            pending.error = None;
+                        }
                     } else if key == Event::Ctrl(b'y') && matches!(pending.input, Input::Binding(_))
                     {
                         command = Command::SearchValue;
@@ -1508,7 +1515,7 @@ impl Browser {
                             pending.expected = latest;
                             self.submit(pending, hooks)
                         }
-                        2 => {
+                        2 if !pending.shared_only => {
                             pending.scope = Scope::Local;
                             self.submit(pending, hooks)
                         }
@@ -1516,7 +1523,8 @@ impl Browser {
                     }
                 } else {
                     if let Some(step) = step {
-                        selected = move_index(selected, step, 4);
+                        selected =
+                            move_index(selected, step, if pending.shared_only { 3 } else { 4 });
                     }
                     Overlay::Conflict {
                         pending,
@@ -1608,6 +1616,8 @@ fn optional(value: &Option<Value>) -> String {
 fn source(row: &PreferenceRow) -> &'static str {
     if row.pending.is_some() {
         "Pending"
+    } else if !row.writable && row.shared_only {
+        "Shared only"
     } else if !row.writable {
         "Launch only"
     } else if row.local.is_some() {
@@ -2074,6 +2084,14 @@ fn frame(
                     lines.push(text);
                     if pending.id == "editor.chord-timeout" {
                         lines.push("milliseconds · positive integer".into());
+                    } else if pending.id == "history.capacity" {
+                        lines.push(
+                            "commands · 0 clears the local window and stops recording".into(),
+                        );
+                    } else if pending.id == "history.retention" {
+                        lines.push(
+                            "journal entries · later compaction may discard older commands".into(),
+                        );
                     }
                     if height > 8 {
                         lines.push("Ctrl-U Clear   Left/Right Move".into());
@@ -2084,6 +2102,9 @@ fn frame(
                     selected,
                     query,
                 } => {
+                    if pending.id == "history.persistence" && height >= 10 {
+                        lines.push("Off keeps commands in this terminal's memory.".into());
+                    }
                     let query_cursor = query.as_ref().map(|field| {
                         let (heading, column) = field.render("Search: ", columns);
                         let line = lines.len();
@@ -2122,7 +2143,7 @@ fn frame(
             } else if let Some(result) = &pending.preview_result {
                 lines.push(result.clone());
             }
-            let local = if pending.scope == Scope::Saved {
+            let local = if pending.scope == Scope::Saved && !pending.shared_only {
                 "  Ctrl-L Local"
             } else {
                 ""
@@ -2209,13 +2230,11 @@ fn frame(
                     .as_ref()
                     .map_or_else(|_| "(invalid)".into(), value_label)
             ));
-            let options = [
-                "Keep latest",
-                "Save my choice",
-                "Use my choice in this terminal",
-                "Back to editing",
-            ]
-            .map(String::from);
+            let mut options = vec!["Keep latest".into(), "Save my choice".into()];
+            if !pending.shared_only {
+                options.push("Use my choice in this terminal".into());
+            }
+            options.push("Back to editing".into());
             let position = selected_list(&mut lines, &options, *selected, height.saturating_sub(5));
             lines.push(format!("{enter}  {back}"));
             cursor = (position, 0);
@@ -2426,6 +2445,7 @@ mod tests {
             startup: value,
             choices: Vec::new(),
             writable: true,
+            shared_only: false,
             pending: None,
             legacy: String::new(),
             timing: "Live".into(),
