@@ -1,9 +1,10 @@
-name: Release packages
+name: Release packages and explainer
 
 on:
   pull_request:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
@@ -11,6 +12,7 @@ permissions:
 
 jobs:
   package:
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
     name: Package ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -117,20 +119,40 @@ jobs:
           npm run build --prefix explainer
           python3 scripts/release/check_site.py explainer/dist "$EXPLAINER_SITE"
       - name: Archive site
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)
           mkdir -p release
           tar -czf "release/rcrs-$version-explainer.tar.gz" -C explainer/dist .
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
         with:
           name: release-input-explainer
           path: release/*.tar.gz
           if-no-files-found: error
           overwrite: true
       - uses: actions/upload-pages-artifact@v3
-        if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_EXPLAINER == 'true'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_EXPLAINER == 'true')
         with:
           path: explainer/dist
+
+  deploy-main-explainer:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: explainer
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
 
   assemble:
     needs: [package, linux-compatibility, explainer]
@@ -176,6 +198,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/') && vars.PUBLISH_EXPLAINER == 'true'
     needs: publish
     runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
     permissions:
       pages: write
       id-token: write

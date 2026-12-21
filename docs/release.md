@@ -83,10 +83,14 @@ The static site also supports a root domain or another project path via
 the `EXPLAINER_SITE` repository variable. The URL must include the
 deployment path when serving from a subdirectory.
 
-In the GitHub repository settings, enable GitHub Pages with GitHub Actions
-as its source. Allow the `github-pages` environment to deploy from release
-tags. Set the repository variable `PUBLISH_EXPLAINER` to `true` to deploy
-the website when the release is published.
+In the GitHub repository settings under Pages, select GitHub Actions as the
+publishing source. GitHub Actions builds the Astro site and deploys its
+generated files whenever changes are pushed to `main`. The `github-pages`
+environment must allow deployments from `main`.
+
+To deploy a particular release's explainer after the packages are published,
+also allow release tags in the environment and set the repository variable
+`PUBLISH_EXPLAINER` to `true`.
 
 The release workflow also publishes the built site as an archive for use
 with another static host. The hosting path must agree with the URL selected
