@@ -121,7 +121,15 @@ config set menu.route.picker.preferences.enum finder
 Press `/` then Ctrl-T inside a value editor to choose with fzf. The result is
 highlighted for preview and Enter applies it. Open `config browse menu` to
 manage other completion and picker routes. Choose `inherit` to use a parent
-route, or `stock` to explicitly select the built-in frontend. See the
+route, or `stock` to explicitly select the built-in frontend.
+
+While highlighting a frontend in a route editor, press Ctrl-T to try it
+with sample candidates. Use the frontend's normal search and navigation
+keys. With `finder`, press Ctrl-T again in the sample menu to launch fzf.
+Enter tests the highlighted sample and returns to the route editor; Escape
+returns without a sample. Press Enter in the route editor to save the choice.
+
+See the
 [live configuration](docs/specs/live-configuration.md) and
 [preferences TUI](docs/specs/preferences-tui.md) specifications.
 

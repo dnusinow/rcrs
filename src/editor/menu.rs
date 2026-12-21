@@ -3,6 +3,7 @@ use crate::data::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 mod config;
+pub(super) mod preview;
 pub use config::{MenuDefinition, MenuRegistry, ResolvedMenu};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +112,106 @@ mod menu_tests {
         let resolved = menus.resolve("completion.path");
         assert_eq!(resolved.route.as_deref(), Some("completion"));
         assert!(resolved.definition.query);
+    }
+
+    #[test]
+    fn route_preview_resolves_proposed_frontend_and_inheritance_without_mutation() {
+        let mut menus = MenuRegistry::default();
+        menus
+            .define(
+                "custom",
+                &Value::Dict(vec![("offer".into(), Value::String("query".into()))]),
+            )
+            .unwrap();
+        menus
+            .command(&[
+                "bind".into(),
+                "custom".into(),
+                "ctrl-t".into(),
+                "foreground".into(),
+                "pick".into(),
+            ])
+            .unwrap();
+        menus
+            .command(&["match".into(), "completion".into(), "rank".into()])
+            .unwrap();
+        menus
+            .command(&[
+                "annotate".into(),
+                "completion.path".into(),
+                "describe".into(),
+            ])
+            .unwrap();
+        menus.set_route("default", Some("custom")).unwrap();
+        menus.set_route("completion.path", Some("stock")).unwrap();
+        let generation = menus.route_generation();
+
+        let inherited = menus.preview_route("completion.path", None).unwrap();
+        assert_eq!(inherited.name, "custom");
+        assert_eq!(inherited.route.as_deref(), Some("default"));
+        assert_eq!(inherited.definition.matcher.as_deref(), Some("rank"));
+        assert_eq!(inherited.definition.annotate.as_deref(), Some("describe"));
+        assert_eq!(inherited.bindings["ctrl-t"], ["foreground", "pick"]);
+        let proposed = menus
+            .preview_route("completion.path", Some("custom"))
+            .unwrap();
+        assert_eq!(proposed.route.as_deref(), Some("completion.path"));
+        assert_eq!(menus.preview_route("default", None).unwrap().name, "stock");
+        assert!(
+            menus
+                .preview_route("completion.path", Some("missing"))
+                .is_err()
+        );
+        assert_eq!(menus.resolve("completion.path").name, "stock");
+        assert_eq!(menus.explicit_route("default"), Some("custom"));
+        assert_eq!(menus.route_generation(), generation);
+    }
+
+    #[test]
+    fn sample_menu_reports_marked_choices_without_changing_the_sample_draft() {
+        use crate::editor::{Keymap, State, input::Event};
+        let mut state = State::new(Keymap::Emacs);
+        state.load("ls ".into());
+        let original = state.source().to_owned();
+        let sample = preview::sample("picker.file");
+        assert!(sample.multiple);
+        let mut menu = CompletionMenu::picker(PickerKind::MenuPreview {
+            context: "picker.file".into(),
+            draft: original.clone(),
+            multiple: sample.multiple,
+        });
+        menu.receive_choices(Some(Completion {
+            replace: 3..3,
+            common: None,
+            choices: sample.choices,
+        }));
+        let snapshot = menu.snapshot(&state, Value::Null, (100, 24));
+        let Value::Dict(fields) = snapshot else {
+            panic!("expected preview snapshot")
+        };
+        assert!(fields.contains(&("preview".into(), Value::Bool(true))));
+        assert!(fields.contains(&("multiple".into(), Value::Bool(true))));
+        assert!(fields.contains(&("context".into(), Value::String("picker.file".into()))));
+        let first = menu.completion.choices[0].value.clone();
+        let second = menu.completion.choices[1].value.clone();
+        assert!(matches!(
+            menu.picker_event(Event::Tab, &mut state),
+            picker::Effect::Stay
+        ));
+        assert!(matches!(
+            menu.picker_event(Event::Tab, &mut state),
+            picker::Effect::Stay
+        ));
+        assert!(
+            matches!(menu.picker_event(Event::Enter, &mut state), picker::Effect::Selected(value) if value == format!("{first}, {second}"))
+        );
+        assert_eq!(state.source(), original);
+        assert!(
+            preview::sample("picker.directory")
+                .choices
+                .iter()
+                .all(|choice| choice.group.as_deref() == Some("Directories"))
+        );
     }
 
     #[test]
@@ -369,9 +470,15 @@ impl CompletionMenu {
             ),
             (
                 "multiple".into(),
-                Value::Bool(picker.is_some_and(|picker| {
-                    matches!(picker.kind, PickerKind::File | PickerKind::Provider(_))
-                })),
+                Value::Bool(picker.is_some_and(|picker| picker.kind.supports_multiple())),
+            ),
+            (
+                "preview".into(),
+                Value::Bool(
+                    picker.is_some_and(|picker| {
+                        matches!(picker.kind, PickerKind::MenuPreview { .. })
+                    }),
+                ),
             ),
             ("items".into(), Value::Dict(items)),
             ("ids".into(), ids(&(0..self.ids.len()).collect::<Vec<_>>())),

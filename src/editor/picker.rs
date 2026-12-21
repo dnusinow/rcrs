@@ -13,6 +13,11 @@ pub enum PickerKind {
     EditorActions,
     Preferences,
     PreferenceValue(String),
+    MenuPreview {
+        context: String,
+        draft: String,
+        multiple: bool,
+    },
     Provider(Option<OsString>),
 }
 
@@ -20,7 +25,18 @@ impl PickerKind {
     pub(super) fn is_local(&self) -> bool {
         matches!(
             self,
-            Self::KillRing | Self::EditorActions | Self::Preferences | Self::PreferenceValue(_)
+            Self::KillRing
+                | Self::EditorActions
+                | Self::Preferences
+                | Self::PreferenceValue(_)
+                | Self::MenuPreview { .. }
+        )
+    }
+
+    pub(super) fn supports_multiple(&self) -> bool {
+        matches!(
+            self,
+            Self::File | Self::Provider(_) | Self::MenuPreview { multiple: true, .. }
         )
     }
 }
@@ -112,6 +128,7 @@ impl CompletionMenu {
             PickerKind::EditorActions => "picker.editor-actions",
             PickerKind::Preferences => "picker.preferences.settings",
             PickerKind::PreferenceValue(context) => context,
+            PickerKind::MenuPreview { context, .. } => context,
             PickerKind::Provider(_) => "picker.provider",
         }
         .into();
@@ -149,7 +166,7 @@ impl CompletionMenu {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        if !matches!(picker.kind, PickerKind::File | PickerKind::Provider(_)) {
+        if !picker.kind.supports_multiple() {
             return;
         }
         if let Some(&index) = self.matches.get(self.selected) {
@@ -175,7 +192,9 @@ impl CompletionMenu {
             Event::Escape | Event::Ctrl(b'g') | Event::Interrupt => return Effect::Close,
             Event::Up | Event::Ctrl(b'p') => self.navigate(false),
             Event::Down | Event::Ctrl(b'n') => self.navigate(true),
-            Event::Tab | Event::BackTab if local || *kind == PickerKind::Directory => {
+            Event::Tab | Event::BackTab
+                if (local && !kind.supports_multiple()) || *kind == PickerKind::Directory =>
+            {
                 self.navigate(event == Event::Tab);
             }
             Event::Tab | Event::BackTab => {
@@ -207,6 +226,18 @@ impl CompletionMenu {
                     kind,
                     PickerKind::Preferences | PickerKind::PreferenceValue(_)
                 ) {
+                    return self
+                        .selected_id()
+                        .and_then(|id| self.match_index(id))
+                        .map_or(Effect::Stay, |index| {
+                            Effect::Selected(self.completion.choices[index].value.clone())
+                        });
+                }
+                if matches!(kind, PickerKind::MenuPreview { .. }) {
+                    let picker = self.picker.as_ref().unwrap();
+                    if !picker.marked.is_empty() {
+                        return Effect::Selected(picker.marked.join(", "));
+                    }
                     return self
                         .selected_id()
                         .and_then(|id| self.match_index(id))
@@ -247,15 +278,16 @@ impl CompletionMenu {
                 return Effect::Close;
             }
             Event::Text(text) | Event::Paste(text) => {
-                self.query.as_mut().unwrap().push_str(&text);
+                self.query.get_or_insert_with(String::new).push_str(&text);
                 self.update_picker_matches();
                 if !local {
                     return Effect::QueryChanged;
                 }
             }
             Event::Backspace => {
-                let query = self.query.as_mut().unwrap();
-                if let Some((index, _)) = query.grapheme_indices(true).next_back() {
+                if let Some(query) = self.query.as_mut()
+                    && let Some((index, _)) = query.grapheme_indices(true).next_back()
+                {
                     query.truncate(index);
                     self.update_picker_matches();
                     if !local {

@@ -141,15 +141,38 @@ impl MenuRegistry {
     }
 
     pub fn resolve(&self, context: &str) -> ResolvedMenu {
+        self.resolve_with(context, None)
+    }
+
+    /// Resolve a hypothetical exact route, retaining the real contextual
+    /// matcher and annotator overrides without publishing a route change.
+    pub fn preview_route(&self, context: &str, name: Option<&str>) -> Result<ResolvedMenu, String> {
+        if !Self::valid_context(context) {
+            return Err("invalid menu context".into());
+        }
+        if let Some(name) = name
+            && !self.has_frontend(name)
+        {
+            return Err(format!("unknown frontend {name}"));
+        }
+        Ok(self.resolve_with(context, Some(name)))
+    }
+
+    fn resolve_with(&self, context: &str, proposed: Option<Option<&str>>) -> ResolvedMenu {
         let parents = std::iter::successors(Some(context), |context| {
             context.rsplit_once('.').map(|(parent, _)| parent)
         })
         .chain(std::iter::once("default"));
         let mut resolved = ResolvedMenu::default();
         for parent in parents.clone() {
-            if let Some(name) = self.routes.get(parent) {
+            let name = if parent == context {
+                proposed.unwrap_or_else(|| self.explicit_route(parent))
+            } else {
+                self.explicit_route(parent)
+            };
+            if let Some(name) = name {
                 resolved = ResolvedMenu {
-                    name: name.clone(),
+                    name: name.into(),
                     route: Some(parent.into()),
                     definition: self.definitions.get(name).cloned().unwrap_or_default(),
                     bindings: self.bindings.get(name).cloned().unwrap_or_default(),

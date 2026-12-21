@@ -1169,6 +1169,7 @@ fn presets(map: BindingMap) -> Vec<(&'static str, &'static str)> {
             ("backspace", "search-backward-delete"),
             ("a", "preferences-actions"),
             ("n", "preferences-add"),
+            ("ctrl-t", "preferences-preview"),
             ("tab", "preferences-next-pane"),
             ("back-tab", "preferences-previous-pane"),
             ("space", "preferences-toggle"),

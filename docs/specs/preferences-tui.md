@@ -3,7 +3,8 @@
 The stock preferences browser supports live scalar and menu route edits,
 local overrides, theme previews, atomic undo, programmable settings search
 and routed value selectors, including dedicated key binding and abbreviation
-editors, external editor commands, rc prompt strings, and provider selection.
+editors, external editor commands, rc prompt strings, provider selection,
+and interactive menu frontend previews.
 The terminal preferences editor uses the
 [live configuration](live-configuration.md) service. The editor should make
 common configuration changes quick, give their effects immediate visibility,
@@ -387,8 +388,18 @@ Dedicated collection categories make larger collections practical to manage.
   route settings and shows the winning frontend and its source. Choose among
   registered frontends, remove an explicit route to reveal the inherited
   frontend, or select stock explicitly. A change to Git completion leaves
-  file picker and command palette routing intact. Add a dedicated sample
-  preview for frontends as a follow-up.
+  file picker and command palette routing intact. Ctrl-T over a highlighted
+  frontend opens an interactive sample of that menu in the edited context.
+  For inheritance, resolve the hypothetical parent route as if the exact
+  route were removed. Use the real frontend definitions, matcher, annotator,
+  renderer, update callbacks and foreground bindings, with fixed sample
+  candidates and a disposable draft. The program receives `preview true`
+  in the menu snapshot. For example, a branch completion preview offers
+  sample local and remote branches and the finder can open fzf normally.
+  Accepting a sample returns to the route editor with a status message.
+  Escape or an error returns to the pending selection, and only confirming
+  that selection changes the route. The preview does not run a candidate
+  provider or insert a sample into the user's draft.
 - **External editor and prompt strings.** The argument-aware list editor
   preserves spaces, empty words, and argument boundaries. Tab selects a word,
   Ctrl-O and Ctrl-K add and remove words, Ctrl-B and Ctrl-F move them, and

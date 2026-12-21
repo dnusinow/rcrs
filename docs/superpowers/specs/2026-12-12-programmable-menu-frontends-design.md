@@ -124,6 +124,7 @@ Use the [structured result channel](../../specs/data-operations.md) and the
 | `context`, `base_map`, `cwd` | Resolved category, invoking editor mode and working directory. |
 | `buffer`, `cursor` | Original draft and cursor byte offset. Treat the draft as data. |
 | `query`, `filtering`, `loading`, `multiple` | Filter string and booleans for query input, pending source and marking capability. |
+| `preview` | True when the preferences editor is trying a frontend against fixed sample candidates. The draft and items are illustrative in that mode. |
 | `items`, `ids` | Dictionary keyed by ID with `label`, `description` and `group` strings, and the vector of IDs in source order. Missing descriptive text becomes an empty string. |
 | `matches`, `selected`, `marked` | Ordered matching IDs, selected ID or `''`, and marked IDs in mark order. |
 | `columns`, `rows`, `visible` | Available terminal cells across, menu row budget and suggested visible page of matching IDs containing the selection. |

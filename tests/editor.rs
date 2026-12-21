@@ -2194,6 +2194,43 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
 }
 
 #[test]
+fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draft() {
+    with_keys_prompt(
+        |tty, received| {
+            tty.write_all(b"fn sample-render { if (data test get preview $1) { yield {{rows (({{text 'SAMPLE FRONTEND '}} {{text words{get context $1}}}))}} }; yield {{rows (({{text 'LIVE FRONTEND'}}))}} }; menu define zzpreview {{offer query render sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo original draft\x0f").unwrap();
+            read_until(tty, received, "Preferences · This terminal only");
+            tty.write_all(b"/menu.route.completion.git.branch\r")
+                .unwrap();
+            read_until(tty, received, "Preferences / completion.git.branch");
+            tty.write_all(b"/zzpreview").unwrap();
+            read_until(tty, received, "> zzpreview");
+            tty.write_all(b"\x14").unwrap();
+            read_until(
+                tty,
+                received,
+                "Menu preview: zzpreview [completion.git.branch]",
+            );
+            read_until(tty, received, "SAMPLE FRONTEND completion.git.branch");
+            // Ordinary shell-command bindings cannot run in the test menu.
+            tty.write_all(b"\x16\r").unwrap();
+            read_until(tty, received, "Sample selected · main · Preview only");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(
+                b"config show menu.route.completion.git.branch |> get frontend |> emit json\r",
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "original draft\n\"stock\"\n",
+    );
+}
+
+#[test]
 fn failing_preference_value_frontend_returns_to_stock_search() {
     with_keys_prompt(
         |tty, received| {

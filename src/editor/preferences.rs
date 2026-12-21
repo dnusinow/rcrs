@@ -63,6 +63,9 @@ pub trait PreferencesHooks: BrowserHooks {
     ) -> io::Result<Option<String>> {
         Ok(None)
     }
+    fn preview_menu(&mut self, _id: &str, _value: &Value) -> io::Result<Option<String>> {
+        Err(io::Error::other("Menu preview unavailable"))
+    }
     fn edit_rc(&mut self) -> io::Result<()> {
         Err(io::Error::other("External editing unavailable"))
     }
@@ -192,6 +195,7 @@ struct Pending {
     input: Input,
     original: Value,
     error: Option<String>,
+    preview_result: Option<String>,
 }
 
 enum Input {
@@ -468,6 +472,7 @@ impl Pending {
             input,
             original: row.effective.clone(),
             error: None,
+            preview_result: None,
         }
     }
 
@@ -563,6 +568,7 @@ impl Pending {
     }
 
     fn navigate(&mut self, step: isize) {
+        self.preview_result = None;
         if let Input::Choices {
             values,
             selected,
@@ -575,6 +581,9 @@ impl Pending {
                 .position(|index| index == selected)
                 .unwrap_or_default();
             if let Some(index) = matching.get(move_index(current, step, matching.len())) {
+                if *selected != *index {
+                    self.error = None;
+                }
                 *selected = *index;
             }
         }
@@ -621,6 +630,7 @@ impl Pending {
     }
 
     fn search_choices(&mut self, hooks: &mut dyn PreferencesHooks) {
+        self.preview_result = None;
         if let Input::Binding(binding) = &mut self.input {
             let map = self
                 .id
@@ -697,6 +707,22 @@ impl Pending {
             Err(error) => self.error = Some(error.to_string()),
         }
         query.get_or_insert_with(|| Field::new(String::new()));
+    }
+
+    fn preview_menu(&mut self, hooks: &mut dyn PreferencesHooks) {
+        self.preview_result = None;
+        self.error = None;
+        match self.value().and_then(|value| {
+            hooks
+                .preview_menu(&self.id, &value)
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(Some(sample)) => {
+                self.preview_result = Some(format!("Sample selected · {sample} · Preview only"))
+            }
+            Ok(None) => (),
+            Err(error) => self.error = Some(format!("Preview failed · {error}")),
+        }
     }
 }
 
@@ -799,6 +825,7 @@ enum Command {
     None,
     Search,
     SearchValue,
+    PreviewMenu,
     Docs(String),
     EditRc,
     Close,
@@ -1442,9 +1469,12 @@ impl Browser {
                     } else if key == Event::Ctrl(b'y') && matches!(pending.input, Input::Binding(_))
                     {
                         command = Command::SearchValue;
+                    } else if key == Event::Ctrl(b't') && pending.id.starts_with("menu.route.") {
+                        command = Command::PreviewMenu;
                     } else if !(action && matches!(key, Event::Text(_))) && pending.field_key(&key)
                     {
                         pending.error = None;
+                        pending.preview_result = None;
                     } else if let Some(step) = step.or(match key {
                         Event::Left => Some(-1),
                         Event::Right => Some(1),
@@ -1972,9 +2002,22 @@ fn frame(
                     lines.push(format!("Startup: {}", value_label(&row.startup)));
                 }
             }
-            let error_rows = usize::from(pending.error.is_some());
+            let error_rows =
+                usize::from(pending.error.is_some() || pending.preview_result.is_some());
             let choice_editor = matches!(pending.input, Input::Choices { .. });
-            let footer_rows = 1 + usize::from(choice_editor && columns < 90);
+            let preview = if pending.id.starts_with("menu.route.") {
+                shortcuts.hint(PreferencesPreview, "ctrl-t", "Preview")
+            } else {
+                String::new()
+            };
+            let preview_hint = if preview.is_empty() {
+                String::new()
+            } else {
+                format!("  {preview}")
+            };
+            let narrow_choices =
+                choice_editor && columns < if preview.is_empty() { 90 } else { 110 };
+            let footer_rows = 1 + usize::from(narrow_choices);
             match &pending.input {
                 Input::Binding(binding) => {
                     lines.push(if binding.inherit {
@@ -2076,17 +2119,21 @@ fn frame(
             }
             if let Some(error) = &pending.error {
                 lines.push(error.clone());
+            } else if let Some(result) = &pending.preview_result {
+                lines.push(result.clone());
             }
             let local = if pending.scope == Scope::Saved {
                 "  Ctrl-L Local"
             } else {
                 ""
             };
-            if choice_editor && columns < 90 {
-                lines.push(format!("↑/↓ Choose  {search}"));
+            if narrow_choices {
+                lines.push(format!("↑/↓ Choose  {search}{preview_hint}"));
                 lines.push(format!("{enter}  {back}{local}"));
             } else if choice_editor {
-                lines.push(format!("↑/↓ Choose  {search}  {enter}  {back}{local}"));
+                lines.push(format!(
+                    "↑/↓ Choose  {search}{preview_hint}  {enter}  {back}{local}"
+                ));
             } else if matches!(
                 pending.input,
                 Input::Binding(_) | Input::Abbreviation { .. } | Input::Words { .. }
@@ -2231,6 +2278,7 @@ fn action_key(action: EditorAction) -> Option<Event> {
         Cancel => Event::Escape,
         PreferencesActions => Event::Text("a".into()),
         PreferencesAdd => Event::Text("n".into()),
+        PreferencesPreview => Event::Ctrl(b't'),
         PreferencesNextPane => Event::Tab,
         PreferencesPreviousPane => Event::BackTab,
         PreferencesToggle => Event::Text(" ".into()),
@@ -2329,6 +2377,14 @@ pub fn browse_preferences(hooks: &mut dyn PreferencesHooks, start: Option<&str>)
                         terminal.resume(&mut output)?;
                     }
                 }
+                Command::PreviewMenu => {
+                    if let Overlay::Edit(pending) = &mut browser.overlay {
+                        display.erase(&mut output)?;
+                        terminal.leave(&mut output)?;
+                        pending.preview_menu(hooks);
+                        terminal.resume(&mut output)?;
+                    }
+                }
                 Command::Docs(id) => {
                     display.erase(&mut output)?;
                     terminal.leave(&mut output)?;
@@ -2383,6 +2439,8 @@ mod tests {
         bindings: RefCell<Bindings>,
         picker_result: Option<io::Result<Option<String>>>,
         picker_context: Option<String>,
+        preview_reply: Option<io::Result<Option<String>>>,
+        preview_request: Option<(String, Value)>,
     }
 
     impl BrowserHooks for TestHooks {
@@ -2423,6 +2481,10 @@ mod tests {
             self.picker_context = Some(context.into());
             self.picker_result.take().unwrap()
         }
+        fn preview_menu(&mut self, id: &str, value: &Value) -> io::Result<Option<String>> {
+            self.preview_request = Some((id.into(), value.clone()));
+            self.preview_reply.take().unwrap()
+        }
     }
 
     #[test]
@@ -2439,6 +2501,56 @@ mod tests {
         browser.query = Field::new("vi editor.keymap".into());
         browser.reconcile(&[second, first]);
         assert_eq!(browser.selected.as_deref(), Some("editor.keymap"));
+    }
+
+    #[test]
+    fn route_preview_uses_highlighted_frontend_and_keeps_pending_edit_private() {
+        let id = "menu.route.completion.git.branch";
+        let stock = Value::String("stock".into());
+        let finder = Value::String("finder".into());
+        let mut setting = row(id, "Git branches", stock.clone());
+        setting.saved = Some(stock.clone());
+        setting.choices = vec![stock.clone(), finder.clone()];
+        let rows = vec![setting];
+        let mut hooks = TestHooks {
+            rows: rows.clone(),
+            preview_reply: Some(Ok(Some("main".into()))),
+            ..TestHooks::default()
+        };
+        let mut browser = Browser::new(&rows, None);
+        browser.reveal(id, &rows, true);
+        browser.handle(Event::Down, &rows, &mut hooks, false);
+        assert!(matches!(
+            browser.handle(Event::Ctrl(b't'), &rows, &mut hooks, true),
+            Command::PreviewMenu
+        ));
+        let Overlay::Edit(pending) = &mut browser.overlay else {
+            panic!("expected menu route editor")
+        };
+        pending.preview_menu(&mut hooks);
+        assert_eq!(hooks.preview_request, Some((id.into(), finder.clone())));
+        assert_eq!(pending.value().unwrap(), finder);
+        assert_eq!(pending.expected, Some(stock.clone()));
+        assert!(pending.preview_result.as_deref().unwrap().contains("main"));
+        assert!(hooks.edits.is_empty());
+        hooks.preview_reply = Some(Err(io::Error::other("renderer failed")));
+        pending.preview_menu(&mut hooks);
+        assert!(
+            pending
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("renderer failed")
+        );
+        assert_eq!(pending.value().unwrap(), finder);
+        hooks.preview_reply = Some(Ok(None));
+        pending.preview_menu(&mut hooks);
+        assert!(pending.preview_result.is_none());
+        assert!(hooks.edits.is_empty());
+        browser.handle(Event::Enter, &rows, &mut hooks, false);
+        assert!(
+            matches!(&hooks.edits[..], [PreferenceEdit::Set(key, value, Some(expected))] if key == id && *value == finder && *expected == stock)
+        );
     }
 
     #[test]

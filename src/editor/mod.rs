@@ -171,6 +171,7 @@ editor_actions! {
     BrowserSearch, "browser-search", "Search or filter the browser.";
     PreferencesActions, "preferences-actions", "Open available preference actions.";
     PreferencesAdd, "preferences-add", "Add a key binding or abbreviation in preferences.";
+    PreferencesPreview, "preferences-preview", "Try the highlighted menu frontend with sample candidates.";
     PreferencesNextPane, "preferences-next-pane", "Move to the next preferences pane.";
     PreferencesPreviousPane, "preferences-previous-pane", "Move to the previous preferences pane.";
     PreferencesToggle, "preferences-toggle", "Toggle the selected boolean preference.";
@@ -192,6 +193,7 @@ impl EditorAction {
             | Self::BrowserSearch => &[ThemeBrowser, HelpBrowser, PreferencesBrowser],
             Self::PreferencesActions
             | Self::PreferencesAdd
+            | Self::PreferencesPreview
             | Self::PreferencesNextPane
             | Self::PreferencesPreviousPane
             | Self::PreferencesToggle
@@ -992,6 +994,37 @@ impl Editor {
         )
     }
 
+    /// Exercise a resolved frontend against fixed candidates in a disposable
+    /// editor. Acceptance reports the sample rather than inserting it.
+    pub fn preview_menu(
+        &mut self,
+        hooks: &mut impl Hooks,
+        context: &str,
+        frontend: ResolvedMenu,
+    ) -> io::Result<Option<String>> {
+        let sample = menu::preview::sample(context);
+        let mut menu = CompletionMenu::picker(PickerKind::MenuPreview {
+            context: context.into(),
+            draft: sample.draft.into(),
+            multiple: sample.multiple,
+        });
+        menu.query =
+            (context == "picker" || context.starts_with("picker.") || frontend.definition.query)
+                .then(String::new);
+        menu.frontend = Some(frontend);
+        menu.receive_choices(Some(Completion {
+            replace: sample.draft.len()..sample.draft.len(),
+            choices: sample.choices,
+            common: None,
+        }));
+        let outcome = self.read_with_menu(hooks, Some(menu));
+        hooks.close_menu();
+        match outcome? {
+            Outcome::Submitted(sample) => Ok(Some(sample)),
+            _ => Ok(None),
+        }
+    }
+
     fn choose_preference_from(
         &mut self,
         hooks: &mut impl Hooks,
@@ -1019,11 +1052,47 @@ impl Editor {
         initial_menu: Option<CompletionMenu>,
     ) -> io::Result<Outcome> {
         let choosing = initial_menu.is_some();
+        let preview = initial_menu.as_ref().and_then(|menu| {
+            let PickerKind::MenuPreview { draft, context, .. } = &menu.picker.as_ref()?.kind else {
+                return None;
+            };
+            let frontend = menu.frontend.as_ref()?;
+            let mut hints = vec![
+                "Enter test selection".to_owned(),
+                "Esc back".into(),
+                "Ctrl-F filter".into(),
+            ];
+            hints.extend(
+                frontend
+                    .bindings
+                    .iter()
+                    .filter(|(_, operation)| {
+                        operation.first().is_some_and(|name| name == "foreground")
+                    })
+                    .map(|(keys, _)| format!("{keys} foreground")),
+            );
+            Some((
+                draft.clone(),
+                format!(
+                    "Menu preview: {} [{}]\n{}\nSample> ",
+                    render::visible(&frontend.name),
+                    render::visible(context),
+                    hints.join("  ·  ")
+                ),
+            ))
+        });
         let choosing_value = initial_menu
             .as_ref()
             .and_then(|menu| menu.picker.as_ref())
-            .is_some_and(|picker| matches!(picker.kind, PickerKind::PreferenceValue(_)));
-        hooks.prompt_open(false);
+            .is_some_and(|picker| {
+                matches!(
+                    picker.kind,
+                    PickerKind::PreferenceValue(_) | PickerKind::MenuPreview { .. }
+                )
+            });
+        if preview.is_none() {
+            hooks.prompt_open(false);
+        }
         let terminal = input::Terminal::new(libc::STDIN_FILENO)?;
         let (mut state, mut history) = self
             .stashed
@@ -1035,6 +1104,9 @@ impl Editor {
             (Keymap::Vi, mode) => mode,
         };
         state.kill_ring = std::mem::take(&mut self.kill_ring);
+        if let Some((draft, _)) = &preview {
+            state.load(draft.clone());
+        }
         let mut search = None::<Search>;
         let mut menu = initial_menu;
         let mut delete_pending = false;
@@ -1078,7 +1150,7 @@ impl Editor {
             let notifications = hooks.notifications();
             if !notifications.is_empty() {
                 display.erase(&mut output)?;
-                if hooks.semantic_prompt() {
+                if preview.is_none() && hooks.semantic_prompt() {
                     // End the input region at a newline without starting a foreground command.
                     output.write_all(b"\x1b]133;I\x07\r\n")?;
                 }
@@ -1090,11 +1162,20 @@ impl Editor {
             if logical_lines != prompt_count {
                 prompt_count = logical_lines;
                 prompts.truncate(prompt_count + 1);
-                hooks.prompt_open(prompt_count > 0);
+                if preview.is_none() {
+                    hooks.prompt_open(prompt_count > 0);
+                }
             }
             let viewport = terminal.viewport();
             hooks.prompt_viewport(viewport);
-            let prompt = hooks.prompt(prompt_count > 0, state.mode());
+            let prompt = if let Some((_, heading)) = &preview {
+                Prompt {
+                    left: heading.clone(),
+                    ..Prompt::default()
+                }
+            } else {
+                hooks.prompt(prompt_count > 0, state.mode())
+            };
             if prompt_count == 0 {
                 right = prompt.right;
             }
@@ -1190,7 +1271,7 @@ impl Editor {
                     left: &prompts,
                     right: &right,
                     layout: prompt.layout.as_ref(),
-                    semantic: hooks.semantic_prompt(),
+                    semantic: preview.is_none() && hooks.semantic_prompt(),
                 },
                 &highlights,
                 search.as_ref(),
@@ -1228,7 +1309,9 @@ impl Editor {
             }
             display.draw(&mut output, frame)?;
             use input::Event;
-            hooks.editing_map(map);
+            if preview.is_none() {
+                hooks.editing_map(map);
+            }
             if menu.as_ref().is_some_and(|active| {
                 !active.lifecycle.is_empty()
                     && active
@@ -1283,7 +1366,8 @@ impl Editor {
                         };
                         arrived_ready = ready;
                         if event == Event::Tick {
-                            if chord.deadline().is_none()
+                            if preview.is_none()
+                                && chord.deadline().is_none()
                                 && let Some(result) = hooks.poll_menu_results()
                             {
                                 if let Some(active) =
@@ -1520,6 +1604,33 @@ impl Editor {
                             && preset.or_else(|| hooks.binding_action(&words))
                                 == Some(EditorAction::CompletionAccept)
                         {
+                            continue 'editing;
+                        }
+                        if preview.is_some() {
+                            let action = preset.or_else(|| hooks.binding_action(&words));
+                            if action == Some(EditorAction::CompletionFilter) {
+                                if let Some(active) = &mut menu {
+                                    active.query.get_or_insert_with(String::new);
+                                }
+                            } else if let Some(event) =
+                                action.and_then(picker::bound_event).flatten()
+                            {
+                                // Preserve the marking behavior of a multiple-choice sample.
+                                let event = if menu
+                                    .as_ref()
+                                    .and_then(|menu| menu.picker.as_ref())
+                                    .is_some_and(|picker| picker.kind.supports_multiple())
+                                {
+                                    match (&event, &raw_event) {
+                                        (Event::Down, Some(Event::Tab)) => Event::Tab,
+                                        (Event::Up, Some(Event::BackTab)) => Event::BackTab,
+                                        _ => event,
+                                    }
+                                } else {
+                                    event
+                                };
+                                break 'dispatch event;
+                            }
                             continue 'editing;
                         }
                         delete_pending = false;
@@ -2335,6 +2446,7 @@ fn apply_editor_action(
         | BrowserSearch
         | PreferencesActions
         | PreferencesAdd
+        | PreferencesPreview
         | PreferencesNextPane
         | PreferencesPreviousPane
         | PreferencesToggle

@@ -177,6 +177,29 @@ impl PreferencesHooks for Adapter<'_, '_> {
         result
     }
 
+    fn preview_menu(&mut self, id: &str, value: &Value) -> io::Result<Option<String>> {
+        let context = id
+            .strip_prefix("menu.route.")
+            .ok_or_else(|| io::Error::other("Expected a menu route preference"))?;
+        let name = match value {
+            Value::String(name) => Some(name.as_str()),
+            Value::Dict(fields) if matches!(fields.as_slice(), [(key, Value::Bool(true))] if key == "inherit") => {
+                None
+            }
+            _ => return Err(io::Error::other("Expected a frontend or inheritance")),
+        };
+        let frontend = self
+            .edit
+            .session
+            .menus
+            .borrow()
+            .preview_route(context, name)
+            .map_err(io::Error::other)?;
+        let keymap = self.edit.active_keymap().unwrap_or(Keymap::Emacs);
+        self.edit.cancel_completion();
+        Editor::new(keymap).preview_menu(self.edit, context, frontend)
+    }
+
     fn theme_preview(
         &mut self,
         id: &str,
