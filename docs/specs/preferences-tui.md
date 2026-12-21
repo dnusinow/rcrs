@@ -5,7 +5,7 @@ local overrides, theme previews, atomic undo, programmable settings search
 and routed value selectors, including dedicated key binding and abbreviation
 editors, external editor commands, rc prompt strings, provider selection,
 interactive menu frontend previews, live history policy controls, color
-depth previews, and terminal integration controls.
+depth previews, terminal integration controls, and shell environment word lists.
 The terminal preferences editor uses the
 [live configuration](live-configuration.md) service. The editor should make
 common configuration changes quick, give their effects immediate visibility,
@@ -366,6 +366,7 @@ configuration specification, using the same registry. Group them as follows.
 | Completion | Matching behavior, short/long option-prefix behavior. |
 | History | Private history mode, interactive capacity, shared journal retention, and persistence. |
 | Navigation | Automatic directory changes. |
+| Environment | Discoverable shell variables, conventional search lists, home directories, and substitution separators. |
 | System | Terminal integration and read-only information such as dialect, compatibility mode, terminal capabilities, and storage locations. |
 
 Display other documented settings as searchable information once the registry
@@ -424,6 +425,17 @@ On again or refreshing the profile.
   `appearance.prompt` manages the primary and continuation strings. The default
   picker provider selector offers the functions available in the current shell.
   Extend the list editor to other settings as their live adapters become available.
+- **Shell environment.** The Environment category discovers existing ordinary
+  shell variables. Press `n` to add a variable by its exact name. The ordered
+  word editor supports literal scalar strings and rc word lists, with
+  specialized colon-separated list editing for conventional variables such
+  as `MANPATH`, `PYTHONPATH` and `PKG_CONFIG_PATH`. `PATH` uses the paired
+  rc search path adapter. Ctrl-R explicitly
+  unsets the variable, while Reset restores the session's startup value.
+  Separator fields use JSON character escapes such as `\t`, `\n`, `\r`,
+  `\u0020` (space), and `\u0000` (NUL) so that control characters are visible
+  and editable. Applying a change uses the same shared or local scope as
+  other live preferences.
 
 Each collection editor depends on the corresponding live adapter having defined
 atomic validation, saved entry identity, and reset/inheritance behavior.

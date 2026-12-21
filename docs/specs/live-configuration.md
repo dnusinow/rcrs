@@ -4,8 +4,8 @@ The nine initial live settings, individual menu routes, single-file
 persistence, atomic multi-setting transactions, synchronization, individual
 key binding and abbreviation edits, external editor commands, rc prompt strings,
 default picker provider selection, live history capacity, persistence,
-shared retention, color policy, and terminal integration are implemented.
-Further setting adapters remain proposed. Make rcrs preferences behave like desktop
+shared retention, color policy, terminal integration, and shell environment
+word lists are implemented. Make rcrs preferences behave like desktop
 application preferences. A change applies to the running shell, can be saved for future
 sessions, and can reach the other rcrs terminals already open. The terminal
 preferences editor and a possible graphical editor will use the same service.
@@ -363,10 +363,69 @@ config set appearance.prompt 'rc> ' '...> '
 config set picker.provider pick-environment
 ```
 
-Add other session settings incrementally. Environment strings and lists such as
-`path`, `cdpath`, `home`, and `ifs` remain ordinary programmable shell state
-until a dedicated adapter defines when and how it is appropriate to save
-or synchronize them.
+### Live shell environment
+
+The Environment category discovers ordinary word-valued shell variables and
+lets users add arbitrary variable names. The canonical preference ID for an
+ordinary variable is `environment.NAME`, preserving case. Each preference
+represents a literal ordered list of words. One word is a normal environment
+string and multiple words retain rc's list semantics. A saved change updates
+following interactive sessions. Direct variable
+assignments, including a script adjusting `PATH`, establish session-local
+overrides when their effective values change. Temporary assignments and
+subshells keep their existing scope.
+
+| ID | Variable | Apply behavior |
+| --- | --- | --- |
+| `environment.path` | `path` and `PATH` | Replace the command search list and update the exported colon-separated PATH. |
+| `environment.cdpath` | `cdpath` | Replace the search list used for relative `cd` and `pushd`. An empty word searches the current directory. |
+| `environment.home` | `home` | Set the target of bare `cd`, the home directory displayed in prompt context, and the fallback for native tilde expansion. |
+| `environment.exported-home` | `HOME` | Set the home directory exported to child processes and preferred by native tilde expansion. |
+| `environment.ifs` | `ifs` | Set the list of characters used for default command-substitution splitting. |
+| `environment.NAME` | Any ordinary variable | Edit an existing or new variable with its literal word values. |
+
+Conventional colon-separated variables such as `MANPATH`, `PYTHONPATH`,
+`PKG_CONFIG_PATH`, `LD_LIBRARY_PATH`, and `XDG_DATA_DIRS` use an ordered
+entry editor. Reading a single exported string splits it at colons,
+preserving empty components. Applying an edited list joins its entries into
+one exported string. The CLI also accepts the familiar colon-separated
+spelling as a single argument. `PATH` uses the shell's existing paired
+`path`/`PATH` adapter. Aliases such as `environment.PATH`,
+`environment.HOME`, and `environment.VISUAL` resolve to their existing
+canonical preference IDs, so there is one saved setting per binding.
+
+Shell-maintained execution state and read-only constants are excluded from
+environment editing. Structured data that cannot be exported as ordinary
+words remains available through rc's structured data operations. A managed
+environment setting referring to such a binding is pending until ordinary
+words are available. Only explicitly saved preferences enter the configuration
+file. Existing inherited values remain session-specific startup baselines.
+
+As in ordinary rc, `home` and `HOME` are independent bindings. The home
+editors accept at most one pathname. An empty list and an unset binding are
+distinct, and an empty word within a list is retained. `inherit` explicitly
+unsets the named binding (both bindings for `environment.path`). `config reset`
+removes the saved preference and restores each session's original startup
+binding, including both original `path` and `PATH` values. Config and state
+directory selection remains fixed for the session.
+
+Changing a list applies to subsequent shell operations and invalidates
+completion results based on the old environment. An external editor and a
+command search path can be configured in the same atomic transaction, with
+editor availability evaluated against the resulting search path. Directory
+words can refer to paths that may become available later. Word lists use
+the existing UTF-8 preference file representation; byte-valued words that
+cannot be encoded in that representation can still be used session-locally.
+
+```rc
+config set environment.path /usr/local/bin /usr/bin /bin
+config set environment.cdpath '' ~/src
+config try environment.ifs $tab
+config follow environment.ifs
+config reset environment.path
+config set environment.MANPATH /usr/share/man '' /usr/local/share/man
+config set environment.MY_PROJECT 'working directory'
+```
 
 Launch-only settings include dialect, classic compatibility, configuration and
 state directory selection, and inherited terminal capabilities. Show them

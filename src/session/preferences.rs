@@ -10,13 +10,12 @@ use rcrs::editor::{BindingMap, Bindings, MenuRegistry, PreferenceEdit, Preferenc
 use rcrs::themes::ThemeManager;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use std::{env, fs};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -30,6 +29,8 @@ enum Kind<'a> {
     HistoryCapacity,
     HistoryRetention,
     WordList,
+    EnvironmentWords,
+    DelimitedEnvironment,
     ExternalEditor,
     PickerProvider,
     Binding(BindingMap, &'a str),
@@ -42,8 +43,8 @@ struct Setting<'a> {
     group: &'static str,
     label: &'a str,
     description: &'static str,
-    legacy: &'static str,
-    variable: Option<&'static [u8]>,
+    legacy: &'a str,
+    variable: Option<&'a [u8]>,
     kind: Kind<'a>,
 }
 
@@ -201,6 +202,51 @@ const SETTINGS: &[Setting<'static>] = &[
         variable: Some(b"rcrs_autocd"),
         kind: Kind::Bool,
     },
+    Setting {
+        id: "environment.path",
+        group: "environment",
+        label: "Command search path",
+        description: "Ordered directories used to find external commands. Saving updates both path and child process PATH. Empty entries search the current directory.",
+        legacy: "path / PATH",
+        variable: Some(b"path"),
+        kind: Kind::EnvironmentWords,
+    },
+    Setting {
+        id: "environment.cdpath",
+        group: "environment",
+        label: "Directory search path",
+        description: "Ordered directories searched by relative cd and pushd. An empty word represents the current directory. Unset uses the current directory.",
+        legacy: "cdpath",
+        variable: Some(b"cdpath"),
+        kind: Kind::EnvironmentWords,
+    },
+    Setting {
+        id: "environment.home",
+        group: "environment",
+        label: "Home for bare cd",
+        description: "The rc home directory used by bare cd, prompt context and tilde expansion when HOME is empty or unset.",
+        legacy: "home",
+        variable: Some(b"home"),
+        kind: Kind::EnvironmentWords,
+    },
+    Setting {
+        id: "environment.exported-home",
+        group: "environment",
+        label: "Exported HOME",
+        description: "The HOME value passed to child processes and preferred for native tilde expansion. Empty or unset falls back to rc home for tilde expansion.",
+        legacy: "HOME",
+        variable: Some(b"HOME"),
+        kind: Kind::EnvironmentWords,
+    },
+    Setting {
+        id: "environment.ifs",
+        group: "environment",
+        label: "Substitution separators",
+        description: "Characters used to split command substitution output into words. Empty or unset disables splitting.",
+        legacy: "ifs",
+        variable: Some(b"ifs"),
+        kind: Kind::EnvironmentWords,
+    },
 ];
 
 const LAUNCH_IDS: &[&str] = &[
@@ -213,6 +259,56 @@ const LAUNCH_IDS: &[&str] = &[
 const BINDING_PREFIX: &str = "binding.";
 const ABBREVIATION_PREFIX: &str = "abbreviation.";
 const ABBREVIATIONS: &[u8] = b"rcrs_abbreviations";
+const ENVIRONMENT_PREFIX: &str = "environment.";
+
+fn environment_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('=')
+        && !name.chars().any(char::is_control)
+        && !name.bytes().all(|byte| byte.is_ascii_digit())
+        && !matches!(
+            name,
+            "*" | "pid"
+                | "apid"
+                | "apids"
+                | "status"
+                | "bqstatus"
+                | "space"
+                | "tab"
+                | "nl"
+                | "cr"
+                | "nul"
+                | "defaultifs"
+                | "rcrs_bindings"
+                | "rcrs_abbreviations"
+        )
+}
+
+fn colon_separated(name: &str) -> bool {
+    matches!(
+        name,
+        "CDPATH"
+            | "MANPATH"
+            | "INFOPATH"
+            | "FPATH"
+            | "GOPATH"
+            | "CLASSPATH"
+            | "PYTHONPATH"
+            | "PERL5LIB"
+            | "RUBYLIB"
+            | "PKG_CONFIG_PATH"
+            | "PKG_CONFIG_LIBDIR"
+            | "LIBRARY_PATH"
+            | "LD_LIBRARY_PATH"
+            | "DYLD_LIBRARY_PATH"
+            | "DYLD_FALLBACK_LIBRARY_PATH"
+            | "CPATH"
+            | "C_INCLUDE_PATH"
+            | "CPLUS_INCLUDE_PATH"
+            | "XDG_DATA_DIRS"
+            | "XDG_CONFIG_DIRS"
+    )
+}
 
 const ROUTE_PREFIX: &str = "menu.route.";
 const COMMON_ROUTE_IDS: &[&str] = &[
@@ -250,6 +346,7 @@ pub(super) fn preference_groups() -> impl Iterator<Item = &'static str> {
         "completion",
         "history",
         "navigation",
+        "environment",
         "menu",
         "system",
         "bindings",
@@ -359,11 +456,43 @@ fn setting(id: &str) -> Result<Setting<'_>, String> {
             kind: Kind::Abbreviation(trigger),
         });
     }
-    SETTINGS
-        .iter()
-        .find(|setting| setting.id == id)
-        .copied()
-        .ok_or_else(|| format!("unknown preference {id:?}; use config list"))
+    if let Some(setting) = SETTINGS.iter().find(|setting| setting.id == id).copied() {
+        return Ok(setting);
+    }
+    if let Some(name) = id.strip_prefix(ENVIRONMENT_PREFIX) {
+        if let Some(setting) = SETTINGS.iter().find(|setting| {
+            setting.variable
+                == Some(if name == "PATH" {
+                    b"path"
+                } else {
+                    name.as_bytes()
+                })
+        }) {
+            return Ok(*setting);
+        }
+        if !environment_name(name) {
+            return Err(format!("{name:?} is not an editable environment variable"));
+        }
+        let delimited = colon_separated(name);
+        return Ok(Setting {
+            id,
+            group: "environment",
+            label: name,
+            description: if delimited {
+                "An ordered, colon-separated search list. Empty entries are preserved."
+            } else {
+                "Edit the literal rc variable. A single word is an ordinary environment string; multiple words form an rc list."
+            },
+            legacy: name,
+            variable: Some(name.as_bytes()),
+            kind: if delimited {
+                Kind::DelimitedEnvironment
+            } else {
+                Kind::EnvironmentWords
+            },
+        });
+    }
+    Err(format!("unknown preference {id:?}; use config list"))
 }
 
 // A distinct typed value permits an explicit frontend named "inherit".
@@ -419,7 +548,7 @@ fn words_value(words: &[OsString]) -> Value {
     )
 }
 
-fn value_words(value: &Value) -> Result<Vec<OsString>, String> {
+fn value_words(value: &Value, allow_nul: bool) -> Result<Vec<OsString>, String> {
     let Value::Vector(words) = value else {
         return Err("expected a list of words".into());
     };
@@ -431,7 +560,7 @@ fn value_words(value: &Value) -> Result<Vec<OsString>, String> {
                 Value::Bytes(bytes) => OsString::from_vec(bytes.clone()),
                 _ => return Err("list entries must be words".into()),
             };
-            if word.as_bytes().contains(&0) {
+            if !allow_nul && word.as_bytes().contains(&0) {
                 return Err("words cannot contain NUL".into());
             }
             Ok(word)
@@ -645,6 +774,16 @@ fn launch_record(row: &PreferenceRow) -> Value {
 }
 
 impl Setting<'_> {
+    fn word_list(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::WordList
+                | Kind::EnvironmentWords
+                | Kind::DelimitedEnvironment
+                | Kind::ExternalEditor
+        )
+    }
+
     fn session_policy(&self) -> bool {
         matches!(
             self.id,
@@ -663,7 +802,10 @@ impl Setting<'_> {
             Kind::PositiveInteger | Kind::HistoryCapacity | Kind::HistoryRetention => "integer",
             Kind::Binding(_, _) => "binding",
             Kind::Abbreviation(_) => "string",
-            Kind::WordList | Kind::ExternalEditor => "words",
+            Kind::WordList
+            | Kind::EnvironmentWords
+            | Kind::DelimitedEnvironment
+            | Kind::ExternalEditor => "words",
             Kind::PickerProvider => "enum",
         }
     }
@@ -692,6 +834,8 @@ impl Setting<'_> {
             | Kind::Binding(_, _)
             | Kind::Abbreviation(_)
             | Kind::WordList
+            | Kind::EnvironmentWords
+            | Kind::DelimitedEnvironment
             | Kind::ExternalEditor => Vec::new(),
         }
     }
@@ -712,7 +856,24 @@ impl Setting<'_> {
                     .map_or_else(inherit, |(command, chord)| binding_value(&command, chord));
             }
             Kind::Abbreviation(trigger) => return abbreviation_value(shell, trigger),
-            Kind::WordList | Kind::ExternalEditor => {
+            Kind::DelimitedEnvironment => {
+                return shell
+                    .variable(self.variable.expect("environment variable"))
+                    .map_or_else(inherit, |words| {
+                        if let [word] = words.as_slice() {
+                            words_value(
+                                &word
+                                    .as_bytes()
+                                    .split(|byte| *byte == b':')
+                                    .map(|part| OsString::from_vec(part.to_vec()))
+                                    .collect::<Vec<_>>(),
+                            )
+                        } else {
+                            words_value(&words)
+                        }
+                    });
+            }
+            Kind::WordList | Kind::EnvironmentWords | Kind::ExternalEditor => {
                 return shell
                     .variable(self.variable.expect("word list variable"))
                     .map_or_else(inherit, |words| words_value(&words));
@@ -806,11 +967,12 @@ impl Setting<'_> {
                 .map(|_| ())
                 .map_err(|error| format!("{}: {error}", self.id));
         }
-        if matches!(self.kind, Kind::WordList | Kind::ExternalEditor) {
+        if self.word_list() {
             if is_inherit(value) {
                 return Ok(());
             }
-            let words = value_words(value).map_err(|error| format!("{}: {error}", self.id))?;
+            let words = value_words(value, self.id == "environment.ifs")
+                .map_err(|error| format!("{}: {error}", self.id))?;
             if matches!(self.kind, Kind::ExternalEditor)
                 && words.first().is_some_and(|word| word.is_empty())
             {
@@ -818,6 +980,22 @@ impl Setting<'_> {
                     "External editor command must be nonempty, or use an empty list to inherit"
                         .into(),
                 );
+            }
+            if matches!(self.id, "environment.home" | "environment.exported-home")
+                && words.len() > 1
+            {
+                return Err(format!(
+                    "{} expects a single directory, an empty list, or inherit",
+                    self.id
+                ));
+            }
+            if matches!(self.kind, Kind::DelimitedEnvironment)
+                && words.iter().any(|word| word.as_bytes().contains(&b':'))
+            {
+                return Err(format!(
+                    "{} expects separate list entries without colons",
+                    self.id
+                ));
             }
             return Ok(());
         }
@@ -830,7 +1008,10 @@ impl Setting<'_> {
             Kind::Enum(choices) => text(value).is_some_and(|name| choices.contains(&name)),
             Kind::Bool => matches!(value, Value::Bool(_)),
             Kind::Binding(_, _) => unreachable!(),
-            Kind::WordList | Kind::ExternalEditor => unreachable!(),
+            Kind::WordList
+            | Kind::EnvironmentWords
+            | Kind::DelimitedEnvironment
+            | Kind::ExternalEditor => unreachable!(),
             Kind::PickerProvider => text(value).is_some_and(|word| !word.contains('\0')),
             Kind::Abbreviation(_) => {
                 *value == remove() || text(value).is_some_and(|word| !word.contains('\0'))
@@ -857,7 +1038,10 @@ impl Setting<'_> {
             Kind::HistoryCapacity => format!("a nonnegative integer (at most {})", usize::MAX),
             Kind::HistoryRetention => format!("a positive integer (at most {})", usize::MAX),
             Kind::Binding(_, _) => unreachable!(),
-            Kind::WordList | Kind::ExternalEditor => unreachable!(),
+            Kind::WordList
+            | Kind::EnvironmentWords
+            | Kind::DelimitedEnvironment
+            | Kind::ExternalEditor => unreachable!(),
             Kind::PickerProvider => "a provider function name or an empty string".into(),
             Kind::Abbreviation(_) => "literal UTF-8 expansion or remove true".into(),
         };
@@ -871,6 +1055,16 @@ impl Setting<'_> {
         themes: &ThemeManager,
         menus: &MenuRegistry,
     ) -> Option<String> {
+        if self.group == "environment"
+            && let Some(name) = self.variable
+            && shell.variable(name).is_none()
+            && shell.variable_arguments(name).is_some()
+        {
+            return Some(format!(
+                "{} currently contains structured shell data; assign ordinary words to edit it as an environment variable",
+                self.id
+            ));
+        }
         if self.id == "history.persistence"
             && *value == Value::Bool(true)
             && rcrs::history::HistoryConfig::journal_path().is_none()
@@ -908,33 +1102,56 @@ impl Setting<'_> {
                 ));
             }
         }
-        if matches!(self.kind, Kind::ExternalEditor)
-            && let Ok(words) = value_words(value)
-            && let Some(command) = words.first()
-            && shell.command_paths(command.as_bytes()).next().is_none()
-        {
-            return Some(format!(
-                "{}: editor {:?} is unavailable in this session",
-                self.id, command
-            ));
+        if matches!(self.kind, Kind::ExternalEditor) {
+            return self.pending_editor(value, shell, None);
         }
         None
+    }
+
+    fn pending_editor(
+        &self,
+        value: &Value,
+        shell: &Shell,
+        search_path: Option<&[OsString]>,
+    ) -> Option<String> {
+        let words = value_words(value, false).ok()?;
+        let command = words.first()?;
+        let available = match search_path {
+            Some(path) => shell
+                .command_paths_with_search_path(command.as_bytes(), path)
+                .next()
+                .is_some(),
+            None => shell.command_paths(command.as_bytes()).next().is_some(),
+        };
+        (!available).then(|| {
+            format!(
+                "{}: editor {:?} is unavailable in this session",
+                self.id, command
+            )
+        })
     }
 
     fn parse_argument(&self, argument: &Argument) -> Result<Value, String> {
         let value = match argument {
             Argument::Value(value)
-                if matches!(
-                    self.kind,
-                    Kind::Route(_) | Kind::Binding(_, _) | Kind::WordList | Kind::ExternalEditor
-                ) && inherit_flag(value).is_some_and(|flag| text(flag) == Some("true")) =>
+                if (matches!(self.kind, Kind::Route(_) | Kind::Binding(_, _))
+                    || self.word_list())
+                    && inherit_flag(value).is_some_and(|flag| text(flag) == Some("true")) =>
             {
                 inherit()
             }
             Argument::Value(value) => value.clone(),
-            Argument::Word(word) if matches!(self.kind, Kind::WordList | Kind::ExternalEditor) => {
+            Argument::Word(word) if self.word_list() => {
                 if word == "inherit" {
                     inherit()
+                } else if matches!(self.kind, Kind::DelimitedEnvironment) {
+                    words_value(
+                        &word
+                            .as_bytes()
+                            .split(|byte| *byte == b':')
+                            .map(|part| OsString::from_vec(part.to_vec()))
+                            .collect::<Vec<_>>(),
+                    )
                 } else {
                     words_value(std::slice::from_ref(word))
                 }
@@ -961,7 +1178,10 @@ impl Setting<'_> {
             }
         };
         let value = match self.kind {
-            Kind::WordList | Kind::ExternalEditor
+            Kind::WordList
+            | Kind::EnvironmentWords
+            | Kind::DelimitedEnvironment
+            | Kind::ExternalEditor
                 if matches!(value, Value::String(_) | Value::Bytes(_)) =>
             {
                 Value::Vector(vec![value])
@@ -1019,18 +1239,26 @@ impl Setting<'_> {
             return;
         }
         if let Some(name) = self.variable {
-            if matches!(self.kind, Kind::WordList | Kind::ExternalEditor) {
+            if self.word_list() {
                 let arguments = if is_inherit(value) {
                     None
                 } else {
-                    Some(
-                        value_words(value)
-                            .expect("validated words")
-                            .into_iter()
-                            .map(Argument::Word)
-                            .collect(),
-                    )
+                    let mut words =
+                        value_words(value, self.id == "environment.ifs").expect("validated words");
+                    if matches!(self.kind, Kind::DelimitedEnvironment) && !words.is_empty() {
+                        words = vec![OsString::from_vec(
+                            words
+                                .iter()
+                                .map(|word| word.as_bytes())
+                                .collect::<Vec<_>>()
+                                .join(&b':'),
+                        )];
+                    }
+                    Some(words.into_iter().map(Argument::Word).collect())
                 };
+                if name == b"path" && arguments.is_none() {
+                    shell.set_variable_arguments(b"PATH", None);
+                }
                 shell.set_variable_arguments(name, arguments);
                 return;
             }
@@ -1067,6 +1295,12 @@ fn validate_profile(profile: &Profile) -> Result<(), String> {
             || id.starts_with(ABBREVIATION_PREFIX)
         {
             setting(id)?.validate(value)?;
+        } else if id.starts_with(ENVIRONMENT_PREFIX) {
+            let preference = setting(id)?;
+            if preference.id != id {
+                return Err(format!("use the canonical preference ID {}", preference.id));
+            }
+            preference.validate(value)?;
         } else if let Ok(setting) = setting(id) {
             setting.validate(value)?;
         }
@@ -1079,6 +1313,7 @@ struct Baseline {
     effective: Value,
     resolved: Option<Value>,
     binding: Option<Vec<Argument>>,
+    path_export: Option<Vec<Argument>>,
     default: bool,
 }
 
@@ -1096,7 +1331,9 @@ impl Baseline {
         menus: &mut MenuRegistry,
         bindings: &Bindings,
     ) {
-        if let Some(name) = setting.variable {
+        if setting.variable == Some(b"path") {
+            shell.restore_path_arguments(self.binding.clone(), self.path_export.clone());
+        } else if let Some(name) = setting.variable {
             shell.set_variable_arguments(name, self.binding.clone());
         } else if setting.read(shell, themes, completions, menus, bindings) != self.effective {
             setting.apply(&self.effective, shell, themes, completions, menus);
@@ -1121,6 +1358,43 @@ struct State {
 }
 
 impl State {
+    fn apply_resolved(
+        &mut self,
+        setting: &Setting<'_>,
+        shell: &mut Shell,
+        themes: &mut ThemeManager,
+        completions: &mut Registry,
+        menus: &mut MenuRegistry,
+        bindings: &Bindings,
+    ) -> bool {
+        let (source, value) = self.desired(setting, shell, themes, menus);
+        if source == self.applied
+            && self.last == *value
+            && !matches!(setting.kind, Kind::Binding(_, _))
+        {
+            return false;
+        }
+        let before = self.last.clone();
+        if setting.session_policy() {
+            self.last = value.clone();
+        } else if matches!(setting.kind, Kind::Binding(_, _)) {
+            self.last = setting.read(shell, themes, completions, menus, bindings);
+        } else if source != self.applied || self.last != *value {
+            match source {
+                Source::Startup => {
+                    self.startup
+                        .restore(setting, shell, themes, completions, menus, bindings)
+                }
+                Source::Saved | Source::Local => {
+                    setting.apply(value, shell, themes, completions, menus)
+                }
+            }
+            self.last = setting.read(shell, themes, completions, menus, bindings);
+        }
+        self.applied = source;
+        before != self.last
+    }
+
     fn desired<'a>(
         &'a self,
         setting: &Setting<'_>,
@@ -1171,6 +1445,7 @@ pub(super) struct Preferences {
     retention_error: Option<String>,
     retry_history: bool,
     capabilities: TerminalCapabilities,
+    environment_generation: u64,
 }
 
 impl Preferences {
@@ -1240,6 +1515,10 @@ impl Preferences {
         self.last_check = None;
     }
 
+    pub(super) fn environment_generation(&self) -> u64 {
+        self.environment_generation
+    }
+
     pub(super) fn initialize(
         path: Option<PathBuf>,
         shell: &mut Shell,
@@ -1265,6 +1544,7 @@ impl Preferences {
             retention_error: None,
             retry_history: false,
             capabilities: TerminalCapabilities::detect(false),
+            environment_generation: 0,
         };
         if let Err(error) = instance.keys.sync_legacy(shell) {
             eprintln!("config: {error}");
@@ -1279,6 +1559,16 @@ impl Preferences {
                     .map(|context| format!("{ROUTE_PREFIX}{context}")),
             )
             .chain(instance.live_collection_ids(shell))
+            .chain(
+                profile
+                    .iter()
+                    .flat_map(|profile| profile.values.keys())
+                    .filter(|id| {
+                        id.starts_with(ENVIRONMENT_PREFIX)
+                            && setting(id).is_ok_and(|preference| preference.id == id.as_str())
+                    })
+                    .cloned(),
+            )
             .collect::<BTreeSet<_>>();
         for id in ids {
             let setting = setting(&id).expect("registered preference");
@@ -1292,6 +1582,11 @@ impl Preferences {
             let binding = setting
                 .variable
                 .and_then(|name| shell.variable_arguments(name));
+            let path_export = if setting.variable == Some(b"path") {
+                shell.variable_arguments(b"PATH")
+            } else {
+                None
+            };
             let default = match setting.variable {
                 Some(_) => binding.is_none(),
                 None if matches!(setting.kind, Kind::Route(_)) => is_inherit(&value),
@@ -1338,6 +1633,7 @@ impl Preferences {
                         effective: value.clone(),
                         resolved,
                         binding,
+                        path_export,
                         default,
                     },
                     saved: None,
@@ -1351,7 +1647,7 @@ impl Preferences {
             match validate_profile(&profile)
                 .and_then(|()| instance.accept(profile, shell, themes, completions))
             {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(error) => {
                     eprintln!("config: {error}");
                     instance.invalid = Some(error);
@@ -1371,7 +1667,12 @@ impl Preferences {
     pub(super) fn collection_ids(&self) -> impl Iterator<Item = &str> {
         self.states
             .keys()
-            .filter(|id| id.starts_with(BINDING_PREFIX) || id.starts_with(ABBREVIATION_PREFIX))
+            .filter(|id| {
+                id.starts_with(BINDING_PREFIX)
+                    || id.starts_with(ABBREVIATION_PREFIX)
+                    || (id.starts_with(ENVIRONMENT_PREFIX)
+                        && !SETTINGS.iter().any(|setting| setting.id == id.as_str()))
+            })
             .map(String::as_str)
     }
 
@@ -1402,6 +1703,20 @@ impl Preferences {
                     .filter(|id| setting(id).is_ok())
                     .collect::<Vec<_>>()
             }))
+            .chain(shell.variables().filter_map(|name| {
+                let name = std::str::from_utf8(name).ok()?;
+                let id = format!("{ENVIRONMENT_PREFIX}{name}");
+                if !self.states.contains_key(&id)
+                    && setting(&id).is_ok_and(|preference| {
+                        preference.id == id && preference.variable == Some(name.as_bytes())
+                    })
+                    && shell.variable(name.as_bytes()).is_some()
+                {
+                    Some(id)
+                } else {
+                    None
+                }
+            }))
             .collect()
     }
 
@@ -1409,7 +1724,10 @@ impl Preferences {
     fn ensure_dynamic(states: &mut BTreeMap<String, State>, id: &str) {
         let value = if id.starts_with(ABBREVIATION_PREFIX) {
             remove()
-        } else if id.starts_with(ROUTE_PREFIX) || id.starts_with(BINDING_PREFIX) {
+        } else if id.starts_with(ROUTE_PREFIX)
+            || id.starts_with(BINDING_PREFIX)
+            || id.starts_with(ENVIRONMENT_PREFIX)
+        {
             inherit()
         } else {
             return;
@@ -1419,6 +1737,7 @@ impl Preferences {
                 effective: value.clone(),
                 resolved: None,
                 binding: None,
+                path_export: None,
                 default: true,
             },
             saved: None,
@@ -1449,7 +1768,7 @@ impl Preferences {
         };
         let preference = setting(id)?;
         self.observe_direct(shell, themes, completions);
-        Self::ensure_dynamic(&mut self.states, id);
+        Self::ensure_dynamic(&mut self.states, preference.id);
         Ok(self.row(
             &preference,
             shell,
@@ -1482,6 +1801,7 @@ impl Preferences {
         let menus = &*self.menus.borrow();
         let bindings = &*self.keys.bindings.borrow();
         let mut changed = false;
+        let mut environment_changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
             if setting.session_policy() {
@@ -1493,7 +1813,11 @@ impl Preferences {
                 state.local = Some(value);
                 state.applied = Source::Local;
                 changed = true;
+                environment_changed |= setting.group == "environment";
             }
+        }
+        if environment_changed {
+            self.environment_generation = self.environment_generation.wrapping_add(1);
         }
         changed
     }
@@ -1506,39 +1830,32 @@ impl Preferences {
     ) -> bool {
         let menus = &mut *self.menus.borrow_mut();
         let bindings = &*self.keys.bindings.borrow();
-        let mut changed = false;
+        // Availability of an external editor depends on the resolved path.
+        let path = "environment.path";
+        let mut changed = self
+            .states
+            .get_mut(path)
+            .expect("registered search path")
+            .apply_resolved(
+                &setting(path).expect("registered search path"),
+                shell,
+                themes,
+                completions,
+                menus,
+                bindings,
+            );
+        let mut environment_changed = changed;
         for (id, state) in &mut self.states {
-            let setting = setting(id).expect("registered preference");
-            let (source, value) = state.desired(&setting, shell, themes, menus);
-            if setting.session_policy() {
-                changed |= state.last != *value;
-                state.last = value.clone();
-                state.applied = source;
-                continue;
+            if id != path {
+                let preference = setting(id).expect("registered preference");
+                let applied =
+                    state.apply_resolved(&preference, shell, themes, completions, menus, bindings);
+                changed |= applied;
+                environment_changed |= applied && preference.group == "environment";
             }
-            if matches!(setting.kind, Kind::Binding(_, _)) {
-                let effective = setting.read(shell, themes, completions, menus, bindings);
-                changed |= state.last != effective;
-                state.last = effective;
-                state.applied = source;
-                continue;
-            }
-            if source != state.applied || state.last != *value {
-                let before = state.last.clone();
-                match source {
-                    Source::Startup => {
-                        state
-                            .startup
-                            .restore(&setting, shell, themes, completions, menus, bindings)
-                    }
-                    Source::Saved | Source::Local => {
-                        setting.apply(value, shell, themes, completions, menus)
-                    }
-                }
-                state.last = setting.read(shell, themes, completions, menus, bindings);
-                state.applied = source;
-                changed |= before != state.last;
-            }
+        }
+        if environment_changed {
+            self.environment_generation = self.environment_generation.wrapping_add(1);
         }
         changed
     }
@@ -1596,7 +1913,7 @@ impl Preferences {
         shell: &mut Shell,
         themes: &mut ThemeManager,
         completions: &mut Registry,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let states = self.profile_states(&profile);
         self.install(states, Some(&profile), shell, themes, completions)
     }
@@ -1608,7 +1925,7 @@ impl Preferences {
         shell: &mut Shell,
         themes: &mut ThemeManager,
         completions: &mut Registry,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if let Some(bindings) = self.plan_bindings(&states)? {
             *self.keys.bindings.borrow_mut() = bindings;
         }
@@ -1620,16 +1937,13 @@ impl Preferences {
             });
             self.invalid = None;
         }
-        self.apply_resolved(shell, themes, completions);
-        Ok(())
+        Ok(self.apply_resolved(shell, themes, completions))
     }
 
     fn read_source(path: &Path) -> Result<Vec<u8>, String> {
-        match fs::read(path) {
-            Ok(source) => Ok(source),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(error) => Err(format!("{}: {error}", path.display())),
-        }
+        crate::config::read_source(path)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| format!("{}: {error}", path.display()))
     }
 
     pub(super) fn refresh(
@@ -1640,14 +1954,9 @@ impl Preferences {
         force: bool,
     ) -> Result<bool, String> {
         let mut changed = self.observe_direct(shell, themes, completions);
-        let before: BTreeMap<_, _> = self
-            .states
-            .iter()
-            .map(|(id, state)| (id.clone(), state.last.clone()))
-            .collect();
         // References can become available through an ordinary legacy command,
         // even when the file revision has not changed.
-        self.apply_resolved(shell, themes, completions);
+        changed |= self.apply_resolved(shell, themes, completions);
         if let Some(path) = &self.path
             && (force
                 || self
@@ -1667,7 +1976,7 @@ impl Preferences {
                         self.accept(profile, shell, themes, completions)
                     });
                 match result {
-                    Ok(()) => {}
+                    Ok(applied) => changed |= applied,
                     Err(error) => {
                         let repeated_startup_error =
                             first_check && self.invalid.as_ref() == Some(&error);
@@ -1679,10 +1988,6 @@ impl Preferences {
                 }
             }
         }
-        changed |= self
-            .states
-            .iter()
-            .any(|(id, state)| before.get(id) != Some(&state.last));
         Ok(changed)
     }
 
@@ -1797,6 +2102,7 @@ impl Preferences {
         let mut saved = Vec::new();
         let mut saved_ids = BTreeSet::new();
         let mut local = BTreeMap::new();
+        let mut editor_values = Vec::new();
 
         // Every adapter is validated before applying any part of the batch.
         for edit in edits {
@@ -1820,7 +2126,11 @@ impl Preferences {
             }
             if let Some(value) = value {
                 setting.validate(value)?;
-                if let Some(error) = setting.pending(value, shell, themes, &self.menus.borrow()) {
+                if matches!(setting.kind, Kind::ExternalEditor) {
+                    editor_values.push(value);
+                } else if let Some(error) =
+                    setting.pending(value, shell, themes, &self.menus.borrow())
+                {
                     return Err(error);
                 }
             }
@@ -1862,6 +2172,26 @@ impl Preferences {
             states
         };
 
+        let validate_editors = |states: &BTreeMap<String, State>| -> Result<(), String> {
+            if editor_values.is_empty() {
+                return Ok(());
+            }
+            let path = &states["environment.path"];
+            let value = path
+                .local
+                .as_ref()
+                .or(path.saved.as_ref())
+                .unwrap_or(&path.startup.effective);
+            let search_path = value_words(value, true).unwrap_or_default();
+            let editor = setting("editor.external-command").expect("registered editor");
+            for value in &editor_values {
+                if let Some(error) = editor.pending_editor(value, shell, Some(&search_path)) {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        };
+
         // The storage callback sees both the original and resulting profile.
         // Overlay this patch when validating either revision to permit a batch
         // that resolves a conflict, and account for unrelated concurrent edits.
@@ -1878,12 +2208,17 @@ impl Preferences {
                 &saved,
                 |profile| {
                     validate_profile(profile)?;
-                    self.plan_bindings(&proposed(Some(profile)))?;
+                    let states = proposed(Some(profile));
+                    validate_editors(&states)?;
+                    self.plan_bindings(&states)?;
                     Ok(())
                 },
             )?)
         };
         let states = proposed(profile.as_ref());
+        if profile.is_none() {
+            validate_editors(&states)?;
+        }
         self.install(states, profile.as_ref(), shell, themes, completions)?;
         if edits.iter().any(|edit| matches!(edit, PreferenceEdit::Set(id, Value::Bool(true), _) | PreferenceEdit::Try(id, Value::Bool(true)) if id == "history.persistence")) {
             self.retry_history = true;
@@ -2030,6 +2365,9 @@ impl Preferences {
                 "resolved".into(),
                 Value::Bool(self.capabilities.integration(self.integration_policy())),
             ));
+        }
+        if matches!(setting.kind, Kind::DelimitedEnvironment) {
+            fields.push(("delimiter".into(), string(":")));
         }
         Value::Dict(fields)
     }
@@ -2198,7 +2536,7 @@ impl Preferences {
                 let setting = setting(word(1).ok_or_else(usage)?)?;
                 let value = match &args[2..] {
                     [argument] => setting.parse_argument(argument)?,
-                    arguments if matches!(setting.kind, Kind::WordList | Kind::ExternalEditor) => {
+                    arguments if setting.word_list() => {
                         let words = arguments
                             .iter()
                             .map(|argument| match argument {
@@ -2342,6 +2680,7 @@ impl Preferences {
 mod tests {
     use super::*;
     use rcrs::core::Dialect;
+    use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fixture {
@@ -2365,7 +2704,9 @@ mod tests {
             let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
             shell.set_structured_data(true);
             for setting in SETTINGS {
-                if let Some(name) = setting.variable {
+                if let Some(name) = setting.variable
+                    && !matches!(setting.kind, Kind::EnvironmentWords)
+                {
                     shell.set_variable_arguments(name, None);
                 }
             }
@@ -2426,6 +2767,352 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn nonregular_profile_and_failed_save_retain_accepted_preferences() {
+        let mut fixture = Fixture::new();
+        let mut prefs =
+            fixture.initialize("config preferences {{ version 1 'appearance.color' ansi16 }}\n");
+        let mut independent = Fixture::new();
+        let mut independent_prefs = independent.initialize("");
+        let original = fs::read(fixture.path()).unwrap();
+
+        // An invalid adjacent lock makes publication fail even for a privileged
+        // test runner, without changing the underlying rc file.
+        let lock = fixture.directory.join(".rc.preferences.lock");
+        fs::create_dir(&lock).unwrap();
+        assert!(
+            fixture
+                .edit(
+                    &mut prefs,
+                    PreferenceEdit::Batch(vec![
+                        PreferenceEdit::Set(
+                            "appearance.color".into(),
+                            string("truecolor"),
+                            Some(string("ansi16"))
+                        ),
+                        PreferenceEdit::Try("history.private".into(), Value::Bool(true)),
+                    ])
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read(fixture.path()).unwrap(), original);
+        assert_eq!(prefs.color_policy(), "ansi16");
+        assert_ne!(
+            fixture.shell.variable(b"rcrs_history_private"),
+            Some(vec!["1".into()])
+        );
+        fs::remove_dir(lock).unwrap();
+
+        fs::remove_file(fixture.path()).unwrap();
+        let path = std::ffi::CString::new(fixture.path().as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let error = fixture.refresh(&mut prefs).unwrap_err();
+        assert!(error.contains("expected an rc file"));
+        assert_eq!(prefs.color_policy(), "ansi16");
+        assert!(!prefs.valid_revision());
+
+        fs::remove_file(fixture.path()).unwrap();
+        fixture.write("config preferences {{ version 1 'appearance.color' truecolor }}\n");
+        fixture.refresh(&mut prefs).unwrap();
+        independent.refresh(&mut independent_prefs).unwrap();
+        assert_eq!(prefs.color_policy(), "truecolor");
+        assert!(prefs.valid_revision());
+        assert_eq!(independent_prefs.color_policy(), "auto");
+
+        fs::remove_file(fixture.path()).unwrap();
+        fixture.refresh(&mut prefs).unwrap();
+        assert_eq!(prefs.color_policy(), "auto");
+        assert!(prefs.valid_revision());
+    }
+
+    #[test]
+    fn arbitrary_environment_variables_are_discovered_saved_and_reset_independently() {
+        let mut fixture = Fixture::new();
+        fixture.shell.run(b"PREFS_TEST_SCALAR='initial value'; MANPATH='/first::/last'; PREFS_TEST_LIST=(one 'two words')").unwrap();
+        let mut prefs = fixture.initialize("");
+        let words = |items: &[&str]| Value::Vector(items.iter().map(|word| string(word)).collect());
+        let scalar = "environment.PREFS_TEST_SCALAR";
+        let added = "environment.PREFS_TEST_ADDED";
+        let manpath = "environment.MANPATH";
+        assert_eq!(
+            prefs.states[scalar].startup.effective,
+            words(&["initial value"])
+        );
+        assert_eq!(
+            prefs.states[manpath].startup.effective,
+            words(&["/first", "", "/last"])
+        );
+        assert_eq!(
+            prefs.states["environment.PREFS_TEST_LIST"]
+                .startup
+                .effective,
+            words(&["one", "two words"])
+        );
+        assert_eq!(setting("environment.PATH").unwrap().id, "environment.path");
+        assert_eq!(
+            setting("environment.HOME").unwrap().id,
+            "environment.exported-home"
+        );
+        assert_eq!(
+            setting("environment.VISUAL").unwrap().id,
+            "editor.external-command"
+        );
+        assert!(setting("environment.status").is_err());
+        assert!(setting("environment.nl").is_err());
+        let list = setting(manpath)
+            .unwrap()
+            .parse_argument(&Argument::Word("/new::/other".into()))
+            .unwrap();
+        assert_eq!(list, words(&["/new", "", "/other"]));
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set(scalar.into(), words(&["saved value"]), None),
+                    PreferenceEdit::Set(added.into(), words(&["literal; no execution"]), None),
+                    PreferenceEdit::Set(manpath.into(), list.clone(), None),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"MANPATH").unwrap(),
+            ["/new::/other"]
+        );
+        assert_eq!(
+            fixture.shell.variable(b"PREFS_TEST_ADDED").unwrap(),
+            ["literal; no execution"]
+        );
+        let mut second = Fixture::new();
+        second
+            .shell
+            .run(b"PREFS_TEST_SCALAR='other baseline'")
+            .unwrap();
+        let mut other = second.initialize(&fs::read_to_string(fixture.path()).unwrap());
+        assert_eq!(
+            second.shell.variable(b"PREFS_TEST_SCALAR").unwrap(),
+            ["saved value"]
+        );
+        assert_eq!(second.shell.variable(b"MANPATH").unwrap(), ["/new::/other"]);
+        second
+            .shell
+            .run(b"PREFS_TEST_SCALAR='local override'")
+            .unwrap();
+        second.refresh(&mut other).unwrap();
+        assert_eq!(other.states[scalar].local, Some(words(&["local override"])));
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Reset(scalar.into(), Some(words(&["saved value"]))),
+                    PreferenceEdit::Reset(added.into(), Some(words(&["literal; no execution"]))),
+                    PreferenceEdit::Reset(manpath.into(), Some(list)),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"MANPATH").unwrap(),
+            ["/first::/last"]
+        );
+        assert_eq!(fixture.shell.variable(b"PREFS_TEST_ADDED"), None);
+        second.write(&fs::read_to_string(fixture.path()).unwrap());
+        second.refresh(&mut other).unwrap();
+        assert_eq!(
+            second.shell.variable(b"PREFS_TEST_SCALAR").unwrap(),
+            ["local override"]
+        );
+        assert_eq!(second.shell.variable(b"PREFS_TEST_ADDED"), None);
+        second
+            .edit(&mut other, PreferenceEdit::Follow(scalar.into()))
+            .unwrap();
+        assert_eq!(
+            second.shell.variable(b"PREFS_TEST_SCALAR").unwrap(),
+            ["other baseline"]
+        );
+
+        second.shell.run(b"PREFS_TEST_LATE=local").unwrap();
+        second.refresh(&mut other).unwrap();
+        assert_eq!(
+            other.states["environment.PREFS_TEST_LATE"].local,
+            Some(words(&["local"]))
+        );
+        second
+            .edit(
+                &mut other,
+                PreferenceEdit::Follow("environment.PREFS_TEST_LATE".into()),
+            )
+            .unwrap();
+        assert_eq!(second.shell.variable(b"PREFS_TEST_LATE"), None);
+    }
+
+    #[test]
+    fn environment_preferences_preserve_per_terminal_baselines_aliases_and_empty_lists() {
+        let mut fixture = Fixture::new();
+        fixture
+            .shell
+            .run(b"path=(/bin '/old path'); home=/rc-home; HOME=/exported; cdpath=(); ifs=(,:)")
+            .unwrap();
+        // An inherited shell can have a search path without an exported PATH.
+        fixture.shell.set_variable_arguments(b"PATH", None);
+        let mut prefs = fixture.initialize("");
+        let path = "environment.path";
+        let cdpath = "environment.cdpath";
+        let words = |items: &[&str]| Value::Vector(items.iter().map(|item| string(item)).collect());
+        let replacement = words(&["/usr/bin", "/new path", ""]);
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set(path.into(), replacement.clone(), None),
+                    PreferenceEdit::Set(cdpath.into(), words(&["", "/elsewhere"]), None),
+                    PreferenceEdit::Try("environment.home".into(), words(&["/new-home"])),
+                    PreferenceEdit::Try("environment.ifs".into(), words(&[",", ":"])),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"path").unwrap(),
+            ["/usr/bin", "/new path", ""]
+        );
+        assert_eq!(
+            fixture.shell.variable(b"PATH").unwrap(),
+            ["/usr/bin:/new path:"]
+        );
+        assert_eq!(
+            fixture.shell.variable(b"cdpath").unwrap(),
+            ["", "/elsewhere"]
+        );
+        assert_eq!(fixture.shell.variable(b"home").unwrap(), ["/new-home"]);
+        assert_eq!(fixture.shell.variable(b"HOME").unwrap(), ["/exported"]);
+        assert_eq!(fixture.shell.variable(b"ifs").unwrap(), [",", ":"]);
+
+        let mut other = Fixture::new();
+        other
+            .shell
+            .run(b"path=/other; cdpath=/other-directory")
+            .unwrap();
+        let mut other_prefs = other.initialize(&fs::read_to_string(fixture.path()).unwrap());
+        other.shell.run(b"PATH='/local one:/local two'").unwrap();
+        other.refresh(&mut other_prefs).unwrap();
+        assert_eq!(
+            other_prefs.states[path].local,
+            Some(words(&["/local one", "/local two"]))
+        );
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Reset(path.into(), Some(replacement)),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"path").unwrap(),
+            ["/bin", "/old path"]
+        );
+        assert_eq!(fixture.shell.variable(b"PATH"), None);
+        other.write(&fs::read_to_string(fixture.path()).unwrap());
+        other.refresh(&mut other_prefs).unwrap();
+        assert_eq!(
+            other.shell.variable(b"path").unwrap(),
+            ["/local one", "/local two"]
+        );
+        other
+            .edit(&mut other_prefs, PreferenceEdit::Follow(path.into()))
+            .unwrap();
+        assert_eq!(other.shell.variable(b"path").unwrap(), ["/other"]);
+        assert_eq!(other.shell.variable(b"PATH").unwrap(), ["/other"]);
+
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Try(path.into(), inherit()))
+            .unwrap();
+        assert_eq!(fixture.shell.variable(b"path"), None);
+        assert_eq!(fixture.shell.variable(b"PATH"), None);
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Follow(path.into()))
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"path").unwrap(),
+            ["/bin", "/old path"]
+        );
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Try(cdpath.into(), words(&[])))
+            .unwrap();
+        assert_eq!(fixture.shell.variable(b"cdpath"), Some(Vec::new()));
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Try(cdpath.into(), inherit()))
+            .unwrap();
+        assert_eq!(fixture.shell.variable(b"cdpath"), None);
+        assert!(
+            fixture
+                .edit(
+                    &mut prefs,
+                    PreferenceEdit::Try(
+                        "environment.exported-home".into(),
+                        words(&["/one", "/two"])
+                    )
+                )
+                .is_err()
+        );
+        assert_eq!(fixture.shell.variable(b"HOME").unwrap(), ["/exported"]);
+
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Set("environment.ifs".into(), words(&["\0", "\t"]), None),
+            )
+            .unwrap();
+        assert_eq!(fixture.shell.variable(b"ifs").unwrap(), ["\0", "\t"]);
+        other.write(&fs::read_to_string(fixture.path()).unwrap());
+        other.refresh(&mut other_prefs).unwrap();
+        assert_eq!(other.shell.variable(b"ifs").unwrap(), ["\0", "\t"]);
+    }
+
+    #[test]
+    fn command_search_path_and_external_editor_are_resolved_in_one_transaction() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut fixture = Fixture::new();
+        fixture.shell.run(b"path=(/bin /usr/bin)").unwrap();
+        let mut prefs = fixture.initialize("");
+        let editor = fixture.directory.join("prefs-transaction-editor");
+        fs::write(&editor, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+        let command = words_value(&["prefs-transaction-editor".into()]);
+        let path = words_value(&[fixture.directory.as_os_str().to_owned(), "/bin".into()]);
+        assert!(
+            fixture
+                .edit(
+                    &mut prefs,
+                    PreferenceEdit::Try("editor.external-command".into(), command.clone())
+                )
+                .is_err()
+        );
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set("editor.external-command".into(), command.clone(), None),
+                    PreferenceEdit::Set("environment.path".into(), path.clone(), None),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(
+            fixture.shell.variable(b"VISUAL").unwrap(),
+            ["prefs-transaction-editor"]
+        );
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Reset("environment.path".into(), Some(path)),
+            )
+            .unwrap();
+        assert_eq!(fixture.shell.variable(b"VISUAL"), None);
+        let row = prefs
+            .rows(&fixture.shell, &fixture.themes, &fixture.completions)
+            .into_iter()
+            .find(|row| row.id == "editor.external-command")
+            .unwrap();
+        assert_eq!(row.saved, Some(command));
+        assert!(row.pending.is_some());
     }
 
     #[test]

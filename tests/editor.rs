@@ -2220,6 +2220,298 @@ fn preferences_from_editor_apply_locally_and_preserve_the_draft_cursor() {
     );
 }
 
+struct ProfilePty {
+    tty: File,
+    child: std::process::Child,
+    received: Vec<u8>,
+}
+
+impl ProfilePty {
+    fn new(root: &std::path::Path) -> Self {
+        let (tty, slave) = editor_pty();
+        let child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env("XDG_CONFIG_HOME", root)
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("HOME", root)
+            .env("NO_COLOR", "1")
+            .env("RCRS_HISTORY_PERSIST", "0")
+            .env("RCRS_TERMINAL_INTEGRATION", "0")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave)
+            .spawn()
+            .unwrap();
+        let mut terminal = Self {
+            tty,
+            child,
+            received: Vec::new(),
+        };
+        terminal.expect("keys> ");
+        terminal
+    }
+
+    fn send(&mut self, keys: &[u8]) {
+        self.tty.write_all(keys).unwrap();
+    }
+
+    fn expect(&mut self, fragment: &str) -> Vec<u8> {
+        read_until(&mut self.tty, &mut self.received, fragment)
+    }
+
+    fn command(&mut self, command: &str, output: Option<&str>) {
+        self.send(format!("{command}\r").as_bytes());
+        self.expect("\x1b[?2004l");
+        if let Some(output) = output {
+            self.expect(output);
+        }
+        self.expect("\x1b[?2004h");
+        self.expect("keys> ");
+    }
+
+    fn resize(&self, rows: u16, columns: u16) {
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        assert_eq!(
+            unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+            0
+        );
+    }
+}
+
+impl Drop for ProfilePty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn shared_preferences_keep_pending_input_through_conflicts_and_failed_saves() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("rcrs-prefs-concurrent-{}", std::process::id()));
+    fs::create_dir_all(root.join("rcrs")).unwrap();
+    let rc = root.join("rcrs/rc");
+    fs::write(&rc, "theme use rc\nprompt=('keys> ' '')\n").unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut a = ProfilePty::new(&root);
+        let mut b = ProfilePty::new(&root);
+        a.resize(26, 100);
+        a.send(b"config browse editor.chord-timeout\r");
+        a.expect("Preferences / Chord timeout");
+        a.send(b"\x15250");
+        a.expect("Value: 250");
+        b.command("config set history.private true", None);
+        b.command("config set editor.chord-timeout 500", None);
+
+        // A narrow resize must preserve a partially entered value.
+        a.resize(10, 40);
+        a.expect("Value: 250");
+        a.resize(26, 100);
+        a.expect("Value: 250");
+        a.send(b"\r");
+        a.expect("Saved now: 500");
+        a.expect("Your edit: 250");
+        a.send(b"\x1b[B\x1b[B\r");
+        a.expect("Applied · This terminal");
+        a.send(b"q");
+        a.expect("keys> ");
+        a.command("echo $rcrs_chord_timeout_ms", Some("250\r\n"));
+        b.command("echo $rcrs_chord_timeout_ms", Some("500\r\n"));
+        a.command("echo $rcrs_history_private", Some("1\r\n"));
+
+        a.send(b"config browse editor.chord-timeout\r");
+        a.expect("Preferences / Chord timeout");
+        a.send(b"\x15700");
+        a.expect("Value: 700");
+        let lock = root.join("rcrs/.rc.preferences.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let saved = fs::read(&rc).unwrap();
+        a.send(b"\r");
+        a.expect("Ctrl-L Local");
+        a.expect("Value: 700");
+        assert_eq!(fs::read(&rc).unwrap(), saved);
+        a.send(b"\x0c\r");
+        a.expect("Applied · This terminal");
+        a.send(b"q");
+        a.expect("keys> ");
+        a.command("echo $rcrs_chord_timeout_ms", Some("700\r\n"));
+        b.command("echo $rcrs_chord_timeout_ms", Some("500\r\n"));
+    });
+    fs::remove_dir_all(root).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn shared_environment_preferences_update_command_lookup_completion_and_shell_expansion() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("rcrs-env-preferences-{}", std::process::id()));
+    let old_bin = root.join("old bin");
+    let new_bin = root.join("new bin");
+    let home = root.join("new home");
+    let exported_home = root.join("exported home");
+    for directory in [
+        &root.join("rcrs"),
+        &old_bin,
+        &new_bin,
+        &home,
+        &exported_home,
+    ] {
+        fs::create_dir_all(directory).unwrap();
+    }
+    for (directory, names, output) in [
+        (
+            &old_bin,
+            ["env-probe-alpha", "env-probe-beta"],
+            "old-command",
+        ),
+        (
+            &new_bin,
+            ["env-probe-gamma", "env-probe-delta"],
+            "new-command",
+        ),
+    ] {
+        for name in names {
+            let executable = directory.join(name);
+            fs::write(&executable, format!("#!/bin/sh\nprintf '%s\\n' {output}\n")).unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    fs::write(
+        root.join("rcrs/rc"),
+        format!(
+            "theme use rc\nprompt=('keys> ' '')\npath=('{}' /bin /usr/bin)\n",
+            old_bin.display()
+        ),
+    )
+    .unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut a = ProfilePty::new(&root);
+        let mut b = ProfilePty::new(&root);
+        b.resize(26, 100);
+        b.send(b"env-probe-\t");
+        b.expect("env-probe-alpha");
+        b.expect("env-probe-beta");
+        a.command(
+            &format!(
+                "config set environment.path '{}' /bin /usr/bin",
+                new_bin.display()
+            ),
+            None,
+        );
+        b.expect("keys> \x1b[0menv-probe-");
+        b.send(b"\t");
+        b.expect("env-probe-delta");
+        b.expect("env-probe-gamma");
+        b.send(b"\x03\x03");
+        b.expect("keys> ");
+        b.command("env-probe-gamma", Some("new-command\r\n"));
+        b.command(
+            "/usr/bin/printenv PATH",
+            Some(&format!("{}:/bin:/usr/bin\r\n", new_bin.display())),
+        );
+
+        b.send(b"config browse environment.ifs\r");
+        b.expect("Preferences / Substitution separators");
+        b.expect("\\u0020\\t\\n\\r");
+        b.send(b"\x15\\t\r");
+        b.expect("Saved · Applied live");
+        b.send(b"q");
+        b.expect("keys> ");
+        a.command(
+            "echo `{ /usr/bin/printf 'left\\tright' }",
+            Some("left right\r\n"),
+        );
+
+        a.command(
+            &format!("config set environment.home '{}'", home.display()),
+            None,
+        );
+        a.command(
+            &format!(
+                "config set environment.exported-home '{}'",
+                exported_home.display()
+            ),
+            None,
+        );
+        b.command("echo ~", Some(&format!("{}\r\n", exported_home.display())));
+        b.command("cd", None);
+        b.command(
+            "/bin/pwd",
+            Some(&format!("{}\r\n", home.canonicalize().unwrap().display())),
+        );
+    });
+    fs::remove_dir_all(root).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("rcrs-env-general-{}", std::process::id()));
+    fs::create_dir_all(root.join("rcrs")).unwrap();
+    fs::write(root.join("rcrs/rc"), "theme use rc\nprompt=('keys> ' '')\nMANPATH='/first::/last'\nPREFS_GENERIC_EXISTING=original\n").unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let mut a = ProfilePty::new(&root);
+        let mut b = ProfilePty::new(&root);
+        a.resize(26, 110);
+        b.resize(26, 110);
+        a.send(b"config browse environment\r");
+        a.expect("Preferences");
+        a.send(b"n");
+        a.expect("Add an environment variable");
+        a.send(b"PREFS_GENERIC_CREATED\r");
+        a.expect("Preferences / PREFS_GENERIC_CREATED");
+        a.expect("Word 1:");
+        a.send(b"literal value; still text\r");
+        a.expect("Saved · Applied live");
+        a.send(b"q");
+        a.expect("keys> ");
+        b.command(
+            "/usr/bin/printenv PREFS_GENERIC_CREATED",
+            Some("literal value; still text\r\n"),
+        );
+
+        a.send(b"config browse environment.MANPATH\r");
+        a.expect("Preferences / MANPATH");
+        a.expect("Word 3: /last");
+        a.send(b"\t/middle\r");
+        a.expect("Saved · Applied live");
+        a.send(b"q");
+        a.expect("keys> ");
+        b.command(
+            "/usr/bin/printenv MANPATH",
+            Some("/first:/middle:/last\r\n"),
+        );
+
+        b.send(b"config show environment.PREFS_GENERIC_CREA\t");
+        b.expect("PREFS_GENERIC_CREATED ");
+        b.send(b"\x03");
+        b.expect("keys> ");
+        a.command("config reset environment.PREFS_GENERIC_CREATED", None);
+        b.command(
+            "config show environment.PREFS_GENERIC_CREATED |> get effective |> emit json",
+            Some("{\"inherit\":true}\r\n"),
+        );
+    });
+    fs::remove_dir_all(root).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
 #[test]
 fn programmable_preference_value_picker_returns_a_preview_before_apply() {
     with_keys_prompt(

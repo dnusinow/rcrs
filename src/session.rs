@@ -937,6 +937,11 @@ impl<'a> EditSession<'a> {
         let prompt = prompt_words(self.shell);
         self.context.primary = prompt.first().cloned().unwrap_or_default();
         self.context.continuation = prompt.get(1).cloned().unwrap_or_default();
+        self.context.home = self
+            .shell
+            .variable(b"home")
+            .and_then(|words| words.into_iter().next())
+            .map(PathBuf::from);
         self.appearance = self.session.appearance(self.shell);
         if self.history_active
             && let Err(error) = self.session.configure_history(self.shell, self.history)
@@ -1069,22 +1074,31 @@ impl Hooks for EditSession<'_> {
         let before_routes = self.session.menus.borrow().route_generation();
         let before_bindings = self.session.keys.bindings.borrow().generation();
         let before_provider = self.shell.variable(b"rcrs_picker_provider");
+        let environment = |session: &Session| {
+            session
+                .preferences
+                .borrow()
+                .as_ref()
+                .map(Preferences::environment_generation)
+        };
+        let before_environment = environment(self.session);
         match self.session.refresh_preferences(self.shell, false) {
             Ok(changed) => {
                 if changed {
                     self.reconfigure_preferences();
                 }
-                before_modes != completion_modes(self.session)
-                    || before_keymap != self.active_keymap()
-                    || before_routes != self.session.menus.borrow().route_generation()
-                    || before_bindings != self.session.keys.bindings.borrow().generation()
-                    || before_provider != self.shell.variable(b"rcrs_picker_provider")
             }
             Err(error) => {
                 self.preference_notice = Some(format!("config: {error}"));
-                false
+                self.reconfigure_preferences();
             }
         }
+        before_modes != completion_modes(self.session)
+            || before_keymap != self.active_keymap()
+            || before_routes != self.session.menus.borrow().route_generation()
+            || before_bindings != self.session.keys.bindings.borrow().generation()
+            || before_provider != self.shell.variable(b"rcrs_picker_provider")
+            || before_environment != environment(self.session)
     }
 
     fn active_keymap(&self) -> Option<Keymap> {

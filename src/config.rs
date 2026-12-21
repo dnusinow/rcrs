@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -149,19 +149,27 @@ fn parse_startup_profile(
     Ok((profile, diagnostic))
 }
 
-fn read_source(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => match fs::read(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            result => result.map(Some),
-        },
-        Ok(_) => Err(io::Error::new(
+pub(crate) fn read_source(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    // Verify the opened file so an external replacement with a FIFO cannot
+    // block an interactive preference refresh, even while opening it.
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected an rc file",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        ));
     }
+    let mut source = Vec::new();
+    file.read_to_end(&mut source)?;
+    Ok(Some(source))
 }
 
 // Resolve dotfile symlinks before choosing the lock and publication directory.

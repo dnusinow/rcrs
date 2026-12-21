@@ -249,8 +249,12 @@ impl CommandWord {
         }
     }
 
-    fn from_value(value: &Value) -> Self {
+    fn from_value(value: &Value, escaped: bool) -> Self {
         match value {
+            Value::String(word) if escaped => {
+                let quoted = serde_json::to_string(word).expect("string serialization");
+                Self::text(quoted[1..quoted.len() - 1].replace(' ', "\\u0020"))
+            }
             Value::String(word) => Self::text(word.clone()),
             Value::Bytes(bytes) => {
                 let text = value_label(value);
@@ -263,13 +267,17 @@ impl CommandWord {
         }
     }
 
-    fn value(&self) -> Value {
+    fn value(&self, escaped: bool) -> Result<Value, String> {
         if let Some((bytes, display)) = &self.bytes
             && self.field.text == *display
         {
-            Value::Bytes(bytes.clone())
+            Ok(Value::Bytes(bytes.clone()))
+        } else if escaped {
+            serde_json::from_str::<String>(&format!("\"{}\"", self.field.text))
+                .map(Value::String)
+                .map_err(|_| "Use literal characters or JSON escapes such as \\t and \\n".into())
         } else {
-            Value::String(self.field.text.clone())
+            Ok(Value::String(self.field.text.clone()))
         }
     }
 }
@@ -277,19 +285,30 @@ impl CommandWord {
 struct WordListInput {
     words: Vec<CommandWord>,
     selected: usize,
+    escaped: bool,
 }
 
 impl WordListInput {
-    fn new(value: Option<&Value>) -> Self {
+    fn new(value: Option<&Value>, escaped: bool) -> Self {
         let words = match value {
-            Some(Value::Vector(words)) => words.iter().map(CommandWord::from_value).collect(),
+            Some(Value::Vector(words)) => words
+                .iter()
+                .map(|word| CommandWord::from_value(word, escaped))
+                .collect(),
             _ => Vec::new(),
         };
-        Self { words, selected: 0 }
+        Self {
+            words,
+            selected: 0,
+            escaped,
+        }
     }
 
-    fn values(&self) -> Vec<Value> {
-        self.words.iter().map(CommandWord::value).collect()
+    fn values(&self) -> Result<Vec<Value>, String> {
+        self.words
+            .iter()
+            .map(|word| word.value(self.escaped))
+            .collect()
     }
 
     fn handle(&mut self, key: &Event) -> bool {
@@ -361,7 +380,7 @@ struct BindingInput {
 
 impl BindingInput {
     fn new(value: &Value) -> Self {
-        let mut list = WordListInput::new(record_field(value, "command"));
+        let mut list = WordListInput::new(record_field(value, "command"), false);
         if list.words.is_empty() {
             list.words.push(CommandWord::text(String::new()));
         }
@@ -376,7 +395,7 @@ impl BindingInput {
         if self.inherit {
             return Ok(flag("inherit"));
         }
-        let words = self.list.values();
+        let words = self.list.values()?;
         if words
             .first()
             .is_none_or(|word| *word == Value::String(String::new()))
@@ -433,14 +452,15 @@ impl Pending {
         } else if matches!(
             row.id.as_str(),
             "appearance.prompt" | "editor.external-command"
-        ) {
+        ) || row.id.starts_with("environment.")
+        {
             let configured = row.local.as_ref().or(row.saved.as_ref());
-            let inherit = configured == Some(&flag("inherit"));
+            let inherit = configured.unwrap_or(&row.effective) == &flag("inherit");
             let value = configured
                 .filter(|value| matches!(value, Value::Vector(_)))
                 .unwrap_or(&row.effective);
             Input::Words {
-                list: WordListInput::new(Some(value)),
+                list: WordListInput::new(Some(value), row.id == "environment.ifs"),
                 inherit,
             }
         } else if let Value::Bool(_) = row.effective {
@@ -552,7 +572,7 @@ impl Pending {
             Input::Words { list, inherit } => Ok(if *inherit {
                 flag("inherit")
             } else {
-                Value::Vector(list.values())
+                Value::Vector(list.values()?)
             }),
             Input::Abbreviation { expansion, remove } => Ok(if *remove {
                 flag("remove")
@@ -783,6 +803,10 @@ enum AddEntry {
         field: Field,
         error: Option<String>,
     },
+    Environment {
+        field: Field,
+        error: Option<String>,
+    },
 }
 
 impl AddEntry {
@@ -790,6 +814,10 @@ impl AddEntry {
         match group {
             "bindings" => Some(Self::Map { selected: 0 }),
             "abbreviations" => Some(Self::Abbreviation {
+                field: Field::new(String::new()),
+                error: None,
+            }),
+            "environment" => Some(Self::Environment {
                 field: Field::new(String::new()),
                 error: None,
             }),
@@ -908,8 +936,17 @@ impl Browser {
                     value_label(&row.effective)
                 );
                 let score = rank(&self.query.text, &row.label, &row.description, &keywords)?;
-                let exact_id = self.query.text.eq_ignore_ascii_case(&row.id);
-                Some((if exact_id { 0 } else { score + 1 }, row))
+                let score = if self.query.text == row.id
+                    || self.query.text == row.label
+                    || exact_environment_name(row, &self.query.text)
+                {
+                    0
+                } else if self.query.text.eq_ignore_ascii_case(&row.id) {
+                    1
+                } else {
+                    score + 2
+                };
+                Some((score, row))
             })
             .collect();
         matched.sort_by_key(|(score, _)| *score);
@@ -943,7 +980,11 @@ impl Browser {
         match &self.overlay {
             Overlay::Main => self.pane == Pane::Search,
             Overlay::Edit(pending) => pending.literal(),
-            Overlay::Add(AddEntry::KeySpelling { .. } | AddEntry::Abbreviation { .. }) => true,
+            Overlay::Add(
+                AddEntry::KeySpelling { .. }
+                | AddEntry::Abbreviation { .. }
+                | AddEntry::Environment { .. },
+            ) => true,
             _ => false,
         }
     }
@@ -1208,6 +1249,20 @@ impl Browser {
                 };
                 (id, error)
             }
+            AddEntry::Environment { field, error } => {
+                if *key != Event::Enter {
+                    if field.handle(key) {
+                        *error = None;
+                    }
+                    return Overlay::Add(add);
+                }
+                let id = if field.text.is_empty() {
+                    Err("Enter a variable name".into())
+                } else {
+                    Ok(format!("environment.{}", field.text))
+                };
+                (id, error)
+            }
         };
         match id.and_then(|id| hooks.ensure_entry(&id)) {
             Ok(row) if row.writable => {
@@ -1215,7 +1270,16 @@ impl Browser {
                 self.selected = Some(row.id.clone());
                 self.query = Field::new(String::new());
                 self.pane = Pane::Settings;
-                self.open_edit(&row, Scope::default_for(hooks.persistent()))
+                let mut overlay = self.open_edit(&row, Scope::default_for(hooks.persistent()));
+                if row.group == "environment"
+                    && let Overlay::Edit(pending) = &mut overlay
+                    && let Input::Words { list, inherit } = &mut pending.input
+                    && *inherit
+                {
+                    *inherit = false;
+                    list.words.push(CommandWord::text(String::new()));
+                }
+                overlay
             }
             Ok(_) => {
                 *error = Some("This entry cannot be edited".into());
@@ -1319,6 +1383,16 @@ impl Browser {
                     && self.query.handle(&key)
                 {
                     self.reconcile(rows);
+                    if let Some(exact) =
+                        rows.iter()
+                            .find(|row| row.id == self.query.text)
+                            .or_else(|| {
+                                rows.iter()
+                                    .find(|row| exact_environment_name(row, &self.query.text))
+                            })
+                    {
+                        self.selected = Some(exact.id.clone());
+                    }
                 } else if let Some(step) = step {
                     self.navigate(rows, step);
                 } else if key == Event::Enter {
@@ -1552,6 +1626,10 @@ fn start_row<'a>(rows: &'a [PreferenceRow], id: &str) -> Option<&'a PreferenceRo
         .or_else(|| rows.iter().find(|row| row.id.eq_ignore_ascii_case(id)))
 }
 
+fn exact_environment_name(row: &PreferenceRow, name: &str) -> bool {
+    row.group == "environment" && row.legacy.split(" / ").any(|variable| variable == name)
+}
+
 fn move_index(current: usize, step: isize, count: usize) -> usize {
     current
         .saturating_add_signed(step)
@@ -1670,6 +1748,10 @@ fn prompt_word_label(index: usize) -> String {
         1 => "Continuation".into(),
         _ => format!("Word {}", index + 1),
     }
+}
+
+fn environment_word_label(index: usize) -> String {
+    format!("Word {}", index + 1)
 }
 
 fn selected_list(
@@ -1807,7 +1889,7 @@ fn frame(
                 ));
             }
             let header_size = lines.len();
-            let add_hint = if matches!(category, "bindings" | "abbreviations") {
+            let add_hint = if matches!(category, "bindings" | "abbreviations" | "environment") {
                 format!("  {add}")
             } else {
                 String::new()
@@ -1891,7 +1973,7 @@ fn frame(
                         fit(&suffix, suffix_size)
                     )
                 } else if matched.is_empty() && line == 0 {
-                    if matches!(category, "bindings" | "abbreviations")
+                    if matches!(category, "bindings" | "abbreviations" | "environment")
                         && browser.query.text.is_empty()
                     {
                         format!("No entries · {add}")
@@ -2052,24 +2134,37 @@ fn frame(
                     lines.push("Ctrl-B/F Move word".into());
                 }
                 Input::Words { list, inherit } => {
+                    let environment = pending.id.starts_with("environment.");
                     if *inherit {
                         cursor = (lines.len(), 0);
                         lines.push(if pending.id == "editor.external-command" {
                             "Use EDITOR or vi".into()
+                        } else if environment {
+                            "Unset this variable".into()
                         } else {
                             "Use dialect default prompt strings".into()
                         });
                     } else {
-                        let room = height.saturating_sub(lines.len() + error_rows + 3);
+                        let room = height.saturating_sub(
+                            lines.len() + error_rows + 3 + usize::from(list.escaped),
+                        );
                         let label = if pending.id == "editor.external-command" {
                             command_word_label
+                        } else if environment {
+                            environment_word_label
                         } else {
                             prompt_word_label
                         };
                         cursor = list.render(&mut lines, columns, room, label);
                     }
+                    if list.escaped && !*inherit {
+                        lines.push("Use \\t, \\n, \\r, \\u0000, or literal characters.".into());
+                    }
                     lines.push("Tab/↑/↓ Word   Ctrl-O Add   Ctrl-K Remove".into());
-                    lines.push("Ctrl-B/F Move word   Ctrl-R Inherit   Ctrl-U Clear field".into());
+                    lines.push(format!(
+                        "Ctrl-B/F Move word   Ctrl-R {}   Ctrl-U Clear field",
+                        if environment { "Unset" } else { "Inherit" }
+                    ));
                 }
                 Input::Abbreviation { expansion, remove } => {
                     if *remove {
@@ -2230,6 +2325,16 @@ fn frame(
                 }
                 lines.push("Enter Continue   Escape Back".into());
             }
+            AddEntry::Environment { field, error } => {
+                lines.push("Add an environment variable".into());
+                let (text, column) = field.render("Name: ", columns);
+                cursor = (lines.len(), column);
+                lines.push(text);
+                if let Some(error) = error {
+                    lines.push(error.clone());
+                }
+                lines.push("Enter Continue   Escape Back".into());
+            }
         },
         Overlay::Conflict {
             pending,
@@ -2266,7 +2371,7 @@ fn frame(
             lines.push(format!("{enter} Edit or toggle a preference"));
             lines.push(format!("{actions} Scope, reset, undo and documentation"));
             lines.push(format!(
-                "{add} Add a key binding or abbreviation in its category"
+                "{add} Add a binding, abbreviation, or environment variable in its category"
             ));
             lines.push("Ctrl-C Close   Ctrl-Z Suspend".into());
             lines.push(format!("{back}   {help}"));
@@ -2812,6 +2917,18 @@ mod tests {
         let new = row("abbreviation.hi", "hi", flag("remove"));
         let rows = vec![removed.clone(), new.clone()];
         assert_eq!(start_row(&rows, "abbreviation.hi").unwrap().id, new.id);
+        let upper = row("environment.EXAMPLE", "EXAMPLE", Value::Vector(Vec::new()));
+        let lower = row("environment.example", "example", Value::Vector(Vec::new()));
+        let rows = vec![upper, lower.clone()];
+        let mut browser = Browser::new(&rows, None);
+        browser.pane = Pane::Search;
+        browser.handle(
+            Event::Paste("environment.example".into()),
+            &rows,
+            &mut TestHooks::default(),
+            false,
+        );
+        assert_eq!(browser.selected.as_deref(), Some(lower.id.as_str()));
         assert_eq!(
             Pending::new(&removed, Scope::Saved).value().unwrap(),
             flag("remove")

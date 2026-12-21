@@ -183,6 +183,28 @@ config set system.terminal-integration off
 Terminal integration accepts `auto`, `on`, and `off`. It applies at the next
 fresh primary prompt and is available on detected Ghostty terminals.
 
+Open `config browse environment` to discover and edit the shell's environment
+variables. Press `n` to add a variable. Ordinary values use literal word
+fields, and conventional colon-separated variables such as `PATH`, `MANPATH`,
+and `PYTHONPATH` use ordered list editing.
+Tab selects a word, Ctrl-O adds one, Ctrl-K removes one, and Ctrl-B/Ctrl-F
+reorders the list. Ctrl-R unsets the variable. Reset restores its startup
+value in each following terminal.
+
+```rc
+config set environment.path /usr/local/bin /usr/bin /bin
+config set environment.cdpath '' ~/src
+config try environment.ifs $tab
+config follow environment.ifs
+config set environment.MY_PROJECT 'working directory'
+config set environment.MANPATH /usr/share/man '' /usr/local/share/man
+```
+
+`environment.path` also updates the exported `PATH`. `environment.home`
+controls rc's home for bare `cd`, while `environment.exported-home` controls
+`HOME` for child processes and native tilde expansion. Use JSON escapes such
+as `\t` and `\n` in the substitution-separator editor.
+
 For direct configuration, use the individual preference IDs.
 
 ```rc

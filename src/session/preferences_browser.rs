@@ -20,7 +20,9 @@ pub(super) fn browse(edit: &mut EditSession<'_>, start: Option<&str>) -> io::Res
         preview: Evaluation::default(),
     };
     let entry = if let Some(id) = start
-        && (id.starts_with("binding.") || id.starts_with("abbreviation."))
+        && (id.starts_with("binding.")
+            || id.starts_with("abbreviation.")
+            || id.starts_with("environment."))
     {
         Some(adapter.ensure_entry(id).map_err(io::Error::other)?.id)
     } else {
@@ -72,7 +74,7 @@ impl PreferencesHooks for Adapter<'_, '_> {
 
     fn edit(&mut self, change: PreferenceEdit) -> Result<(), String> {
         let session = self.edit.session;
-        session
+        let result = session
             .preferences
             .borrow_mut()
             .as_mut()
@@ -82,9 +84,14 @@ impl PreferencesHooks for Adapter<'_, '_> {
                 &mut session.themes.borrow_mut(),
                 &mut session.completions.borrow_mut(),
                 change,
-            )?;
+            );
+        // A competing save can arrive after our last polling tick. Reload
+        // immediately so the browser can present the latest conflicting value.
+        if result.is_err() {
+            let _ = session.refresh_preferences(self.edit.shell, true);
+        }
         self.edit.reconfigure_preferences();
-        Ok(())
+        result
     }
 
     fn ensure_entry(&mut self, id: &str) -> Result<PreferenceRow, String> {

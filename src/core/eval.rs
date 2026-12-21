@@ -297,6 +297,19 @@ impl Shell {
         }
     }
 
+    /// Restore both command search bindings from a captured baseline. They
+    /// may have been inherited independently, including an absent PATH.
+    pub fn restore_path_arguments(
+        &mut self,
+        path: Option<Vec<Argument>>,
+        exported: Option<Vec<Argument>>,
+    ) {
+        self.set_variable_arguments(b"path", path);
+        let path = self.binding(b"path");
+        self.set_variable_arguments(b"PATH", exported);
+        self.restore_binding(b"path".to_vec(), path);
+    }
+
     pub fn autocd_enabled(&self) -> bool {
         self.lookup(b"rcrs_autocd")
             .is_some_and(|value| value == [b"1"])
@@ -413,7 +426,24 @@ impl Shell {
 
     /// Enumerate executable files in command search order without starting them.
     pub fn command_paths(&self, name: &[u8]) -> impl Iterator<Item = PathBuf> {
-        self.paths(name).into_iter().filter(|path| {
+        Self::executable_paths(self.paths(name))
+    }
+
+    /// Check command availability against a proposed search path, without
+    /// modifying the shell's current bindings.
+    pub fn command_paths_with_search_path(
+        &self,
+        name: &[u8],
+        path: &[OsString],
+    ) -> impl Iterator<Item = PathBuf> {
+        Self::executable_paths(self.paths_in(
+            name,
+            path.iter().map(|word| word.as_bytes().to_vec()).collect(),
+        ))
+    }
+
+    fn executable_paths(paths: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
+        paths.into_iter().filter(|path| {
             if !path.is_file() {
                 return false;
             }
@@ -1966,8 +1996,11 @@ impl Shell {
     }
 
     fn paths(&self, command: &[u8]) -> Vec<PathBuf> {
+        self.paths_in(command, self.lookup(b"path").unwrap_or_default())
+    }
+
+    fn paths_in(&self, command: &[u8], path: Values) -> Vec<PathBuf> {
         let word = Path::new(OsStr::from_bytes(command));
-        let path = self.lookup(b"path").unwrap_or_default();
         let use_direct = match self.dialect {
             Dialect::Rakitzis => command.contains(&b'/'),
             Dialect::Plan9Port => {
