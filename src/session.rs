@@ -8,6 +8,7 @@ mod preferences_browser;
 mod prompt_program;
 mod starship;
 mod terminal_integration;
+mod terminal_policy;
 mod theme_browser;
 
 use self::capture::Capture;
@@ -16,6 +17,7 @@ use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
 use self::preferences::Preferences;
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
+use self::terminal_policy::{ResolvedColors, TerminalCapabilities};
 pub(crate) use keymap::{KeymapConfig, chord_timeout as editor_chord_timeout};
 use rcrs::completion::{Environment, Registry};
 use rcrs::core::{self, Argument, Dialect, PinnedFunction, Shell};
@@ -50,8 +52,7 @@ pub struct Session {
     preferences: Rc<RefCell<Option<Preferences>>>,
     previous_duration: Rc<Cell<Option<Duration>>>,
     keys: Rc<KeymapConfig>,
-    color: ColorCapability,
-    no_color: bool,
+    capabilities: TerminalCapabilities,
 }
 
 impl Session {
@@ -76,8 +77,7 @@ impl Session {
         let themes = Rc::new(RefCell::new(themes));
         let previous_duration = Rc::new(Cell::new(None));
         let last_duration = Rc::clone(&previous_duration);
-        let color = terminal_color(terminal);
-        let no_color = env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+        let capabilities = TerminalCapabilities::detect(terminal);
         let registry = Rc::clone(&themes);
         let data_themes = Rc::clone(&themes);
         let menus = Rc::new(RefCell::new(rcrs::editor::MenuRegistry::default()));
@@ -107,8 +107,7 @@ impl Session {
             completions,
             previous_duration,
             keys,
-            color,
-            no_color,
+            capabilities,
             completion_worker: Rc::new(RefCell::new(CompletionWorker::default())),
             preferences: Rc::new(RefCell::new(None)),
         };
@@ -249,6 +248,7 @@ impl Session {
             if name != "theme" {
                 return None;
             }
+            let colors = config_session.colors();
             let result = registry.borrow_mut().command(arguments);
             Some(match result {
                 Ok(ThemeAction::None) => 0,
@@ -263,7 +263,7 @@ impl Session {
                     let value = PromptInput {
                         context: &context,
                         status_words: &status_words,
-                        appearance: Appearance::new(shell, color, no_color),
+                        appearance: Appearance::new(shell, colors.capability, colors.no_color),
                         viewport: terminal_viewport(),
                         preview: false,
                     }
@@ -296,8 +296,8 @@ impl Session {
                         &themes,
                         &names,
                         last_duration.get(),
-                        color,
-                        no_color,
+                        colors.capability,
+                        colors.no_color,
                         &key_commands,
                     );
                     if shell.exited() {
@@ -333,8 +333,8 @@ impl Session {
                             &theme,
                             generation,
                             last_duration.get(),
-                            color,
-                            no_color,
+                            colors.capability,
+                            colors.no_color,
                         ),
                         None => 1,
                     }
@@ -347,6 +347,29 @@ impl Session {
         });
 
         session
+    }
+
+    fn colors(&self) -> ResolvedColors {
+        let preferences = self.preferences.borrow();
+        self.capabilities.colors(
+            preferences
+                .as_ref()
+                .map_or("auto", Preferences::color_policy),
+        )
+    }
+
+    fn appearance(&self, shell: &Shell) -> Appearance {
+        let colors = self.colors();
+        Appearance::new(shell, colors.capability, colors.no_color)
+    }
+
+    fn integration_enabled(&self) -> bool {
+        let preferences = self.preferences.borrow();
+        self.capabilities.integration(
+            preferences
+                .as_ref()
+                .map_or("auto", Preferences::integration_policy),
+        )
     }
 
     pub fn startup(&self, shell: &mut Shell) {
@@ -404,6 +427,7 @@ impl Session {
             if let Some(error) = startup_error {
                 preferences.mark_initial_error(error);
             }
+            preferences.set_terminal_capabilities(self.capabilities);
             self.preferences.replace(Some(preferences));
         }
     }
@@ -547,7 +571,7 @@ impl Session {
             path: None,
             capacity: 0,
         });
-        let terminal = TerminalIntegration::detect(false);
+        let terminal = TerminalIntegration::new(false);
         let status = shell.status();
         let words = shell.variable(b"status").unwrap_or_default();
         let mut hooks = EditSession::new(self, shell, &mut history, &terminal, status, words);
@@ -557,7 +581,7 @@ impl Session {
 
     pub fn edit(&self, shell: &mut Shell) -> io::Result<i32> {
         if shell.structured_data() && self.preferences.borrow().is_none() {
-            self.preferences.replace(Some(Preferences::initialize(
+            let mut preferences = Preferences::initialize(
                 None,
                 shell,
                 &mut self.themes.borrow_mut(),
@@ -565,14 +589,15 @@ impl Session {
                 None,
                 Rc::clone(&self.menus),
                 Rc::clone(&self.keys),
-            )));
+            );
+            preferences.set_terminal_capabilities(self.capabilities);
+            self.preferences.replace(Some(preferences));
         }
         shell.set_interactive_data(true);
         shell.enable_directory_trail();
         let mut editor = Editor::new(Keymap::Emacs);
         let mut history = History::new(HistoryConfig::from_env());
         let mut status = shell.status();
-        let terminal = TerminalIntegration::detect(io::stderr().is_terminal());
         loop {
             if let Err(error) = self.refresh_preferences(shell, false) {
                 eprintln!("config: {error}");
@@ -600,6 +625,10 @@ impl Session {
                 eprintln!("rcrs: history: {error}");
             }
             self.update_history_status(&history);
+            // Fix the integration policy for this prompt and its subsequent
+            // command. A change mid-draft or mid-command applies to the next
+            // prompt, keeping command start/end markers paired.
+            let terminal = TerminalIntegration::new(self.integration_enabled());
             let semantic_prompt = terminal.enabled() && io::stderr().is_terminal();
             let outcome = {
                 let mut hooks =
@@ -681,7 +710,7 @@ impl Session {
                 }
                 .into_vec()
             } else {
-                let appearance = Appearance::new(shell, self.color, self.no_color);
+                let appearance = self.appearance(shell);
                 let snapshot = || PromptInput {
                     context: &displayed,
                     status_words: &status_words,
@@ -708,8 +737,8 @@ impl Session {
                     .unwrap_or_else(|| {
                         ansi(
                             &theme.render(slot, &displayed, &results),
-                            self.color,
-                            self.no_color,
+                            appearance.color,
+                            appearance.no_color,
                         )
                     })
                     .into_bytes()
@@ -846,7 +875,7 @@ impl<'a> EditSession<'a> {
         status_words: Vec<OsString>,
     ) -> Self {
         let context = prompt_context(shell, status, session.previous_duration.get());
-        let appearance = Appearance::new(shell, session.color, session.no_color);
+        let appearance = session.appearance(shell);
         let mut git = GitWorker::new();
         let themes = session.themes.borrow();
         let generation = themes.generation();
@@ -908,7 +937,7 @@ impl<'a> EditSession<'a> {
         let prompt = prompt_words(self.shell);
         self.context.primary = prompt.first().cloned().unwrap_or_default();
         self.context.continuation = prompt.get(1).cloned().unwrap_or_default();
-        self.appearance = Appearance::new(self.shell, self.session.color, self.session.no_color);
+        self.appearance = self.session.appearance(self.shell);
         if self.history_active
             && let Err(error) = self.session.configure_history(self.shell, self.history)
         {
@@ -958,7 +987,7 @@ impl<'a> EditSession<'a> {
             }
         });
         let runs = theme.render(slot, &self.context, &self.results);
-        ansi(&runs, self.session.color, self.session.no_color)
+        ansi(&runs, self.appearance.color, self.appearance.no_color)
     }
 }
 
@@ -1250,7 +1279,7 @@ impl Hooks for EditSession<'_> {
             || previous_path != self.shell.variable(b"path");
         self.context = context;
         self.status_words = self.shell.variable(b"status").unwrap_or_default();
-        self.appearance = Appearance::new(self.shell, self.session.color, self.session.no_color);
+        self.appearance = self.session.appearance(self.shell);
         let themes = self.session.themes.borrow();
         self.generation = themes.generation();
         if themes.active().needs_git() && !self.shell.exited() {
@@ -1696,7 +1725,7 @@ impl Hooks for EditSession<'_> {
             .borrow()
             .active()
             .role(role)
-            .map(|style| style.ansi_prefix(self.session.color, self.session.no_color))
+            .map(|style| style.ansi_prefix(self.appearance.color, self.appearance.no_color))
     }
 
     fn highlight(&mut self, source: &str) -> Vec<Highlight> {
@@ -1740,7 +1769,7 @@ impl Hooks for EditSession<'_> {
                 };
                 let style = theme
                     .role(role)?
-                    .ansi_prefix(self.session.color, self.session.no_color);
+                    .ansi_prefix(self.appearance.color, self.appearance.no_color);
                 (!style.is_empty()).then_some(Highlight {
                     range: token.span,
                     style,
@@ -1966,17 +1995,4 @@ fn hostname() -> Option<OsString> {
             .unwrap_or(buffer.len());
         OsStr::from_bytes(&buffer[..end]).to_owned()
     })
-}
-
-fn terminal_color(terminal: bool) -> ColorCapability {
-    if !terminal || env::var_os("TERM").is_none_or(|term| term == "dumb") {
-        ColorCapability::Plain
-    } else if env::var_os("COLORTERM").is_some_and(|value| value == "truecolor" || value == "24bit")
-    {
-        ColorCapability::TrueColor
-    } else if env::var("TERM").is_ok_and(|term| term.ends_with("256color")) {
-        ColorCapability::Indexed256
-    } else {
-        ColorCapability::Ansi16
-    }
 }

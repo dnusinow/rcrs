@@ -1416,6 +1416,15 @@ fn with_keys_prompt_terminal(
     run: impl FnOnce(&mut File, &mut Vec<u8>),
     expected_stdout: &str,
 ) {
+    with_keys_prompt_environment(controlling, |_| {}, run, expected_stdout);
+}
+
+fn with_keys_prompt_environment(
+    controlling: bool,
+    configure: impl FnOnce(&mut Command),
+    run: impl FnOnce(&mut File, &mut Vec<u8>),
+    expected_stdout: &str,
+) {
     use std::os::unix::process::CommandExt;
 
     let (mut tty, slave) = editor_pty();
@@ -1428,6 +1437,7 @@ fn with_keys_prompt_terminal(
         .stdin(slave.try_clone().unwrap())
         .stderr(slave)
         .stdout(Stdio::piped());
+    configure(&mut command);
     if controlling {
         unsafe {
             command.pre_exec(|| {
@@ -1465,6 +1475,67 @@ fn with_keys_prompt_terminal(
         let _ = child.wait();
         std::panic::resume_unwind(error);
     }
+}
+
+#[test]
+fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
+    with_keys_prompt_environment(
+        false,
+        |command| {
+            command
+                .env("TERM", "xterm-256color")
+                .env("TERM_PROGRAM", "ghostty")
+                .env_remove("COLORTERM");
+        },
+        |tty, received| {
+            tty.write_all(b"theme define live-color -- style accent fg '#123456' -- role command accent -- role completion_selected accent -- segment primary text value 'keys> ' style accent; theme use live-color; bind emacs ctrl-o editor preferences\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"\x0f").unwrap();
+            read_until(tty, received, "Preferences · This terminal only");
+            tty.write_all(b"/appearance.color\r").unwrap();
+            read_until(tty, received, "Preferences / Terminal colors");
+            tty.write_all(b"/truecolor").unwrap();
+            read_until(tty, received, "Preview · truecolor");
+            read_until(tty, received, "\x1b[38;2;18;52;86m");
+            tty.write_all(b"\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"theme context |> get color |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"config try appearance.color truecolor\r")
+                .unwrap();
+            read_until(tty, received, "\x1b[?2004l");
+            read_until(tty, received, "\x1b[?2004h");
+            read_until(tty, received, "\x1b[38;2;18;52;86mkeys> ");
+            tty.write_all(b"theme context |> get color |> emit json\r")
+                .unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"config try appearance.color off\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+            tty.write_all(b"echo $NO_COLOR\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"config try system.terminal-integration on\r")
+                .unwrap();
+            let bytes = read_until(tty, received, "\x1b]133;A;redraw=1;aid=");
+            assert!(!String::from_utf8_lossy(&bytes).contains("\x1b]133;C;"));
+            read_until(tty, received, "keys> ");
+            tty.write_all(b"config try system.terminal-integration off\r")
+                .unwrap();
+            let bytes = read_until(tty, received, "\x1b]133;D;0;aid=");
+            assert!(String::from_utf8_lossy(&bytes).contains("\x1b]133;C;"));
+            let bytes = read_until(tty, received, "keys> ");
+            assert!(!String::from_utf8_lossy(&bytes).contains("\x1b]133;A;"));
+            tty.write_all(
+                b"config show system.terminal-integration |> get resolved |> emit json\r",
+            )
+            .unwrap();
+            wait_for_keys_prompt(tty, received);
+        },
+        "\"none\"\n\"truecolor\"\n1\nfalse\n",
+    );
 }
 
 #[test]

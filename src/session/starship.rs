@@ -45,6 +45,16 @@ impl Render {
                 .args(["--jobs", &context.jobs.to_string()])
                 .args(["--terminal-width", &input.viewport.0.to_string()])
                 .args(["--keymap", keymap]);
+            // This subprocess renders rcrs's prompt. Give it the selected
+            // color policy without changing the environment of shell commands.
+            if input.appearance.no_color {
+                command.env("NO_COLOR", "1");
+            } else {
+                command.env_remove("NO_COLOR");
+                if input.appearance.color == rcrs::themes::ColorCapability::TrueColor {
+                    command.env("COLORTERM", "truecolor");
+                }
+            }
             if let Some(duration) = context.duration {
                 command.args(["--cmd-duration", &duration.as_millis().to_string()]);
             }

@@ -167,6 +167,22 @@ and Ctrl-B/Ctrl-F move it earlier/later. Ctrl-R toggles inheritance.
 The prompt strings are used by the `rc` theme and `rc_prompt` segments.
 Picker provider choices include functions defined in the current shell.
 
+Choose a live terminal color policy in `config browse appearance.color`.
+Highlight `auto`, `off`, `ansi16`, `ansi256`, or `truecolor` to preview the
+active theme's prompt, syntax highlighting, and completion colors. Automatic
+mode respects inherited `NO_COLOR`. Explicit depths apply to the rcrs interface
+without changing the environment of ordinary commands.
+
+```rc
+config set appearance.color truecolor
+config try appearance.color off
+config follow appearance.color
+config set system.terminal-integration off
+```
+
+Terminal integration accepts `auto`, `on`, and `off`. It applies at the next
+fresh primary prompt and is available on detected Ghostty terminals.
+
 For direct configuration, use the individual preference IDs.
 
 ```rc

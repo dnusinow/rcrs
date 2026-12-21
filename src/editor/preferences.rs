@@ -81,6 +81,9 @@ pub trait PreferencesHooks: BrowserHooks {
     ) -> Option<ThemePreview> {
         None
     }
+    fn color_preview_samples(&mut self, _value: &Value) -> Vec<String> {
+        Vec::new()
+    }
     fn diagnostic(&self) -> Option<String> {
         None
     }
@@ -1759,6 +1762,7 @@ fn frame(
     let mut lines = Vec::new();
     let cursor;
     let mut theme_preview = None;
+    let mut color_samples = Vec::new();
     match &browser.overlay {
         Overlay::Main => {
             let enter = shortcuts.hint(
@@ -2105,18 +2109,33 @@ fn frame(
                     if pending.id == "history.persistence" && height >= 10 {
                         lines.push("Off keeps commands in this terminal's memory.".into());
                     }
+                    if pending.id == "system.terminal-integration" && height >= 10 {
+                        lines.push("Changes take effect at the next prompt boundary.".into());
+                    }
                     let query_cursor = query.as_ref().map(|field| {
                         let (heading, column) = field.render("Search: ", columns);
                         let line = lines.len();
                         lines.push(heading);
                         (line, column)
                     });
-                    if (pending.id == "appearance.theme" || pending.id == "appearance.glyphs")
-                        && let Ok(value) = pending.value()
+                    if matches!(
+                        pending.id.as_str(),
+                        "appearance.theme" | "appearance.glyphs" | "appearance.color"
+                    ) && let Ok(value) = pending.value()
                     {
                         theme_preview = hooks.theme_preview(&pending.id, &value, viewport);
+                        if pending.id == "appearance.color" {
+                            color_samples = hooks.color_preview_samples(&value);
+                        }
                     }
-                    let preview_room = if theme_preview.is_some() { 2 } else { 0 };
+                    let preview_budget =
+                        height.saturating_sub(lines.len() + error_rows + footer_rows + 1);
+                    if preview_budget < 2 {
+                        theme_preview = None;
+                    }
+                    let prompt_room = if theme_preview.is_some() { 2 } else { 0 };
+                    color_samples.truncate(preview_budget.saturating_sub(prompt_room));
+                    let preview_room = prompt_room + color_samples.len();
                     let matches = Pending::choices(&pending.id, values, query);
                     let selected_index = matches
                         .iter()
@@ -2275,7 +2294,13 @@ fn frame(
             cursor = (0, 0);
         }
     }
-    let mut frame = Frame::preferences_rows(lines, cursor, theme_preview.as_ref(), viewport);
+    let mut frame = Frame::preferences_rows(
+        lines,
+        cursor,
+        theme_preview.as_ref(),
+        &color_samples,
+        viewport,
+    );
     if !matches!(browser.overlay, Overlay::Help)
         && let Some(style) = hooks.preference_style("completion_selected")
     {

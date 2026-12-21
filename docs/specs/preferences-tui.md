@@ -4,7 +4,8 @@ The stock preferences browser supports live scalar and menu route edits,
 local overrides, theme previews, atomic undo, programmable settings search
 and routed value selectors, including dedicated key binding and abbreviation
 editors, external editor commands, rc prompt strings, provider selection,
-interactive menu frontend previews, and live history policy controls.
+interactive menu frontend previews, live history policy controls, color
+depth previews, and terminal integration controls.
 The terminal preferences editor uses the
 [live configuration](live-configuration.md) service. The editor should make
 common configuration changes quick, give their effects immediate visibility,
@@ -235,6 +236,15 @@ applies it and returns to the Appearance list. The browser's own colors then
 redraw from the newly effective theme. Escape returns to the current theme.
 Prompt glyph settings can reuse the same preview with alternate glyphs.
 
+### Terminal appearance
+
+The color policy selector previews the active theme's prompt, syntax colors,
+and completion styling at the highlighted color depth. It displays the
+resolved depth, including when automatic mode resolves to off. Accepting
+the choice redraws the live interface with that policy. Terminal integration
+has an automatic, on, and off selector whose details show whether integration
+is supported and active for the next primary prompt.
+
 For context-sensitive settings such as completion matching, short examples in
 the details panel explain the behavioral difference. Add richer previews when
 an existing subsystem can evaluate an example without running a real command
@@ -351,12 +361,12 @@ configuration specification, using the same registry. Group them as follows.
 
 | Group | First writable settings |
 | --- | --- |
-| Appearance | Prompt theme, prompt glyphs. |
+| Appearance | Prompt theme, prompt glyphs, prompt strings, terminal colors. |
 | Editor | Editing style, chord timeout, prefix hints. |
 | Completion | Matching behavior, short/long option-prefix behavior. |
 | History | Private history mode, interactive capacity, shared journal retention, and persistence. |
 | Navigation | Automatic directory changes. |
-| System | Read-only information such as dialect, compatibility mode, terminal capabilities, and storage locations. |
+| System | Terminal integration and read-only information such as dialect, compatibility mode, terminal capabilities, and storage locations. |
 
 Display other documented settings as searchable information once the registry
 can report them. Legacy environment and launch settings gain controls as their

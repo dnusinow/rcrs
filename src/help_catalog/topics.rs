@@ -227,14 +227,14 @@ pub(super) const SETTINGS: &[Topic] = &[
         "RCRS_TERMINAL_INTEGRATION",
         "Report prompt boundaries and working directories to Ghostty.",
         "Automatic Ghostty detection.",
-        "0 to disable integration.",
+        "0 to disable integration at launch. Use config set system.terminal-integration to change the live policy.",
         "launch",
     ),
     setting(
         "NO_COLOR",
         "Disable terminal colors.",
         "Unset or empty. Color support is detected from the terminal.",
-        "Any nonempty value disables color.",
+        "Any nonempty value disables color in automatic mode. Use config set appearance.color to change the live rcrs color policy.",
         "launch",
     ),
 ];

@@ -10,13 +10,16 @@ pub(super) struct TerminalIntegration {
 }
 
 impl TerminalIntegration {
-    pub(super) fn detect(terminal: bool) -> Self {
-        let enabled = should_enable(
-            terminal,
-            env::var_os("TERM_PROGRAM").as_deref(),
-            env::var_os("TERM").as_deref(),
-            env::var_os("RCRS_TERMINAL_INTEGRATION").as_deref(),
-        );
+    pub(super) fn support(terminal: bool) -> (bool, bool) {
+        let program = env::var_os("TERM_PROGRAM");
+        let term = env::var_os("TERM");
+        let supported = should_enable(terminal, program.as_deref(), term.as_deref(), None);
+        let automatic =
+            supported && env::var_os("RCRS_TERMINAL_INTEGRATION").is_none_or(|value| value != "0");
+        (supported, automatic)
+    }
+
+    pub(super) fn new(enabled: bool) -> Self {
         Self {
             enabled,
             hostname: enabled.then(|| {

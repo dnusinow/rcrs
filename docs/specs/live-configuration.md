@@ -3,9 +3,9 @@
 The nine initial live settings, individual menu routes, single-file
 persistence, atomic multi-setting transactions, synchronization, individual
 key binding and abbreviation edits, external editor commands, rc prompt strings,
-default picker provider selection, live history capacity, persistence, and
-shared retention are implemented. Further setting adapters
-remain proposed. Make rcrs preferences behave like desktop
+default picker provider selection, live history capacity, persistence,
+shared retention, color policy, and terminal integration are implemented.
+Further setting adapters remain proposed. Make rcrs preferences behave like desktop
 application preferences. A change applies to the running shell, can be saved for future
 sessions, and can reach the other rcrs terminals already open. The terminal
 preferences editor and a possible graphical editor will use the same service.
@@ -408,9 +408,41 @@ config try history.persistence false
 config follow history.persistence
 ```
 
-Terminal integration opt-out and color policy are still launch settings.
-Define terminal protocol boundaries and how a color override interacts with
-`NO_COLOR` and detected capabilities before adding their live adapters.
+### Live terminal policy
+
+`appearance.color` selects the color policy for the rcrs prompt, syntax,
+completion and picker menus, and preferences UI.
+
+| Policy | Behavior |
+| --- | --- |
+| `auto` | Use the terminal's detected color depth and inherited `NO_COLOR`. |
+| `off` | Suppress foreground and background colors. Retain supported text attributes. |
+| `ansi16` | Render with the standard 16-color palette. |
+| `ansi256` | Render with the indexed 256-color palette. |
+| `truecolor` | Render with 24-bit RGB colors. |
+
+Explicit depths override automatic detection and `NO_COLOR` for rcrs's own
+interface, including its integrated external prompt renderer. Ordinary shell
+commands and their environment are unaffected. Plain terminals remain
+unstyled. The preference is portable across terminals, with the actual
+resolved depth exposed separately in `config show appearance.color`.
+Changes redraw the existing draft using the selected color policy.
+
+`system.terminal-integration` selects `auto`, `off`, or `on`. Automatic mode
+uses Ghostty detection and honors the inherited `RCRS_TERMINAL_INTEGRATION=0`.
+On enables integration on detected supported terminals, while off disables
+it. Its resolved value is a boolean. A change takes effect at the next new
+primary prompt. A draft and its submitted command retain the integration
+policy of their original prompt, preserving the matching OSC prompt and
+command lifecycle markers. Both policies support shared saves and local
+overrides through the usual preferences service.
+
+```rc
+config set appearance.color truecolor
+config try appearance.color off
+config follow appearance.color
+config set system.terminal-integration off
+```
 
 ## Applying changes while the shell is running
 

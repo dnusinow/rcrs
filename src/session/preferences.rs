@@ -1,6 +1,7 @@
 //! Session-owned preferences. The shell, theme and completion registries retain
 //! their effective values; this controller records provenance and resolves changes.
 use super::keymap::KeymapConfig;
+use super::terminal_policy::{COLORS, INTEGRATION, TerminalCapabilities};
 use crate::config::{PreferenceChange, Profile, parse_profile, save_preferences_checked};
 use rcrs::completion::{Candidate, Context, Position, Registry};
 use rcrs::core::{Argument, Shell};
@@ -10,7 +11,7 @@ use rcrs::themes::ThemeManager;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::io::{self, IsTerminal};
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -64,6 +65,24 @@ const SETTINGS: &[Setting<'static>] = &[
         legacy: "rcrs_prompt_glyphs",
         variable: Some(b"rcrs_prompt_glyphs"),
         kind: Kind::Enum(&["plain", "powerline"]),
+    },
+    Setting {
+        id: "appearance.color",
+        group: "appearance",
+        label: "Terminal colors",
+        description: "Choose a color policy for rcrs. Auto honors terminal detection and NO_COLOR; explicit depths override detection on terminals that support ANSI styling.",
+        legacy: "NO_COLOR / TERM / COLORTERM (launch defaults)",
+        variable: None,
+        kind: Kind::Enum(COLORS),
+    },
+    Setting {
+        id: "system.terminal-integration",
+        group: "system",
+        label: "Terminal integration",
+        description: "Control prompt and working-directory reports in supported Ghostty terminals. Changes take effect at the next prompt boundary.",
+        legacy: "RCRS_TERMINAL_INTEGRATION",
+        variable: None,
+        kind: Kind::Enum(INTEGRATION),
     },
     Setting {
         id: "appearance.prompt",
@@ -189,8 +208,6 @@ const LAUNCH_IDS: &[&str] = &[
     "system.compatibility",
     "system.config-root",
     "system.state-root",
-    "system.terminal-integration",
-    "appearance.color",
 ];
 
 const BINDING_PREFIX: &str = "binding.";
@@ -543,17 +560,6 @@ fn launch_rows(path: Option<&Path>, shell: &Shell) -> Vec<PreferenceRow> {
                 .filter(|home| !home.is_empty())
                 .map(|home| PathBuf::from(home).join(".local/state"))
         });
-    let terminal = io::stderr().is_terminal();
-    let color = if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-        "disabled"
-    } else {
-        match super::terminal_color(terminal) {
-            rcrs::themes::ColorCapability::Plain => "plain",
-            rcrs::themes::ColorCapability::Ansi16 => "16 colors",
-            rcrs::themes::ColorCapability::Indexed256 => "256 colors",
-            rcrs::themes::ColorCapability::TrueColor => "truecolor",
-        }
-    };
     let entries = [
         (
             "system",
@@ -585,22 +591,6 @@ fn launch_rows(path: Option<&Path>, shell: &Shell) -> Vec<PreferenceRow> {
             "Directory containing the history journal.",
             "XDG_STATE_HOME",
             path_value(state_root.as_deref()),
-        ),
-        (
-            "system",
-            "Terminal integration",
-            "Enable prompt and directory reporting for supported terminals.",
-            "RCRS_TERMINAL_INTEGRATION",
-            Value::Bool(
-                super::terminal_integration::TerminalIntegration::detect(terminal).enabled(),
-            ),
-        ),
-        (
-            "appearance",
-            "Terminal colors",
-            "Color capability and inherited color policy.",
-            "NO_COLOR / TERM / COLORTERM",
-            string(color),
         ),
     ];
     LAUNCH_IDS
@@ -655,10 +645,14 @@ fn launch_record(row: &PreferenceRow) -> Value {
 }
 
 impl Setting<'_> {
-    fn session_history_policy(&self) -> bool {
+    fn session_policy(&self) -> bool {
         matches!(
             self.id,
-            "history.capacity" | "history.retention" | "history.persistence"
+            "history.capacity"
+                | "history.retention"
+                | "history.persistence"
+                | "appearance.color"
+                | "system.terminal-integration"
         )
     }
 
@@ -744,6 +738,7 @@ impl Setting<'_> {
         };
         match self.id {
             "appearance.theme" => string(themes.active_name()),
+            "appearance.color" | "system.terminal-integration" => string("auto"),
             "appearance.glyphs" => string(if equals("powerline") {
                 "powerline"
             } else {
@@ -1175,6 +1170,7 @@ pub(super) struct Preferences {
     history_error: Option<String>,
     retention_error: Option<String>,
     retry_history: bool,
+    capabilities: TerminalCapabilities,
 }
 
 impl Preferences {
@@ -1209,6 +1205,19 @@ impl Preferences {
 
     pub(super) fn history_persistence(&self) -> bool {
         self.states["history.persistence"].last == Value::Bool(true)
+    }
+
+    pub(super) fn set_terminal_capabilities(&mut self, capabilities: TerminalCapabilities) {
+        self.capabilities = capabilities;
+    }
+
+    pub(super) fn color_policy(&self) -> &str {
+        text(&self.states["appearance.color"].last).expect("validated color policy")
+    }
+
+    pub(super) fn integration_policy(&self) -> &str {
+        text(&self.states["system.terminal-integration"].last)
+            .expect("validated integration policy")
     }
 
     pub(super) fn set_history_error(&mut self, error: Option<String>) {
@@ -1255,6 +1264,7 @@ impl Preferences {
             history_error: None,
             retention_error: None,
             retry_history: false,
+            capabilities: TerminalCapabilities::detect(false),
         };
         if let Err(error) = instance.keys.sync_legacy(shell) {
             eprintln!("config: {error}");
@@ -1296,6 +1306,13 @@ impl Preferences {
                 }
                 None if setting.id == "history.persistence" => {
                     shell.variable(b"RCRS_HISTORY_PERSIST").is_none()
+                }
+                None if matches!(
+                    setting.id,
+                    "appearance.color" | "system.terminal-integration"
+                ) =>
+                {
+                    true
                 }
                 None if setting.id == "appearance.theme" => value == string("workbench"),
                 None => value == string("strict"),
@@ -1467,7 +1484,7 @@ impl Preferences {
         let mut changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
-            if setting.session_history_policy() {
+            if setting.session_policy() {
                 continue;
             }
             let value = setting.read(shell, themes, completions, menus, bindings);
@@ -1493,7 +1510,7 @@ impl Preferences {
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
             let (source, value) = state.desired(&setting, shell, themes, menus);
-            if setting.session_history_policy() {
+            if setting.session_policy() {
                 changed |= state.last != *value;
                 state.last = value.clone();
                 state.applied = source;
@@ -1722,7 +1739,7 @@ impl Preferences {
     ) -> Value {
         if setting.id == "history.persistence" && self.history_error.is_some() {
             Value::Bool(false)
-        } else if setting.session_history_policy() {
+        } else if setting.session_policy() {
             self.states[setting.id].last.clone()
         } else {
             setting.effective(shell, themes, completions, menus, bindings)
@@ -1885,6 +1902,22 @@ impl Preferences {
         menus: &MenuRegistry,
     ) -> String {
         let mut description = preference.description.to_owned();
+        if preference.id == "appearance.color" {
+            description.push_str(&format!(
+                " Resolved colors: {}.",
+                self.capabilities.colors(self.color_policy()).name()
+            ));
+        }
+        if preference.id == "system.terminal-integration" {
+            let enabled = self.capabilities.integration(self.integration_policy());
+            description.push_str(if !self.capabilities.supports_integration() {
+                " Ghostty integration was not detected in this terminal."
+            } else if enabled {
+                " Enabled at the next prompt."
+            } else {
+                " Disabled at the next prompt."
+            });
+        }
         if let Kind::Route(context) = preference.kind {
             let resolved = menus.resolve(context);
             if let Some(route) = resolved.route {
@@ -1984,6 +2017,18 @@ impl Preferences {
             fields.push((
                 "route".into(),
                 resolved.route.as_deref().map_or(Value::Null, string),
+            ));
+        }
+        if setting.id == "appearance.color" {
+            fields.push((
+                "resolved".into(),
+                string(self.capabilities.colors(self.color_policy()).name()),
+            ));
+        }
+        if setting.id == "system.terminal-integration" {
+            fields.push((
+                "resolved".into(),
+                Value::Bool(self.capabilities.integration(self.integration_policy())),
             ));
         }
         Value::Dict(fields)
@@ -2381,6 +2426,81 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn terminal_policies_share_transaction_rules_and_keep_launch_environment() {
+        let mut fixture = Fixture::new();
+        fixture
+            .shell
+            .run(b"NO_COLOR=1; RCRS_TERMINAL_INTEGRATION=0")
+            .unwrap();
+        let mut prefs = fixture.initialize("");
+        let color = "appearance.color";
+        let integration = "system.terminal-integration";
+        assert_eq!(prefs.color_policy(), "auto");
+        assert_eq!(prefs.integration_policy(), "auto");
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Batch(vec![
+                    PreferenceEdit::Set(color.into(), string("truecolor"), None),
+                    PreferenceEdit::Set(integration.into(), string("on"), None),
+                ]),
+            )
+            .unwrap();
+        let saved = fs::read(fixture.path()).unwrap();
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try(color.into(), string("ansi16")),
+            )
+            .unwrap();
+        assert_eq!(prefs.color_policy(), "ansi16");
+        assert_eq!(prefs.integration_policy(), "on");
+        assert!(
+            fixture
+                .edit(
+                    &mut prefs,
+                    PreferenceEdit::Batch(vec![
+                        PreferenceEdit::Set(integration.into(), string("off"), None),
+                        PreferenceEdit::Set(color.into(), string("invalid"), None),
+                    ])
+                )
+                .is_err()
+        );
+        assert_eq!(prefs.color_policy(), "ansi16");
+        assert_eq!(prefs.integration_policy(), "on");
+        assert_eq!(fs::read(fixture.path()).unwrap(), saved);
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Follow(color.into()))
+            .unwrap();
+        assert_eq!(prefs.color_policy(), "truecolor");
+        let Value::Dict(fields) = prefs.record(
+            &setting(color).unwrap(),
+            &fixture.shell,
+            &fixture.themes,
+            &fixture.completions,
+        ) else {
+            panic!("expected a preference record");
+        };
+        assert!(fields.contains(&("effective".into(), string("truecolor"))));
+        assert!(fields.contains(&("resolved".into(), string("off"))));
+        fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Reset(integration.into(), Some(string("on"))),
+            )
+            .unwrap();
+        assert_eq!(prefs.integration_policy(), "auto");
+        assert_eq!(fixture.shell.variable(b"NO_COLOR").unwrap(), ["1"]);
+        assert_eq!(
+            fixture
+                .shell
+                .variable(b"RCRS_TERMINAL_INTEGRATION")
+                .unwrap(),
+            ["0"]
+        );
     }
 
     #[test]

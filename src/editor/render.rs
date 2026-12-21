@@ -215,24 +215,46 @@ impl Frame {
         mut rows: Vec<String>,
         cursor: (usize, usize),
         preview: Option<&ThemePreview>,
+        samples: &[String],
         viewport: (usize, usize),
     ) -> Self {
-        let Some(preview) = preview else {
+        if preview.is_none() && samples.is_empty() {
             return Self::browser_rows(rows, cursor, viewport);
-        };
-        let footer = rows.pop();
-        let mut frame =
-            Self::browser_rows(rows, cursor, (viewport.0, viewport.1.saturating_sub(2)));
-        let available = viewport.1.saturating_sub(frame.rows.len() + 1);
-        if available > 0 {
-            let mut prompt = render_prompt(&preview.prompt, viewport.0);
-            prompt.truncate(available);
-            frame.rows.extend(prompt);
         }
-        if frame.rows.len() + 1 < viewport.1 && !preview.continuation.is_empty() {
+        let footer = rows.pop();
+        let reserve = samples.len() + if preview.is_some() { 2 } else { 0 };
+        let mut frame = Self::browser_rows(
+            rows,
+            cursor,
+            (viewport.0, viewport.1.saturating_sub(reserve.max(1))),
+        );
+        if let Some(preview) = preview {
+            let available = viewport
+                .1
+                .saturating_sub(frame.rows.len() + samples.len() + 1);
+            if available > 0 {
+                let mut prompt = render_prompt(&preview.prompt, viewport.0);
+                prompt.truncate(available);
+                frame.rows.extend(prompt);
+            }
+            if frame.rows.len() + samples.len() + 1 < viewport.1 && !preview.continuation.is_empty()
+            {
+                let mut layout = Layout::new(viewport.0);
+                Self::left_prompt(&mut layout, &preview.continuation, false, false, false);
+                frame.rows.push(layout.rows.pop().unwrap().text);
+            }
+        }
+        for sample in samples {
+            if frame.rows.len() + 1 >= viewport.1 {
+                break;
+            }
             let mut layout = Layout::new(viewport.0);
-            Self::left_prompt(&mut layout, &preview.continuation, false, false, false);
-            frame.rows.push(layout.rows.pop().unwrap().text);
+            layout.styled(sample);
+            let mut row = layout.rows.remove(0).text;
+            if row.contains('\x1b') {
+                row.push_str(RESET);
+            }
+            frame.rows.push(row);
         }
         if let Some(footer) = footer {
             frame.add_hints(vec![footer], viewport);

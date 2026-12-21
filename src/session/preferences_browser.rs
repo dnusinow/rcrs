@@ -31,7 +31,7 @@ pub(super) fn browse(edit: &mut EditSession<'_>, start: Option<&str>) -> io::Res
 
 struct Adapter<'a, 'shell> {
     edit: &'a mut EditSession<'shell>,
-    preview_key: Option<(String, bool)>,
+    preview_key: Option<(String, Appearance)>,
     preview: Evaluation,
 }
 
@@ -122,12 +122,9 @@ impl PreferencesHooks for Adapter<'_, '_> {
 
     fn preference_style(&self, role: &str) -> Option<String> {
         let session = self.edit.session;
-        session
-            .themes
-            .borrow()
-            .active()
-            .role(role)
-            .map(|style| style.ansi_prefix(session.color, session.no_color))
+        session.themes.borrow().active().role(role).map(|style| {
+            style.ansi_prefix(self.edit.appearance.color, self.edit.appearance.no_color)
+        })
     }
 
     fn has_preferences_picker(&self) -> bool {
@@ -217,11 +214,16 @@ impl PreferencesHooks for Adapter<'_, '_> {
             themes.active_name()
         };
         let theme = themes.get(name)?;
-        let mut appearance = Appearance::new(self.edit.shell, session.color, session.no_color);
+        let mut appearance = session.appearance(self.edit.shell);
         if id == "appearance.glyphs" {
             appearance.powerline = value == "powerline";
         }
-        let key = (name.to_owned(), appearance.powerline);
+        if id == "appearance.color" {
+            let colors = session.capabilities.colors(value);
+            appearance.color = colors.capability;
+            appearance.no_color = colors.no_color;
+        }
+        let key = (name.to_owned(), appearance);
         if self.preview_key.as_ref() != Some(&key) {
             self.preview = Evaluation::default();
             self.preview_key = Some(key);
@@ -241,8 +243,8 @@ impl PreferencesHooks for Adapter<'_, '_> {
         let layout = |slot| {
             ansi(
                 &theme.render(slot, &self.edit.context, &results),
-                session.color,
-                session.no_color,
+                appearance.color,
+                appearance.no_color,
             )
         };
         Some(ThemePreview {
@@ -255,6 +257,41 @@ impl PreferencesHooks for Adapter<'_, '_> {
                 .slot(self.preview.result.as_ref(), Slot::Continuation)
                 .unwrap_or_else(|| layout(Slot::Continuation)),
         })
+    }
+
+    fn color_preview_samples(&mut self, value: &Value) -> Vec<String> {
+        let Value::String(policy) = value else {
+            return Vec::new();
+        };
+        let session = self.edit.session;
+        let colors = session.capabilities.colors(policy);
+        let themes = session.themes.borrow();
+        let theme = themes.active();
+        let styled = |text: &str, role: &str| {
+            let prefix = theme
+                .role(role)
+                .map(|style| style.ansi_prefix(colors.capability, colors.no_color))
+                .unwrap_or_default();
+            if prefix.is_empty() {
+                text.to_owned()
+            } else {
+                format!("{prefix}{text}\x1b[0m")
+            }
+        };
+        vec![
+            format!("Preview · {}", colors.name()),
+            format!(
+                "Syntax  {}{}{}",
+                styled("echo", "command"),
+                styled(" | ", "operator"),
+                styled("'sample'", "quote")
+            ),
+            format!(
+                "Menu    {}{}",
+                styled("> main", "completion_selected"),
+                styled("  Default branch", "completion_description")
+            ),
+        ]
     }
 
     fn edit_rc(&mut self) -> io::Result<()> {
