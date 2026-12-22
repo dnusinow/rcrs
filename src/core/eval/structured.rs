@@ -5,7 +5,6 @@ use crate::data::{Value, operations};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::rc::Rc;
 
@@ -19,8 +18,9 @@ impl Argument {
     pub(super) fn bytes(&self) -> Result<&[u8], Error> {
         match self {
             Self::Word(word) => Ok(word.as_bytes()),
-            Self::Value(value) => word_bytes(value)
-                .ok_or_else(|| Error::eval("structured value requires explicit word projection")),
+            Self::Value(value) => word_bytes(value).ok_or_else(|| {
+                Error::runtime("structured value requires explicit word projection")
+            }),
         }
     }
 }
@@ -50,7 +50,7 @@ pub(super) fn flat_words(items: &[Value]) -> Result<Values, Error> {
         .map(|value| {
             word_bytes(value)
                 .map(<[u8]>::to_vec)
-                .ok_or_else(|| Error::eval("structured value requires explicit word projection"))
+                .ok_or_else(|| Error::runtime("structured value requires explicit word projection"))
         })
         .collect()
 }
@@ -88,7 +88,7 @@ fn flatten_value(value: &Value, words: &mut Values) -> Result<(), Error> {
         } else if let Some(word) = word_bytes(value) {
             words.push(word.to_vec());
         } else {
-            return Err(Error::eval("list flattening requires string leaves"));
+            return Err(Error::runtime("list flattening requires string leaves"));
         }
     }
     Ok(())
@@ -113,7 +113,6 @@ pub(super) struct Structured {
     command_globals: Vec<HashMap<Bytes, u64>>,
     interactive: bool,
     result: Option<(Value, Option<String>)>,
-    result_span: Option<Range<usize>>,
     hook: Option<TypedHandler>,
 }
 
@@ -273,7 +272,6 @@ impl Shell {
     /// Take the result and its optional presentation for the interactive prompt.
     pub fn take_data_result_with_display(&mut self) -> Option<(Value, Option<String>)> {
         let state = self.structured.as_mut()?;
-        state.result_span = None;
         state.result.take()
     }
 
@@ -285,18 +283,7 @@ impl Shell {
     /// Publish a value with alternate text used only when it reaches the prompt.
     pub fn set_data_result_with_display(&mut self, value: Value, display: Option<String>) {
         if let Some(state) = &mut self.structured {
-            state.result_span = None;
             state.result = Some((value, display));
-        }
-    }
-
-    pub(super) fn mark_data_result(&mut self, words: &[Word]) {
-        if let Some(state) = &mut self.structured
-            && state.result.is_some()
-            && state.result_span.is_none()
-            && let (Some(first), Some(last)) = (words.first(), words.last())
-        {
-            state.result_span = Some(first.span.start..last.span.end);
         }
     }
 
@@ -313,36 +300,20 @@ impl Shell {
         if let Some(state) = &mut self.structured {
             state.interactive = false;
             state.result = None;
-            state.result_span = None;
             if !inherit_builtins {
                 state.hook = None;
             }
         }
     }
 
-    pub(super) fn ensure_consumed(&mut self) -> Result<(), Error> {
-        if let Some(state) = &mut self.structured
-            && state.result.take().is_some()
-        {
-            let message =
-                "unconsumed structured value: use a data pipe, emit it, or use data discard";
-            return Err(match state.result_span.take() {
-                Some(span) => Error::new(span, message),
-                None => Error::eval(message),
-            });
-        }
-        Ok(())
-    }
-
-    pub(super) fn retain_top_level_value(&mut self) -> Result<(), Error> {
+    pub(super) fn discard_script_result(&mut self) {
         if self
             .structured
             .as_ref()
             .is_some_and(|state| !state.interactive)
         {
-            self.ensure_consumed()?;
+            self.take_data_result();
         }
-        Ok(())
     }
 
     pub(super) fn has_function(&self, name: &[u8]) -> bool {
@@ -487,6 +458,7 @@ impl Shell {
     }
 
     fn call_value(&mut self, id: u64, name: Option<&[u8]>, args: Slots) -> Result<(), Error> {
+        self.take_data_result();
         let function = self
             .structured
             .as_ref()
@@ -539,12 +511,12 @@ impl Shell {
         evaluation
     }
 
-    fn callback(&mut self, id: u64, args: Vec<Value>) -> Result<Value, String> {
+    fn callback(&mut self, id: u64, args: Vec<Value>) -> Result<Value, Error> {
         self.callback_depth += 1;
         let result = self.call_value(id, None, args.into_iter().map(Argument::Value).collect());
         self.callback_depth -= 1;
-        result.map_err(|err| err.to_string())?;
-        self.require_result().map_err(|err| err.to_string())
+        result?;
+        self.require_result()
     }
 
     pub(super) fn lookup_slots(&self, name: &[u8]) -> Option<Slots> {
@@ -590,7 +562,35 @@ impl Shell {
         }
     }
 
+    pub(super) fn validate_status_slots(
+        &self,
+        name: &[u8],
+        values: &[Argument],
+    ) -> Result<(), Error> {
+        if name == b"status" {
+            self.status_slots(values)?;
+        }
+        Ok(())
+    }
+
+    fn status_slots(&self, values: &[Argument]) -> Result<Values, Error> {
+        let words = byte_arguments(values)?;
+        if self.dialect == Dialect::Rakitzis {
+            super::parse_status(words.iter().map(Vec::as_slice))
+                .map_err(|error| Error::runtime(error.message))
+        } else {
+            Ok(words)
+        }
+    }
+
     pub(super) fn assign_slots(&mut self, name: Bytes, values: Slots) {
+        if name == b"status" {
+            match self.status_slots(&values) {
+                Ok(words) => self.assign(name, words),
+                Err(_) => self.set_status(1),
+            }
+            return;
+        }
         if values
             .iter()
             .any(|value| matches!(value, Argument::Value(_)))
@@ -643,6 +643,7 @@ impl Shell {
         if slots.len() != 1 || matches!(value.kind, WordKind::Variable(Op::Flatten, ..)) {
             slots = vec![Argument::Value(list_value(slots))];
         }
+        self.validate_status_slots(&name, &slots)?;
         if name == b"*"
             && let [Argument::Value(Value::Vector(items))] = slots.as_slice()
         {
@@ -680,10 +681,14 @@ impl Shell {
 
     fn require_result(&mut self) -> Result<Value, Error> {
         let value = self.take_data_result();
-        if self.status != 0 {
-            return Err(Error::eval("data call failed"));
+        if self.status() != 0 {
+            if let Some(mut error) = self.last_runtime_error.clone() {
+                error.runtime_failure = Some(crate::core::RuntimeFailure::Propagate);
+                return Err(error);
+            }
+            return Err(Error::failed_command());
         }
-        value.ok_or_else(|| Error::eval("command returned no structured value"))
+        value.ok_or_else(|| Error::runtime("command returned no structured value"))
     }
 
     pub(super) fn project_command(&mut self, command: &Command) -> Result<Vec<Field>, Error> {
@@ -698,7 +703,7 @@ impl Shell {
                     .map(|word| Field::new(word, false))
                     .collect()
             })
-            .map_err(Error::eval)
+            .map_err(Error::runtime)
     }
 
     pub(super) fn expand_slots(
@@ -759,16 +764,16 @@ impl Shell {
         for (key, value) in pairs {
             let key_args = self.typed_arguments(std::slice::from_ref(key))?;
             let [Argument::Word(key_arg)] = key_args.as_slice() else {
-                return Err(Error::new(
+                return Err(Error::runtime_at(
                     key.span.clone(),
                     "dictionary key must be one string",
                 ));
             };
-            let key_text = key_arg
-                .to_str()
-                .ok_or_else(|| Error::new(key.span.clone(), "dictionary key must be UTF-8"))?;
+            let key_text = key_arg.to_str().ok_or_else(|| {
+                Error::runtime_at(key.span.clone(), "dictionary key must be UTF-8")
+            })?;
             if !keys.insert(key_text.to_owned()) {
-                return Err(Error::new(
+                return Err(Error::runtime_at(
                     key.span.clone(),
                     format!("duplicate dictionary key {key_text:?}"),
                 ));
@@ -806,7 +811,7 @@ impl Shell {
             return Ok(false);
         };
         if count > args.len() {
-            return Err(Error::eval("cannot shift"));
+            return Err(Error::runtime("cannot shift"));
         }
         args.drain(..count);
         self.set_status(0);
@@ -865,7 +870,9 @@ impl Shell {
                 return self.call_value(*id, None, args.to_vec());
             }
             Argument::Value(_) => {
-                return Err(Error::eval("value in command position must be a function"));
+                return Err(Error::runtime(
+                    "value in command position must be a function",
+                ));
             }
             Argument::Word(word) => word.as_bytes(),
         };
@@ -909,6 +916,9 @@ impl Shell {
         let mut incoming = None;
         let last = commands.len() - 1;
         for (index, stage) in commands.into_iter().enumerate() {
+            self.take_data_result();
+            self.last_runtime_error = None;
+            self.last_substitution_failure = None;
             let Command::Simple(words, redirections) = stage else {
                 return Err(Error::eval("data pipe requires simple commands"));
             };
@@ -916,7 +926,7 @@ impl Shell {
             if arguments.iter().all(|argument| {
                 matches!(argument, Argument::Value(Value::Vector(items)) if items.is_empty())
             }) {
-                return Err(Error::eval("data pipe stage has no command"));
+                return Err(Error::runtime("data pipe stage has no command"));
             }
             if let Some(value) = incoming.take() {
                 arguments.push(value_argument(value));
@@ -926,14 +936,13 @@ impl Shell {
             let result = self.execute_data(&arguments, false);
             self.data_pipe_stage = previous;
             result?;
-            self.mark_data_result(words);
             drop(saved);
             self.errexit();
             if !matches!(self.flow, super::Flow::Normal) {
                 break;
             }
             if index != last {
-                if self.status != 0 {
+                if self.status() != 0 {
                     self.take_data_result();
                     break;
                 }
@@ -950,9 +959,9 @@ impl Shell {
                     return Err(Error::eval("yield outside a function"));
                 }
                 let [argument] = args else {
-                    return Err(Error::eval("yield requires one value"));
+                    return Err(Error::runtime("yield requires one value"));
                 };
-                let value = operations::as_value(argument).map_err(Error::eval)?;
+                let value = operations::as_value(argument).map_err(Error::runtime)?;
                 self.set_data_result(value);
                 self.set_status(0);
                 self.flow = super::Flow::Return;
@@ -967,20 +976,29 @@ impl Shell {
                     self.emit_document(Some(utf8(format)?), value)?
                 }
                 _ => {
-                    return Err(Error::eval(
+                    return Err(Error::runtime(
                         "usage: emit [FORMAT] VALUE | emit --pretty VALUE",
                     ));
                 }
             },
             _ if operations::is_operation(command) => {
+                let mut callback_error = None;
                 let result = if command == b"read" {
                     operations::evaluate(command, args).expect("read operation registered")
                 } else {
                     let values = arguments_to_values(args)?;
-                    operations::operate(command, values, |id, args| self.callback(id, args))
+                    operations::operate(command, values, |id, args| {
+                        self.callback(id, args).map_err(|error| {
+                            let message = error.to_string();
+                            callback_error = Some(error);
+                            message
+                        })
+                    })
+                };
+                if let Some(error) = callback_error {
+                    return Err(error);
                 }
-                .map_err(Error::eval)?;
-                self.set_data_result(result);
+                self.set_data_result(result.map_err(Error::runtime)?);
                 self.set_status(0);
             }
             _ => return Ok(false),
@@ -989,12 +1007,12 @@ impl Shell {
     }
 
     fn emit_document(&mut self, format: Option<&str>, argument: &Argument) -> Result<(), Error> {
-        let value = operations::as_value(argument).map_err(Error::eval)?;
+        let value = operations::as_value(argument).map_err(Error::runtime)?;
         let document = match format {
             Some(format) => crate::data::encode(format, &value),
             None => crate::data::encode_pretty(&value),
         }
-        .map_err(Error::eval)?;
+        .map_err(Error::runtime)?;
         let mut stdout = io::stdout().lock();
         stdout.write_all(document.strip_suffix('\n').unwrap_or(&document).as_bytes())?;
         stdout.write_all(b"\n")?;
@@ -1025,14 +1043,19 @@ impl Shell {
                         eprintln!("rcrs: data test requires a boolean result");
                         self.set_status(2);
                     }
-                    Err(error) => {
-                        eprintln!("rcrs: {error}");
+                    Err(error) if error.runtime_failure.is_some() => {
+                        if error.runtime_failure != Some(crate::core::RuntimeFailure::Propagate)
+                            || self.last_runtime_error.is_none()
+                        {
+                            eprintln!("rcrs: {error}");
+                        }
                         self.set_status(2);
                     }
+                    Err(error) => return Err(error),
                 }
             }
             _ => {
-                return Err(Error::eval(
+                return Err(Error::runtime(
                     "usage: data emit FORMAT VALUE | data test COMMAND ... | data discard COMMAND ...",
                 ));
             }
@@ -1043,12 +1066,12 @@ impl Shell {
 
 fn utf8(word: &OsStr) -> Result<&str, Error> {
     word.to_str()
-        .ok_or_else(|| Error::eval("format must be UTF-8"))
+        .ok_or_else(|| Error::runtime("format must be UTF-8"))
 }
 
 fn arguments_to_values(args: &[Argument]) -> Result<Vec<Value>, Error> {
     args.iter()
-        .map(|arg| operations::as_value(arg).map_err(Error::eval))
+        .map(|arg| operations::as_value(arg).map_err(Error::runtime))
         .collect()
 }
 

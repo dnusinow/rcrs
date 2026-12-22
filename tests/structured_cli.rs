@@ -49,17 +49,16 @@ parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active"
 }
 
 #[test]
-fn successful_typed_calls_still_require_a_destination_in_scripts() {
+fn successful_typed_calls_may_be_unused_in_scripts() {
     let output = shell("parse json 'null'");
-    assert!(!output.status.success());
+    assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("byte 1: unconsumed structured value")
-    );
+    assert!(output.stderr.is_empty());
 
-    let piped = shell("parse json '[1]' | cat");
-    assert!(piped.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&piped.stderr).contains("unconsumed structured value"));
+    let output = shell("parse json false; parse json null; printf ok");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"ok");
+    assert!(output.stderr.is_empty());
 }
 
 #[test]

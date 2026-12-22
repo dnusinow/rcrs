@@ -36,36 +36,27 @@ fn lambda_captures_its_arguments_and_binding_once() {
 fn a_failed_dictionary_assignment_preserves_the_previous_binding() {
     let mut shell = shell(Dialect::Rakitzis);
     shell.run(b"x={{key original}}; duplicate=key").unwrap();
-    let error = shell
-        .run(b"x={{key replacement $duplicate other}}")
-        .unwrap_err();
-    assert!(error.to_string().contains("duplicate"), "{error}");
+    assert_eq!(
+        shell
+            .run(b"x={{key replacement $duplicate other}}")
+            .unwrap(),
+        1
+    );
     assert_eq!(shell.run(b"~ words{get key $x} original").unwrap(), 0);
 }
 
 #[test]
 fn ordinary_shell_commands_reject_structures_as_argv() {
     let mut shell = shell(Dialect::Plan9Port);
-    assert!(
-        shell
-            .run(b"echo ((a b) c)")
-            .unwrap_err()
-            .to_string()
-            .contains("structured")
-    );
+    assert_eq!(shell.run(b"echo ((a b) c)").unwrap(), 1);
 }
 
 #[test]
-fn unconsumed_data_is_rejected_in_a_script() {
+fn unconsumed_data_is_discarded_in_a_script() {
     let mut shell = shell(Dialect::Rakitzis);
-    assert!(
-        shell
-            .run(b"vector a b")
-            .unwrap_err()
-            .to_string()
-            .contains("unconsumed")
-    );
-    assert_eq!(shell.status(), 1);
+    assert_eq!(shell.run(b"vector a b").unwrap(), 0);
+    assert_eq!(shell.take_data_result(), None);
+    assert_eq!(shell.status(), 0);
 }
 
 fn rakitzis_command(source: &str) -> std::process::Output {
@@ -136,4 +127,155 @@ fn whatis_finds_callable_bindings_in_structured_mode() {
     assert!(stdout.contains("named=other"), "{stdout:?}");
     assert!(stdout.contains("fn alias {echo original}"), "{stdout:?}");
     assert!(stdout.contains("builtin get"), "{stdout:?}");
+}
+
+#[test]
+fn runtime_failure_can_be_handled() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let run = |source: &str| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args(["--dialect", dialect, "--structured-data", "-c", source])
+                .output()
+                .unwrap()
+        };
+        let recovered = run("parse json bad || printf recovered");
+        assert!(recovered.status.success(), "{dialect}: {recovered:?}");
+        assert_eq!(recovered.stdout, b"recovered");
+        assert!(!recovered.stderr.is_empty());
+        let failed = run("parse json bad && printf wrong");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let failed = run("flag e +; parse json bad; printf wrong");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let recovered = run("flag e +; parse json bad || printf recovered; printf continued");
+        assert!(recovered.status.success(), "{recovered:?}");
+        assert_eq!(recovered.stdout, b"recoveredcontinued");
+        let failed = run("parse json bad |> map lam{ printf wrong; yield $1 }");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty());
+        let syntax = run("printf wrong; ) || printf recovered");
+        assert_eq!(syntax.status.code(), Some(1));
+        assert!(syntax.stdout.is_empty());
+    }
+}
+
+#[test]
+fn structured_false_null_and_unused_results() {
+    use rcrs::data::Value;
+    for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+        let mut shell = shell(dialect);
+        assert_eq!(
+            shell
+                .run(b"parse json false; parse json null; true")
+                .unwrap(),
+            0
+        );
+        assert_eq!(shell.take_data_result(), None);
+        shell
+            .run(b"fn result { parse json false; parse json null }")
+            .unwrap();
+        assert_eq!(
+            shell.run_function_value(b"result", vec![]).unwrap(),
+            Value::Null
+        );
+        shell
+            .run(b"fn result { parse json false || parse json true }")
+            .unwrap();
+        assert_eq!(
+            shell.run_function_value(b"result", vec![]).unwrap(),
+            Value::Bool(false)
+        );
+        shell
+            .run(b"fn result { parse json false && parse json null }")
+            .unwrap();
+        assert_eq!(
+            shell.run_function_value(b"result", vec![]).unwrap(),
+            Value::Null
+        );
+        shell
+            .run(b"fn result { if (parse json false) { parse json null } }")
+            .unwrap();
+        assert_eq!(
+            shell.run_function_value(b"result", vec![]).unwrap(),
+            Value::Null
+        );
+        shell
+            .run(b"fn result { parse json false; return }")
+            .unwrap();
+        assert!(shell.run_function_value(b"result", vec![]).is_err());
+        assert_eq!(shell.status(), 0);
+        shell.run(b"fn result { yield false; return 8 }").unwrap();
+        assert_eq!(
+            shell.run_function_value(b"result", vec![]).unwrap(),
+            Value::String("false".into())
+        );
+        assert_eq!(shell.status(), 0);
+        shell.set_interactive_data(true);
+        shell.run(b"parse json false").unwrap();
+        assert_eq!(shell.take_data_result(), Some(Value::Bool(false)));
+        shell.run(b"parse json null; parse json bad").unwrap();
+        assert_eq!(shell.take_data_result(), None);
+    }
+}
+
+#[test]
+fn native_failures_propagate_through_callbacks_and_projection_once() {
+    for (dialect, option) in [
+        (Dialect::Plan9Port, "plan9port"),
+        (Dialect::Rakitzis, "rakitzis"),
+    ] {
+        let run = |source: &str| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args(["--dialect", option, "--structured-data", "-c", source])
+                .output()
+                .unwrap()
+        };
+        for source in [
+            "parse json '[1]' |> map lam{ parse json bad } || printf recovered",
+            "printf '%s' words{parse json bad} || printf recovered",
+            "if (parse json bad) { printf wrong }; if not { printf recovered }",
+        ] {
+            let output = run(source);
+            assert!(output.status.success(), "{source}: {output:?}");
+            assert_eq!(output.stdout, b"recovered");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert!(stderr.contains("json:"), "{stderr}");
+        }
+        let failed = run("parse json '[1]' |> map lam{ eval ')' } || printf wrong");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(failed.stdout.is_empty(), "{failed:?}");
+        assert!(!failed.stderr.is_empty());
+        let output = run("fn f { yield answer && printf wrong }; f |> emit json");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"\"answer\"\n");
+        let mut shell = shell(dialect);
+        shell.run(b"fn f { parse json bad }").unwrap();
+        let error = shell.run_function_value(b"f", vec![]).unwrap_err();
+        assert!(error.message.contains("json:"), "{error:?}");
+        assert_eq!(shell.status(), 1);
+    }
+}
+
+#[test]
+fn conditions_and_intermediate_commands_do_not_leak_results() {
+    use rcrs::data::Value;
+    for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+        let mut shell = shell(dialect);
+        shell.set_interactive_data(true);
+        for source in [
+            "parse json false; true",
+            "if (parse json false) true",
+            "! parse json null",
+            "parse json false && true",
+            "parse json false; parse json bad",
+        ] {
+            shell.run(source.as_bytes()).unwrap();
+            assert_eq!(shell.take_data_result(), None, "{source}");
+        }
+        shell.run(b"parse json bad || parse json null").unwrap();
+        assert_eq!(shell.take_data_result(), Some(Value::Null));
+        assert_eq!(shell.status(), 0);
+    }
 }

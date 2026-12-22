@@ -281,3 +281,36 @@ fn interactive_shell_exports_its_executable_as_shell() {
     assert!(script.status.success(), "{script:?}");
     assert_eq!(script.stdout, b"/bin/zsh\n");
 }
+
+#[test]
+fn interactive_prompt_displays_only_final_successful_structured_results() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for dialect in ["plan9port", "rakitzis"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--dialect", dialect, "--structured-data", "-p", "-i"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                b"parse json true; parse json false\nparse json null\nparse json bad\nprintf ok\n",
+            )
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"ok");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("false\n") && stderr.contains("null\n"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("true\n"), "{stderr}");
+        assert_eq!(stderr.matches("json:").count(), 1, "{stderr}");
+    }
+}
