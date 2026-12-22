@@ -576,7 +576,7 @@ impl Shell {
     fn status_slots(&self, values: &[Argument]) -> Result<Values, Error> {
         let words = byte_arguments(values)?;
         if self.dialect == Dialect::Rakitzis {
-            super::parse_status(words.iter().map(Vec::as_slice))
+            super::parse_status(words.iter().map(Vec::as_slice), true)
                 .map_err(|error| Error::runtime(error.message))
         } else {
             Ok(words)
@@ -664,7 +664,9 @@ impl Shell {
             self.temporary_assignment_depth += 1;
             let result = self.eval(body);
             self.temporary_assignment_depth -= 1;
-            self.restore_binding(name, previous);
+            if self.restore_temporary_status(&name) {
+                self.restore_binding(name, previous);
+            }
             if let Some((key, old)) = paired {
                 self.restore_binding(key, old);
             }
@@ -681,7 +683,7 @@ impl Shell {
 
     fn require_result(&mut self) -> Result<Value, Error> {
         let value = self.take_data_result();
-        if self.status() != 0 {
+        if !self.status_success() {
             if let Some(mut error) = self.last_runtime_error.clone() {
                 error.runtime_failure = Some(crate::core::RuntimeFailure::Propagate);
                 return Err(error);
@@ -935,19 +937,25 @@ impl Shell {
             let previous = std::mem::replace(&mut self.data_pipe_stage, true);
             let result = self.execute_data(&arguments, false);
             self.data_pipe_stage = previous;
-            result?;
-            drop(saved);
+            self.finish_runtime_failure(result)?;
             self.errexit();
             if !matches!(self.flow, super::Flow::Normal) {
                 break;
             }
             if index != last {
-                if self.status() != 0 {
+                if !self.status_success() {
                     self.take_data_result();
                     break;
                 }
-                incoming = Some(self.require_result()?);
+                match self.require_result() {
+                    Ok(value) => incoming = Some(value),
+                    Err(error) => {
+                        self.finish_runtime_failure(Err(error))?;
+                        break;
+                    }
+                }
             }
+            drop(saved);
         }
         Ok(())
     }

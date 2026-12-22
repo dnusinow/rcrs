@@ -279,3 +279,43 @@ fn conditions_and_intermediate_commands_do_not_leak_results() {
         assert_eq!(shell.status(), 0);
     }
 }
+
+#[test]
+fn recoverable_runtime_diagnostics_follow_stderr_redirections() {
+    let directory =
+        std::env::temp_dir().join(format!("rcrs-error-redirection-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(directory.clone());
+    for dialect in ["plan9port", "rakitzis"] {
+        for source in [
+            "parse json bad >[2]diag || printf recovered",
+            "parse json bad >[2]diag |> emit json || printf recovered",
+            "true >[2]diag |> emit json || printf recovered",
+        ] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .current_dir(&directory)
+                .args(["--dialect", dialect, "--structured-data", "-c", source])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{dialect}: {source}: {output:?}");
+            assert_eq!(output.stdout, b"recovered");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let stderr = std::fs::read_to_string(directory.join("diag")).unwrap();
+            assert_eq!(stderr.lines().count(), 1, "{source}: {stderr}");
+            assert!(
+                stderr.contains(if source.starts_with("parse") {
+                    "json:"
+                } else {
+                    "no structured value"
+                }),
+                "{stderr}"
+            );
+        }
+    }
+}

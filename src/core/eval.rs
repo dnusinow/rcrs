@@ -365,18 +365,40 @@ impl Shell {
     }
 
     pub fn status(&self) -> i32 {
-        let words = self
-            .vars
-            .get(b"status".as_slice())
-            .map_or(&[][..], Vec::as_slice);
+        let words = self.status_words();
         match self.dialect {
             Dialect::Plan9Port => plan9_status_code(words.first().map_or(b"", Vec::as_slice)),
             Dialect::Rakitzis => match words {
                 [] => 0,
-                [word] => parse_number(word).map_or(1, |code| (code & 255) as i32),
-                _ => i32::from(words.iter().any(|word| word != b"0")),
+                [word] if self.structured_data() => {
+                    parse_number(word).map_or(1, |code| code as i32)
+                }
+                [word] => classic_rakitzis_exit_code(word),
+                _ => i32::from(!self.status_success()),
             },
         }
+    }
+
+    fn status_words(&self) -> &[Bytes] {
+        self.vars
+            .get(b"status".as_slice())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    // Classic Rakitzis tests the full raw wait status (including bits that
+    // are lost when displaying or returning the eight-bit process exit code).
+    // Native Rakitzis preserves the supplied number in both projections.
+    fn status_success(&self) -> bool {
+        match self.dialect {
+            Dialect::Plan9Port => self.status() == 0,
+            Dialect::Rakitzis => self.status_words().iter().all(|word| word == b"0"),
+        }
+    }
+
+    // A temporary status is ordinary scoped state except when return, yield,
+    // exit or errexit has selected the outcome which must leave this scope.
+    fn restore_temporary_status(&self, name: &[u8]) -> bool {
+        name != b"status" || !matches!(self.flow, Flow::Return | Flow::Exit)
     }
 
     /// Restore the dialect's original status binding. The numeric argument is
@@ -624,12 +646,11 @@ impl Shell {
 
     /// Run an editor utility with foreground job control and preserve the shell status.
     pub fn run_foreground_utility(&mut self, args: &[OsString]) -> Result<i32, Error> {
-        let status = self.status();
-        let words = self.variable(b"status").unwrap_or_default();
+        let words = self.vars.get(b"status".as_slice()).cloned();
         self.test_depth += 1;
         let result = self.run_words(args);
         self.test_depth -= 1;
-        self.restore_status(status, words);
+        self.restore(b"status".to_vec(), words);
         result
     }
 
@@ -692,7 +713,7 @@ impl Shell {
                 }
                 return Err(error);
             }
-            if shell.status() != 0 {
+            if !shell.status_success() {
                 shell.take_data_result();
             }
             shell.discard_script_result();
@@ -827,6 +848,16 @@ impl Shell {
                     .collect(),
             );
         }
+        // The canonical classic Rakitzis binding retains the raw truth of
+        // explicit statuses. Only the variable expansion projects its display.
+        if name == b"status" && self.dialect == Dialect::Rakitzis && !self.structured_data() {
+            return self.vars.get(name).map(|words| {
+                words
+                    .iter()
+                    .map(|word| classic_rakitzis_status_word(word))
+                    .collect()
+            });
+        }
         self.vars.get(name).cloned()
     }
 
@@ -900,23 +931,25 @@ impl Shell {
                 self.last_substitution_failure = None;
                 self.last_runtime_error = None;
             }
-            Dialect::Rakitzis => match parse_status(args.iter().map(Vec::as_slice)) {
-                Ok(words) => {
-                    self.assign(b"status".to_vec(), words);
-                    self.last_substitution_failure = None;
-                    self.last_runtime_error = None;
+            Dialect::Rakitzis => {
+                match parse_status(args.iter().map(Vec::as_slice), self.structured_data()) {
+                    Ok(words) => {
+                        self.assign(b"status".to_vec(), words);
+                        self.last_substitution_failure = None;
+                        self.last_runtime_error = None;
+                    }
+                    Err(error) => {
+                        eprintln!("{}", error.message);
+                        self.set_status(1);
+                    }
                 }
-                Err(error) => {
-                    eprintln!("{}", error.message);
-                    self.set_status(1);
-                }
-            },
+            }
         }
     }
 
     fn errexit(&mut self) {
         if self.flags.contains(&b'e')
-            && self.status() != 0
+            && !self.status_success()
             && self.test_depth == 0
             && matches!(self.flow, Flow::Normal)
         {
@@ -959,7 +992,7 @@ impl Shell {
                 self.errexit();
                 return Ok(());
             }
-        } else if self.status() != 0 {
+        } else if !self.status_success() {
             self.take_data_result();
         }
         result
@@ -1031,7 +1064,9 @@ impl Shell {
                     });
                     self.assign(name.clone(), values);
                     let result = self.eval(body);
-                    self.restore(name, old);
+                    if self.restore_temporary_status(&name) {
+                        self.restore(name, old);
+                    }
                     if let Some((key, value)) = other {
                         self.restore(key, value);
                     }
@@ -1283,7 +1318,8 @@ impl Shell {
                     .collect();
                 self.eval_redirected_child(&Command::Simple(words, Vec::new()))?;
             } else {
-                self.execute_data(&args, tail)?;
+                let result = self.execute_data(&args, tail);
+                self.finish_runtime_failure(result)?;
             }
             drop(saved);
             self.errexit();
@@ -1437,7 +1473,7 @@ impl Shell {
         let result = self.eval(command);
         self.test_depth -= 1;
         result?;
-        Ok(self.status() == 0)
+        Ok(self.status_success())
     }
 
     fn name(&mut self, word: &Word) -> Result<Bytes, Error> {
@@ -1594,7 +1630,7 @@ impl Shell {
                     None => self.lookup(b"ifs").unwrap_or_default().concat(),
                 };
                 let (mut output, status) = self.capture(body)?;
-                let previous = self.lookup(b"status");
+                let previous = self.vars.get(b"status".as_slice()).cloned();
                 self.update_status(vec![status]);
                 if let Some(status) = self.lookup(b"status") {
                     self.assign(b"bqstatus".to_vec(), status);
@@ -2203,9 +2239,9 @@ impl Shell {
                 names.sort();
                 for name in names {
                     if !self.describe_typed_binding(&mut output, name)?
-                        && let Some(values) = self.vars.get(name)
+                        && let Some(values) = self.lookup(name)
                     {
-                        write_variable(&mut output, name, values)?;
+                        write_variable(&mut output, name, &values)?;
                     }
                 }
             }
@@ -2812,20 +2848,65 @@ fn plan9_signal_status(signal: i32) -> String {
     format!("signal: {message}")
 }
 
-fn parse_status<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Result<Values, Error> {
+// Classic Rakitzis converts ASCII digits with wrapping 32-bit unsigned
+// arithmetic, rejects the negative signed conversion, and shifts the accepted
+// value into the high bits of the raw wait status. The canonical word keeps
+// all 24 significant exit-status bits until variable or process projection.
+fn classic_rakitzis_number(value: &[u8]) -> Option<u32> {
+    if !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let number = value.iter().fold(0u32, |number, digit| {
+        number
+            .wrapping_mul(10)
+            .wrapping_add(u32::from(digit - b'0'))
+    });
+    (number <= i32::MAX as u32).then_some(number & 0x00ff_ffff)
+}
+
+fn classic_rakitzis_exit_code(word: &[u8]) -> i32 {
+    if word == b"+core" {
+        return 0;
+    }
+    parse_number(word).map_or(1, |code| (code & 255) as i32)
+}
+
+fn classic_rakitzis_status_word(word: &[u8]) -> Bytes {
+    if word == b"+core" || word.iter().all(u8::is_ascii_digit) {
+        return classic_rakitzis_exit_code(word).to_string().into_bytes();
+    }
+    word.to_vec()
+}
+
+fn parse_status<'a>(
+    values: impl IntoIterator<Item = &'a [u8]>,
+    native: bool,
+) -> Result<Values, Error> {
     values
         .into_iter()
         .map(|value| {
-            if !value.is_empty()
-                && value.iter().all(u8::is_ascii_digit)
-                && let Ok(code) = parse_number(value)
-            {
-                return Ok((code & 255).to_string().into_bytes());
+            let number = if native {
+                if value.is_empty() {
+                    Some(0)
+                } else if value.iter().all(u8::is_ascii_digit) {
+                    std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|word| word.parse::<i32>().ok())
+                        .map(|code| code as u32)
+                } else {
+                    None
+                }
+            } else {
+                classic_rakitzis_number(value)
+            };
+            if let Some(number) = number {
+                return Ok(number.to_string().into_bytes());
             }
             let signal = value.strip_suffix(b"+core").unwrap_or(value);
             if SIGNAL_NAMES
                 .iter()
                 .any(|(_, name)| name.as_bytes() == signal)
+                || (!native && value == b"+core")
             {
                 return Ok(value.to_vec());
             }

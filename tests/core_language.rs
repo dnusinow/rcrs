@@ -312,3 +312,128 @@ fn plan9port_accepts_its_classic_status_strings() {
         }
     }
 }
+
+#[test]
+fn temporary_status_preserves_nonlocal_control_flow() {
+    for dialect in ["plan9port", "rakitzis"] {
+        for native in [false, true] {
+            if !native && dialect == "rakitzis" {
+                continue;
+            }
+            let run = |source: &str, flags: &[&str]| {
+                std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                    .args([
+                        "--dialect",
+                        dialect,
+                        if native {
+                            "--structured-data"
+                        } else {
+                            "--rc-compat"
+                        },
+                    ])
+                    .args(flags)
+                    .args(["-c", source])
+                    .output()
+                    .unwrap()
+            };
+            let exited = run("status=0 exit 7", &[]);
+            assert_eq!(
+                exited.status.code(),
+                Some(7),
+                "{dialect}, {native}: {exited:?}"
+            );
+            let exited = run("status=0 /usr/bin/false; printf wrong", &["-e"]);
+            assert_eq!(exited.status.code(), Some(1), "{exited:?}");
+            assert!(exited.stdout.is_empty());
+            if native {
+                let exited = run("status=0 parse json bad; printf wrong", &["-e"]);
+                assert_eq!(exited.status.code(), Some(1), "{exited:?}");
+                assert!(exited.stdout.is_empty());
+                let returned = run("fn f { status=0 return 7 }; f || printf recovered", &[]);
+                assert!(returned.status.success(), "{returned:?}");
+                assert_eq!(returned.stdout, b"recovered");
+                let yielded = run("fn f {status=0 yield value}; status=4; f |> emit json", &[]);
+                assert!(yielded.status.success(), "{yielded:?}");
+                assert_eq!(yielded.stdout, b"\"value\"\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn classic_rakitzis_status_truth_uses_raw_wait_status() {
+    let run = |source: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--dialect", "rakitzis", "--rc-compat", "-c", source])
+            .output()
+            .unwrap()
+    };
+    for (word, code, diagnostic) in [
+        ("''", 0, false),
+        ("+3", 1, true),
+        ("-1", 1, true),
+        ("2147483648", 1, true),
+        ("18446744073709551615", 1, true),
+        ("4294967296", 0, false),
+        ("+core", 0, false),
+        ("256", 0, false),
+    ] {
+        let output = run(&format!("exit {word}"));
+        assert_eq!(output.status.code(), Some(code), "{word}: {output:?}");
+        assert_eq!(!output.stderr.is_empty(), diagnostic, "{word}: {output:?}");
+    }
+    for (word, success, visible) in [
+        ("256", false, "0"),
+        ("+core", false, "0"),
+        ("16777216", true, "0"),
+        ("4294967296", true, "0"),
+        ("''", true, "0"),
+        ("257", false, "1"),
+    ] {
+        let output = run(&format!(
+            "fn f {{return {word}}}; f && printf yes; printf '<%s>' $status"
+        ));
+        let expected = if success {
+            "yes<0>".to_owned()
+        } else {
+            format!("<{visible}>")
+        };
+        assert_eq!(output.stdout, expected.as_bytes(), "{word}: {output:?}");
+        let output = run(&format!(
+            "fn f {{return {word}}}; f || printf no; printf '<%s>' $status"
+        ));
+        let expected = if success {
+            format!("<{visible}>")
+        } else {
+            "no<0>".to_owned()
+        };
+        // printf resets $status when the right-hand command is selected.
+        assert_eq!(output.stdout, expected.as_bytes(), "{word}: {output:?}");
+    }
+}
+
+#[test]
+fn native_rakitzis_status_preserves_full_numeric_value() {
+    let mut shell = Shell::new(Dialect::Rakitzis, "rcrs".into(), vec![]);
+    shell.set_structured_data(true);
+    assert_eq!(shell.run(b"status='' && true").unwrap(), 0);
+    assert_eq!(shell.variable(b"status").unwrap(), ["0"]);
+    assert_eq!(shell.run(b"status=256 && printf wrong").unwrap(), 256);
+    assert_eq!(shell.variable(b"status").unwrap(), ["256"]);
+    assert_eq!(shell.run(b"status=(0 256) && printf wrong").unwrap(), 1);
+    assert_eq!(shell.variable(b"status").unwrap(), ["0", "256"]);
+    shell.run(b"fn f {return 256}").unwrap();
+    assert_eq!(shell.run(b"f && printf wrong").unwrap(), 256);
+    assert_eq!(shell.run(b"f || true").unwrap(), 0);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect",
+            "rakitzis",
+            "--structured-data",
+            "-c",
+            "status=256",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}"); // ABI low byte is zero.
+}
