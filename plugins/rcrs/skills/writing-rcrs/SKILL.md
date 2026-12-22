@@ -42,7 +42,7 @@ files or the login shell.
 Use the target executable for checks. From an ordinary host shell, run
 `rcrs --check file.rc` for parsing and `rcrs --analyze file.rc` for JSON
 diagnostics. Look up actual signatures with
-`rcrs -c 'help get |> emit json'`. If the executable is unavailable,
+`rcrs --clean -c 'help get |> emit json'`. If the executable is unavailable,
 say which checks remain unverified.
 
 Use host-provided rcrs diagnostics, hover, and go-to-definition when
@@ -63,7 +63,12 @@ UTF-16 code units. The client reads the saved file, including extensionless
 the target executable if it is outside PATH. If the client or server is
 unavailable, use the direct `--check` and `--analyze` commands.
 
-For safe examples, run real inputs in a scratch directory. Check the exact
+For safe examples, use the trusted absolute rcrs executable with `--clean` in a
+scratch directory and an explicitly chosen environment. This skips startup and
+encoded environment functions. It still runs submitted code with normal host
+permissions. Pass untrusted filenames and tool output as positional arguments or
+structured data, keep dynamic executable names and `eval` restricted to trusted
+code, and check utility option parsing (including leading dashes). Check the exact
 arguments, stdout, stderr, and status. Include a failure or an awkward name.
 Observe a function's effects from the **same shell**. Use a harmless recorder
 for risky commands. Never source unknown code to check syntax.

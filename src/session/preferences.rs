@@ -29,6 +29,7 @@ enum Kind<'a> {
     HistoryCapacity,
     HistoryRetention,
     WordList,
+    TrustedDirectories,
     EnvironmentWords,
     DelimitedEnvironment,
     ExternalEditor,
@@ -156,6 +157,15 @@ const SETTINGS: &[Setting<'static>] = &[
         legacy: "complete option-prefix",
         variable: None,
         kind: Kind::Enum(&["strict", "mixed"]),
+    },
+    Setting {
+        id: "completion.trusted-directories",
+        group: "completion",
+        label: "Trusted completion directories",
+        description: "Allow bundled executable-backed completion providers in these directories and their descendants. An empty list permits passive completion only.",
+        legacy: "config preferences",
+        variable: None,
+        kind: Kind::TrustedDirectories,
     },
     Setting {
         id: "history.private",
@@ -778,6 +788,7 @@ impl Setting<'_> {
         matches!(
             self.kind,
             Kind::WordList
+                | Kind::TrustedDirectories
                 | Kind::EnvironmentWords
                 | Kind::DelimitedEnvironment
                 | Kind::ExternalEditor
@@ -803,6 +814,7 @@ impl Setting<'_> {
             Kind::Binding(_, _) => "binding",
             Kind::Abbreviation(_) => "string",
             Kind::WordList
+            | Kind::TrustedDirectories
             | Kind::EnvironmentWords
             | Kind::DelimitedEnvironment
             | Kind::ExternalEditor => "words",
@@ -834,6 +846,7 @@ impl Setting<'_> {
             | Kind::Binding(_, _)
             | Kind::Abbreviation(_)
             | Kind::WordList
+            | Kind::TrustedDirectories
             | Kind::EnvironmentWords
             | Kind::DelimitedEnvironment
             | Kind::ExternalEditor => Vec::new(),
@@ -872,6 +885,15 @@ impl Setting<'_> {
                             words_value(&words)
                         }
                     });
+            }
+            Kind::TrustedDirectories => {
+                return words_value(
+                    &completions
+                        .trusted_directories()
+                        .iter()
+                        .map(|path| path.as_os_str().to_owned())
+                        .collect::<Vec<_>>(),
+                );
             }
             Kind::WordList | Kind::EnvironmentWords | Kind::ExternalEditor => {
                 return shell
@@ -973,6 +995,17 @@ impl Setting<'_> {
             }
             let words = value_words(value, self.id == "environment.ifs")
                 .map_err(|error| format!("{}: {error}", self.id))?;
+            if matches!(self.kind, Kind::TrustedDirectories)
+                && words.iter().any(|word| {
+                    let path = Path::new(word);
+                    !path.is_absolute()
+                        || path
+                            .components()
+                            .any(|component| matches!(component, std::path::Component::ParentDir))
+                })
+            {
+                return Err("trusted completion directories must be absolute paths".into());
+            }
             if matches!(self.kind, Kind::ExternalEditor)
                 && words.first().is_some_and(|word| word.is_empty())
             {
@@ -1009,6 +1042,7 @@ impl Setting<'_> {
             Kind::Bool => matches!(value, Value::Bool(_)),
             Kind::Binding(_, _) => unreachable!(),
             Kind::WordList
+            | Kind::TrustedDirectories
             | Kind::EnvironmentWords
             | Kind::DelimitedEnvironment
             | Kind::ExternalEditor => unreachable!(),
@@ -1039,6 +1073,7 @@ impl Setting<'_> {
             Kind::HistoryRetention => format!("a positive integer (at most {})", usize::MAX),
             Kind::Binding(_, _) => unreachable!(),
             Kind::WordList
+            | Kind::TrustedDirectories
             | Kind::EnvironmentWords
             | Kind::DelimitedEnvironment
             | Kind::ExternalEditor => unreachable!(),
@@ -1179,6 +1214,7 @@ impl Setting<'_> {
         };
         let value = match self.kind {
             Kind::WordList
+            | Kind::TrustedDirectories
             | Kind::EnvironmentWords
             | Kind::DelimitedEnvironment
             | Kind::ExternalEditor
@@ -1282,6 +1318,18 @@ impl Setting<'_> {
             "completion.matching" => completions.set_smart_matching(text(value) == Some("smart")),
             "completion.option-prefix" => {
                 completions.set_mixed_option_prefixes(text(value) == Some("mixed"))
+            }
+            "completion.trusted-directories" => {
+                let directories = if is_inherit(value) {
+                    Vec::new()
+                } else {
+                    value_words(value, false)
+                        .expect("validated trust list")
+                        .into_iter()
+                        .map(PathBuf::from)
+                        .collect()
+                };
+                completions.set_trusted_directories(directories);
             }
             _ => unreachable!("registered adapter"),
         }
@@ -1610,11 +1658,17 @@ impl Preferences {
                     true
                 }
                 None if setting.id == "appearance.theme" => value == string("workbench"),
+                None if setting.id == "completion.trusted-directories" => {
+                    value == Value::Vector(Vec::new())
+                }
                 None => value == string("strict"),
             };
             let resolved = if matches!(
                 setting.kind,
-                Kind::Binding(_, _) | Kind::ExternalEditor | Kind::WordList
+                Kind::Binding(_, _)
+                    | Kind::ExternalEditor
+                    | Kind::WordList
+                    | Kind::TrustedDirectories
             ) {
                 Some(setting.effective(
                     shell,
@@ -2098,6 +2152,42 @@ impl Preferences {
         if shell.has_isolated_bindings() {
             return Err("preferences require the parent interactive shell".into());
         }
+        let mut edits = edits.to_vec();
+        for edit in &mut edits {
+            match edit {
+                PreferenceEdit::Set(id, value, _) | PreferenceEdit::Try(id, value)
+                    if id == "completion.trusted-directories" =>
+                {
+                    if !is_inherit(value) {
+                        let words = value_words(value, false)?;
+                        let canonical = words
+                            .into_iter()
+                            .map(|word| {
+                                let path = PathBuf::from(word);
+                                if !path.is_absolute() {
+                                    return Err(
+                                        "trusted completion directories must be absolute paths"
+                                            .to_owned(),
+                                    );
+                                }
+                                let canonical = path
+                                    .canonicalize()
+                                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                                if !canonical.is_dir() {
+                                    return Err(format!(
+                                        "{}: expected a directory",
+                                        path.display()
+                                    ));
+                                }
+                                Ok(canonical.into_os_string())
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        *value = words_value(&canonical);
+                    }
+                }
+                _ => {}
+            }
+        }
         self.observe_direct(shell, themes, completions);
         let mut saved = Vec::new();
         let mut saved_ids = BTreeSet::new();
@@ -2105,7 +2195,7 @@ impl Preferences {
         let mut editor_values = Vec::new();
 
         // Every adapter is validated before applying any part of the batch.
-        for edit in edits {
+        for edit in &edits {
             let (id, value, expected) = match edit {
                 PreferenceEdit::Set(id, value, expected) => {
                     (id, Some(value), Some(expected.as_ref()))
@@ -2767,6 +2857,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn completion_trust_persists_canonical_directories_and_resets_to_empty() {
+        let mut fixture = Fixture::new();
+        let mut prefs = fixture.initialize("");
+        let trusted = fixture.directory.join("trusted");
+        let alias = fixture.directory.join("alias");
+        fs::create_dir(&trusted).unwrap();
+        std::os::unix::fs::symlink(&trusted, &alias).unwrap();
+        let id = "completion.trusted-directories";
+        let value = words_value(&[alias.into_os_string()]);
+        assert!(fixture.completions.trusted_directories().is_empty());
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Set(id.into(), value, None))
+            .unwrap();
+        let path = trusted.canonicalize().unwrap();
+        assert_eq!(fixture.completions.trusted_directories(), &[path.clone()]);
+        let source = fs::read_to_string(fixture.path()).unwrap();
+        let profile = parse_profile(source.as_bytes(), fixture.shell.dialect()).unwrap();
+        assert_eq!(
+            profile.values.get(id),
+            Some(&words_value(&[path.clone().into_os_string()]))
+        );
+        fixture.completions.set_trusted_directories(Vec::new());
+        let mut prefs = fixture.initialize(&source);
+        assert_eq!(fixture.completions.trusted_directories(), &[path]);
+        let previous = profile.values.get(id).cloned();
+        fixture
+            .edit(&mut prefs, PreferenceEdit::Reset(id.into(), previous))
+            .unwrap();
+        assert!(fixture.completions.trusted_directories().is_empty());
     }
 
     #[test]

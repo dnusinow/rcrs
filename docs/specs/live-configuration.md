@@ -295,6 +295,7 @@ the distinct runtime owners and their invalidation needs.
 | `editor.prefix-hints` | `rcrs_prefix_hints` | Update automatic prefix hints. |
 | `completion.matching` | `complete matching strict\|smart` | Use new matching rules and retire stale asynchronous results. |
 | `completion.option-prefix` | `complete option-prefix strict\|mixed` | Use new option filtering rules. |
+| `completion.trusted-directories` | `config set completion.trusted-directories DIR ...` | Canonical absolute directories whose descendants may run bundled executable-backed providers. Default empty; reset revokes trust. |
 | `history.private` | `rcrs_history_private` | Stop or resume recording subsequent submissions. Existing entries stay accessible. |
 | `navigation.autocd` | `rcrs_autocd` | Change directory shorthand behavior for subsequent commands. |
 

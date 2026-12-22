@@ -49,14 +49,17 @@ proposes personalized exercises. [Tutorial and coach setup](docs/tutorial.md)
 
 Interactive rcrs sets `$SHELL` to its executable path and exports it to
 child programs. The startup file can override that value. Noninteractive
-rcrs inherits `SHELL` from its caller.
+rcrs inherits `SHELL` from its caller. `rcrs --clean` skips the startup file
+and encoded environment functions, including inherited exit hooks. It still
+uses the caller's ordinary environment and permissions.
 
 See the [daily-driver trial guide](docs/specs/trial.md) to try rcrs alongside
 Zsh and check Ghostty integration.
 
 Interactive terminal sessions start with the compact `workbench` prompt. It shows the
-working directory and Git branch, and calls out failures, stopped jobs, and
-commands that take at least two seconds. Use `theme use rc` for the classic
+working directory and Git branch (read directly from repository metadata), and calls out failures, stopped jobs, and
+commands that take at least two seconds. Built-in themes leave worktree
+clean/dirty status unknown and omit status badges. Use `theme use rc` for the classic
 prompt, or start with `--rc-compat` to use it by default.
 
 Run `theme browse` in an interactive terminal. Press `/` to filter by name,
@@ -86,7 +89,7 @@ function.
 [sample rcrc](examples/rcrc) when the file is missing. The sample documents
 each setting with its default commented out. The file lives at
 `$XDG_CONFIG_HOME/rcrs/rc`, or at `~/.config/rcrs/rc` when
-`XDG_CONFIG_HOME` is unset or empty.
+`XDG_CONFIG_HOME` is unset, empty, or relative.
 
 Run `config` to open the preferences browser, or choose `preferences` from
 Alt-X to open it while editing a command. Press `/` to search and Enter
@@ -284,7 +287,9 @@ draft, for example `bind emacs alt-c editor pick-directory`.
 Bind `editor pick-provider FUNCTION` to supply your own results. The
 function receives a dictionary `$1` with `buffer`, `cursor` (a byte offset),
 `cwd`, and `query`. It runs again as the search changes and yields a list
-of dictionaries with `label`, `value`, and an optional `description`.
+of dictionaries with `label`, `value`, and an optional `description`. Values
+are quoted as literal arguments on insertion. Only register trusted providers,
+which receive your unsent command buffer.
 
 ```rc
 fn pick-environment {
@@ -309,15 +314,32 @@ theme preview ridgeline
 theme use ridgeline
 ```
 
-The [bundled rcrs completion scripts](src/completion/catalog/README.md) work
-without configuration. Try `git switch <Tab>` for
-branches, `git add <Tab>` for paths, or `ssh <Tab>` for local host aliases.
+The [bundled rcrs completion scripts](src/completion/catalog/README.md) provide
+static options, subcommands, paths, SSH host aliases, and static pytest markers
+without configuration. Bundled providers that run programs require a trusted
+working directory. Add the absolute directories you trust with the live
+preference below. This replaces the saved list; use `config browse completion.trusted-directories` to edit individual entries.
+
+```rc
+config set completion.trusted-directories ~/src/my-project ~/src/another-project
+config show completion.trusted-directories
+config reset completion.trusted-directories
+```
+
+The list is stored in your user rc's preferences block using canonical paths;
+each entry includes its descendants. In trusted directories, try `git switch <Tab>` for branches or `git add <Tab>` for repository paths. These probes may
+load project configuration, run helpers using your permissions, and contact
+services with your credentials. Trust only directories whose contents you trust.
+Git completion with explicit repository overrides such as `-C` uses static
+fallback.
 Press Ctrl-F in an open menu to filter by candidate name, group, or description.
 Enter inserts the selection and Escape closes the menu.
 
 The interactive `complete` builtin registers static values and trusted
 executable, Bash, or Zsh providers. User registrations take precedence for
-matching candidates. Try `complete static mytool -- start stop status`.
+matching candidates. Registered executable providers are an explicit grant of
+execution authority in every directory and receive the full draft. Try
+`complete static mytool -- start stop status`.
 
 By default, `-<Tab>` shows single-dash options and `--<Tab>` shows double-dash
 options. Run `complete option-prefix mixed` or put it in your rcrs config to

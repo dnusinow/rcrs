@@ -2,12 +2,13 @@ use super::Document;
 use rcrs::analysis::Options;
 use rcrs::core::Dialect;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 const MAX_SOURCE_BYTES: u64 = 512 * 1024;
 const MAX_FILES: usize = 64;
@@ -126,11 +127,34 @@ fn workspace_path(path: &Path) -> Option<PathBuf> {
 }
 
 fn read_text(path: &Path) -> Option<String> {
-    let file = fs::OpenOptions::new()
+    // The caller has already resolved the path and checked workspace roots.
+    // Walk the resulting absolute path through directory descriptors so a
+    // concurrent symlink replacement cannot redirect a later open.
+    let mut parts = path.components().peekable();
+    if parts.next()? != Component::RootDir {
+        return None;
+    }
+    let mut file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open("/")
         .ok()?;
+    while let Some(component) = parts.next() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        let name = CString::new(name.as_bytes()).ok()?;
+        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOFOLLOW;
+        if parts.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        let descriptor = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+        if descriptor < 0 {
+            return None;
+        }
+        // A successful openat returns a new descriptor owned by this File.
+        file = unsafe { fs::File::from_raw_fd(descriptor) };
+    }
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -201,4 +225,34 @@ pub(super) fn roots(params: &serde_json::Value) -> Vec<PathBuf> {
         .filter_map(|path| path.canonicalize().ok())
         .filter(|path| path.is_dir())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_source_open_rejects_replaced_directory_components() {
+        let root = std::env::temp_dir().join(format!("rcrs-source-open-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let directory = root.join("directory");
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir(&directory).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(directory.join("file.rc"), "echo original").unwrap();
+        fs::write(elsewhere.join("file.rc"), "echo elsewhere").unwrap();
+        let path = directory.join("file.rc").canonicalize().unwrap();
+        assert_eq!(read_text(&path).as_deref(), Some("echo original"));
+        fs::rename(&directory, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &directory).unwrap();
+        assert_eq!(read_text(&path), None);
+    }
 }

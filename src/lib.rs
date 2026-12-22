@@ -5,5 +5,6 @@ pub mod data;
 pub mod editor;
 pub mod help_catalog;
 pub mod history;
+mod inspection;
 pub mod jobs;
 pub mod themes;

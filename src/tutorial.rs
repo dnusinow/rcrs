@@ -255,6 +255,7 @@ impl<W: Write> Tutorial<W> {
                 "Personalized practice  ·  :lesson returns to the course",
             )?;
             self.view.inspect("Your turn", &drill.goal)?;
+            self.view.paragraph("Review the suggested code before submitting it. Practice commands use your normal account permissions.")?;
             return self.view.line(COMMANDS);
         }
         let progress = self.progress(track);
@@ -271,7 +272,7 @@ impl<W: Write> Tutorial<W> {
         self.view.inspect("Example", lesson.example)?;
         self.view.label("Your turn")?;
         self.view.paragraph(lesson.goal)?;
-        self.view.paragraph("Type a practice command and press Enter. Each attempt starts in a fresh practice directory. Use :begin and :run for a block of several commands.")?;
+        self.view.paragraph("Type a practice command and press Enter. Each attempt starts in a fresh practice directory and uses your normal account permissions. Use :begin and :run for a block of several commands.")?;
         self.view.line(COMMANDS)?;
         if self.coach.is_some() {
             self.view
@@ -375,7 +376,13 @@ impl<W: Write> Tutorial<W> {
             run_process(
                 Command::new(executable)
                     .current_dir(&dir.0)
-                    .args(["--dialect=plan9port", "--structured-data", "-p", "-c", text])
+                    .args([
+                        "--dialect=plan9port",
+                        "--structured-data",
+                        "--clean",
+                        "-c",
+                        text,
+                    ])
                     .env("LC_ALL", "C"),
                 &[],
                 Duration::from_secs(6),
@@ -474,7 +481,10 @@ impl<W: Write> Tutorial<W> {
             prompt.push_str("Write a short rcrs code example and explain how to use it.\n");
         }
         prompt.push_str(&format!("REQUEST: {kind}\n{question}\n"));
-        self.view.label("Asking the coach…")?;
+        self.view.label(&format!(
+            "Sending lesson context and your request to {}…",
+            coach.destination()
+        ))?;
         self.view.flush()?;
         let result = PracticeDir::new()
             .map_err(|error| error.to_string())

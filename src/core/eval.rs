@@ -97,6 +97,7 @@ pub struct Shell {
     vars: HashMap<Bytes, Values>,
     functions: HashMap<Bytes, Command>,
     invalid_functions: HashSet<Bytes>,
+    external_commands_allowed: bool,
     flags: HashSet<u8>,
     inherited_ifs: bool,
     legacy_substitution: bool,
@@ -130,10 +131,38 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(dialect: Dialect, argv0: OsString, args: Vec<OsString>) -> Self {
+        Self::with_environment(dialect, argv0, args, true)
+    }
+
+    /// Import data variables but ignore encoded function definitions.
+    pub fn without_imported_functions(
+        dialect: Dialect,
+        argv0: OsString,
+        args: Vec<OsString>,
+    ) -> Self {
+        Self::with_environment(dialect, argv0, args, false)
+    }
+
+    fn with_environment(
+        dialect: Dialect,
+        argv0: OsString,
+        args: Vec<OsString>,
+        import_functions: bool,
+    ) -> Self {
         let mut vars = HashMap::new();
         let mut functions = HashMap::new();
         let mut invalid_functions = HashSet::new();
         for (key, value) in std::env::vars_os() {
+            if !import_functions
+                && [Dialect::Plan9Port, Dialect::Rakitzis]
+                    .iter()
+                    .any(|dialect| {
+                        environment::decode_name(key.as_bytes(), *dialect)
+                            .starts_with(environment::function_prefix(*dialect))
+                    })
+            {
+                continue;
+            }
             let name = environment::decode_name(key.as_bytes(), dialect);
             if let Some(name) = name.strip_prefix(environment::function_prefix(dialect)) {
                 let raw = [b"fn _imported ".as_slice(), value.as_bytes()].concat();
@@ -206,6 +235,7 @@ impl Shell {
             vars,
             functions,
             invalid_functions,
+            external_commands_allowed: true,
             flags: HashSet::new(),
             inherited_ifs,
             legacy_substitution: false,
@@ -253,9 +283,9 @@ impl Shell {
         self.source_filter = Some(Box::new(filter));
     }
 
-    pub(crate) fn discard_imported_functions(&mut self) {
-        self.functions.clear();
-        self.invalid_functions.clear();
+    /// Keep a host-owned evaluator on its registered builtin execution path.
+    pub(crate) fn deny_external_commands(&mut self) {
+        self.external_commands_allowed = false;
     }
 
     pub(crate) fn set_words(&mut self, name: &[u8], values: Vec<OsString>) {
@@ -1529,7 +1559,15 @@ impl Shell {
             .checked_add(1)
             .ok_or_else(|| Error::eval("descriptor too large"))?;
         for (redirect, word) in redirects {
-            let initial = process::duplicate_above(redirect.fd, minimum)?;
+            let flags = process::descriptor_flags(redirect.fd)?;
+            let initial = match flags {
+                Some(flags) => Some((
+                    process::duplicate_above(redirect.fd, minimum)?
+                        .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?,
+                    flags,
+                )),
+                None => None,
+            };
             saved.0.push((redirect.fd, initial));
             match redirect.kind {
                 RedirectKind::Close => process::close_fd(redirect.fd),
@@ -1579,7 +1617,10 @@ impl Shell {
                                         .split(" (os error ")
                                         .next()
                                         .unwrap_or(&diagnostic);
-                                    Error::eval(format!("{}: can't open: {reason}", path.display()))
+                                    Error::eval(format!(
+                                        "{}: can't open: {reason}",
+                                        super::display_text(path.as_os_str().as_bytes())
+                                    ))
                                 } else {
                                     error.into()
                                 }
@@ -1909,6 +1950,11 @@ impl Shell {
     }
 
     fn external(&mut self, command: &[u8], args: &[Bytes], replace: bool) -> Result<(), Error> {
+        if !self.external_commands_allowed {
+            return Err(Error::eval(
+                "external commands are unavailable in this evaluator",
+            ));
+        }
         let paths = self.paths(command);
         for path in paths {
             let mut child = std::process::Command::new(&path);
@@ -1984,7 +2030,7 @@ impl Shell {
                 Err(error) => return Err(error.into()),
             }
         }
-        let command = String::from_utf8_lossy(command);
+        let command = super::display_text(command);
         if self.dialect == Dialect::Plan9Port {
             eprintln!("{command}: No such file or directory");
             self.set_status(1);
@@ -2035,7 +2081,7 @@ impl Shell {
                     break;
                 }
                 if flag[1..].iter().any(|byte| !b"sfvpb".contains(byte)) {
-                    eprintln!("whatis: bad option: {}", String::from_utf8_lossy(flag));
+                    eprintln!("whatis: bad option: {}", super::display_text(flag));
                     self.set_status(1);
                     return Ok(());
                 }
@@ -2122,7 +2168,7 @@ impl Shell {
                 found = true;
             }
             if !found {
-                eprintln!("{} not found", String::from_utf8_lossy(name));
+                eprintln!("{} not found", super::display_text(name));
                 status = 1;
             }
         }
@@ -2570,7 +2616,7 @@ fn temp_content(bytes: &[u8]) -> io::Result<File> {
     }
 }
 
-struct RestoreFds(Vec<(i32, Option<OwnedFd>)>);
+struct RestoreFds(Vec<(i32, Option<(OwnedFd, i32)>)>);
 
 impl RestoreFds {
     fn commit(&mut self) {
@@ -2581,8 +2627,10 @@ impl RestoreFds {
 impl Drop for RestoreFds {
     fn drop(&mut self) {
         for (fd, saved) in self.0.drain(..).rev() {
-            if let Some(saved) = saved {
-                let _ = process::replace(saved.as_raw_fd(), fd);
+            if let Some((saved, flags)) = saved {
+                if process::replace(saved.as_raw_fd(), fd).is_ok() {
+                    let _ = process::set_descriptor_flags(fd, flags);
+                }
             } else {
                 process::close_fd(fd);
             }

@@ -29,12 +29,7 @@ fn pytest-options {
 }
 
 fn pytest-markers {
-    for (line in words{comp-run line pytest --markers}) {
-        marker=words{comp-first-field $line}
-        marker=words{comp-drop-prefix '@pytest.mark.' $marker}
-        marker=words{comp-drop-suffix ':' $marker}
-        if (! ~ $marker '') comp-item $marker markers 'pytest marker' space
-    }
+    for (marker in words{comp-pytest-markers}) comp-item $marker markers 'pytest marker' space
 }
 
 pending=''
@@ -48,7 +43,7 @@ for (arg in $comp_args) {
         continue
     }
     switch ($arg) {
-    case -m --markers
+    case -m
         pending=marker
     case -k -c --confcutdir --deselect --ignore --ignore-glob --import-mode \
         --junitxml --maxfail --override-ini --rootdir --tb

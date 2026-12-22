@@ -34,7 +34,19 @@ pub(super) fn close_fd(fd: RawFd) {
 }
 
 pub(super) fn make_inheritable(fd: RawFd) -> io::Result<()> {
-    result(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }).map(|_| ())
+    set_descriptor_flags(fd, 0)
+}
+
+pub(super) fn descriptor_flags(fd: RawFd) -> io::Result<Option<i32>> {
+    match result(unsafe { libc::fcntl(fd, libc::F_GETFD) }) {
+        Ok(flags) => Ok(Some(flags)),
+        Err(err) if err.raw_os_error() == Some(libc::EBADF) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+pub(super) fn set_descriptor_flags(fd: RawFd, flags: i32) -> io::Result<()> {
+    result(unsafe { libc::fcntl(fd, libc::F_SETFD, flags) }).map(|_| ())
 }
 
 pub(super) fn duplicate_above(fd: RawFd, minimum: RawFd) -> io::Result<Option<OwnedFd>> {

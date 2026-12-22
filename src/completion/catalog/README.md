@@ -22,7 +22,7 @@ deduplication, and quoting on insertion.
 Dynamic providers can use `words{comp-run line PROGRAM ARG ...}` or
 `words{comp-run nul PROGRAM ARG ...}` for bounded subprocess output. The
 process runs in the request's working directory and uses its command search
-path. `comp-paths` offers local path completions. `comp-ssh-config` reads
+path, only if the current directory is covered by `completion.trusted-directories`. Trusted tool probes may use credentials and load project configuration. `comp-paths` offers local path completions. `comp-ssh-config` reads
 OpenSSH `Host` operands and expands `Include` files. `comp-json-field` extracts
 values from bounded JSON command output, while `comp-json-keys` completes the
 keys of a top-level JSON object. `comp-json-keys-at` does the same for a nested
@@ -98,7 +98,7 @@ catalog and native command/path sources.
 | uv | [uv shell completion](https://docs.astral.sh/uv/getting-started/installation/#shell-autocompletion), [uv CLI](https://docs.astral.sh/uv/reference/cli/) | Astral MIT/Apache-2.0; the port follows uv's generated command tree. |
 | IPython | [IPython command line](https://ipython.readthedocs.io/en/stable/interactive/tutorial.html), [IPython options](https://ipython.readthedocs.io/en/stable/config/options/index.html) | BSD-3-Clause |
 | Jupyter | [Jupyter command](https://docs.jupyter.org/en/stable/use/jupyter-command.html), [Notebook](https://jupyter-notebook.readthedocs.io/en/stable/config.html), [JupyterLab](https://jupyterlab.readthedocs.io/en/stable/user/directories.html) | Jupyter project BSD-3-Clause; kernelspec queries are local. |
-| pytest | [Command-line reference](https://docs.pytest.org/en/stable/reference/reference.html), [Bash completion](https://pytest.org/en/8.1.x/how-to/bash-completion.html) | MIT; marker discovery is local and bounded. |
+| pytest | [Command-line reference](https://docs.pytest.org/en/stable/reference/reference.html), [Bash completion](https://pytest.org/en/8.1.x/how-to/bash-completion.html) | MIT; marker discovery reads static project configuration and runs no pytest process. |
 | Poetry | [Shell completion](https://python-poetry.org/docs/_index/#oh-my-zsh), [CLI](https://python-poetry.org/docs/cli/) | MIT |
 | pipx | [CLI reference](https://pipx.pypa.io/stable/docs/), [source](https://github.com/pypa/pipx) | MIT |
 | Conda and Mamba | [Conda commands](https://docs.conda.io/projects/conda/en/latest/commands.html), [Mamba](https://mamba.readthedocs.io/en/latest/user_guide/mamba.html) | BSD-3-Clause / BSD-3-Clause |

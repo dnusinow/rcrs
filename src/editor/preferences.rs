@@ -451,7 +451,7 @@ impl Pending {
             }
         } else if matches!(
             row.id.as_str(),
-            "appearance.prompt" | "editor.external-command"
+            "appearance.prompt" | "editor.external-command" | "completion.trusted-directories"
         ) || row.id.starts_with("environment.")
         {
             let configured = row.local.as_ref().or(row.saved.as_ref());

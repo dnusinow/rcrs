@@ -58,7 +58,7 @@ for (arg in $comp_args) {
             exit 0
         case -- --init --lsp --help -h --version
             exit 0
-        case --rc-compat --structured-data '--dialect='*
+        case --rc-compat --structured-data --clean '--dialect='*
         case --*
             exit 0
         case -*c*
@@ -85,6 +85,7 @@ case ''
         comp-item --lsp options 'Start the language server over stdio' space
         comp-item --rc-compat options 'Disable structured data extensions' space
         comp-item --structured-data options 'Enable structured data extensions' space
+        comp-item --clean options 'Skip startup and imported environment functions' space
         comp-item -c options 'Execute a command string' space
         comp-item -i options 'Run interactively' space
         comp-item -I options 'Disable interactive mode' space

@@ -7,16 +7,20 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const STARTER: &str = include_str!("../examples/rcrc");
 
 pub(crate) fn path() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
-        .filter(|path| !path.is_empty())
+        .filter(|path| Path::new(path).is_absolute())
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|home| Path::new(home).is_absolute())
+                .map(|home| PathBuf::from(home).join(".config"))
+        })
         .map(|dir| dir.join("rcrs/rc"))
 }
 
@@ -161,10 +165,17 @@ pub(crate) fn read_source(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected an rc file",
+        ));
+    }
+    if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "expected an owned rc file protected from group and other writes",
         ));
     }
     let mut source = Vec::new();

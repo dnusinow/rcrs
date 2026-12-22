@@ -170,3 +170,35 @@ Publish a security policy documenting supported trust assumptions, the role of O
 4. Track storage, process and LSP hardening (S7-08–S7-10) against explicit identity and resource invariants. Publish security reporting guidance (S7-11).
 
 No source changes, live user configuration changes or live provider requests were made. This targeted review does not establish exhaustive security coverage.
+
+## Security revision follow-up
+
+The first implementation pass addresses the two release blockers and makes
+bundled executable-backed completion an explicit per-directory grant. Configure
+`completion.trusted-directories` through the existing live preferences system.
+Explicit edits canonicalize absolute paths before saving. Each entry covers its
+canonical descendants. Git prompt branches and pytest markers are passive even
+in trusted directories. Prompt dirty-state indicators are omitted because
+worktree state is unknown. Registered custom providers and user-selected
+external themes retain their documented execution authority.
+
+Additional changes include `--clean` startup without encoded environment
+functions, absolute XDG configuration paths, profile ownership and write-mode
+checks, escaped lookup/redirection diagnostics, private regular single-link
+history files, descriptor flag restoration, parser complexity bounds and
+workspace source opens through no-follow directory descriptors. Tutorial practice
+uses clean invocation, and the UI identifies the coach destination and normal
+account permissions.
+
+**Correction to S7-07:** The provider's `value` is carried as data through
+`provider_choices`; `src/editor/picker.rs` quotes it as a literal argument at
+acceptance. The existing `picker_function_gets_the_query_and_inserts_data_without_running_it`
+PTY test demonstrates that shell metacharacters remain literal. The concern
+about raw picker insertion is therefore resolved by the existing implementation.
+
+Further security work includes auditing the rest of shell-owned display paths,
+explicit external callback and helper environment minimization, verifying
+provider CLI capability versions, descendant cancellation and aggregate resource
+budgets, strengthening storage-directory identity checks, and cross-platform
+verification. A fresh dependency advisory review and a public vulnerability
+reporting policy are separate release tasks.

@@ -1014,15 +1014,12 @@ impl Parser<'_> {
         }
     }
 
-    fn analyzed_depth<T>(
+    fn bounded_depth<T>(
         &mut self,
         parse: impl FnOnce(&mut Self) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        if self.recovery.is_none() {
-            return parse(self);
-        }
         if self.depth >= 128 {
-            return Err(self.error("analysis nesting limit exceeded"));
+            return Err(self.error("syntax nesting limit exceeded"));
         }
         self.depth += 1;
         let result = parse(self);
@@ -1031,7 +1028,7 @@ impl Parser<'_> {
     }
 
     fn command(&mut self, min: u8) -> Result<Command, Error> {
-        self.analyzed_depth(|parser| parser.command_inner(min))
+        self.bounded_depth(|parser| parser.command_inner(min))
     }
 
     fn command_inner(&mut self, min: u8) -> Result<Command, Error> {
@@ -1047,11 +1044,9 @@ impl Parser<'_> {
             if priority < min {
                 break;
             }
-            if self.recovery.is_some() {
-                operators += 1;
-                if operators > 128 {
-                    return Err(self.error("analysis operator chain limit exceeded"));
-                }
+            operators += 1;
+            if operators > 128 {
+                return Err(self.error("syntax operator chain limit exceeded"));
             }
             let operator_span = self.span();
             self.index += 1;
@@ -1375,7 +1370,7 @@ impl Parser<'_> {
     }
 
     fn word(&mut self) -> Result<Word, Error> {
-        self.analyzed_depth(Self::word_inner)
+        self.bounded_depth(Self::word_inner)
     }
 
     fn word_inner(&mut self) -> Result<Word, Error> {
@@ -1410,11 +1405,9 @@ impl Parser<'_> {
             {
                 break;
             }
-            if self.recovery.is_some() {
-                parts += 1;
-                if parts > 128 {
-                    return Err(self.error("analysis concatenation limit exceeded"));
-                }
+            parts += 1;
+            if parts > 128 {
+                return Err(self.error("syntax concatenation limit exceeded"));
             }
             word = concatenate(word, self.atom(true)?);
         }
@@ -1422,7 +1415,7 @@ impl Parser<'_> {
     }
 
     fn atom(&mut self, value_position: bool) -> Result<Word, Error> {
-        self.analyzed_depth(|parser| parser.atom_inner(value_position))
+        self.bounded_depth(|parser| parser.atom_inner(value_position))
     }
 
     fn atom_inner(&mut self, value_position: bool) -> Result<Word, Error> {

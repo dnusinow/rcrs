@@ -65,6 +65,19 @@ fn stores_multiline_source_exactly_and_skips_empty_or_private_commands() {
 }
 
 #[test]
+fn rejects_hardlinked_history_without_altering_the_other_file() {
+    let dir = TempDir::new();
+    let path = dir.history();
+    let other = dir.0.join("other-file");
+    fs::write(&other, b"unchanged").unwrap();
+    fs::hard_link(&other, &path).unwrap();
+    let mut history = on_disk(&path, 10);
+    assert!(history.refresh().is_err());
+    assert!(on_disk(&path, 10).record(b"echo new").is_err());
+    assert_eq!(fs::read(&other).unwrap(), b"unchanged");
+}
+
+#[test]
 fn survives_restart_and_recovers_an_incomplete_final_append() {
     let dir = TempDir::new();
     let path = dir.history();

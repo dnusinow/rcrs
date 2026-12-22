@@ -18,6 +18,17 @@ A definition includes flags, descriptions, option values, subcommands, and
 the contexts that need dynamic data. Track the source revision, license, and
 tested workflows for each port. [Fish completion definitions](https://fishshell.com/docs/current/cmds/complete.html) · [Zsh completion system](https://zsh.sourceforge.io/Doc/Release/Completion-System.html)
 
+Bundled subprocess-backed providers require explicit directory trust through
+`completion.trusted-directories`. The default is an empty list. The preference
+stores canonical absolute directory paths in the user profile, and authorizes
+each directory and its descendants using the canonical current working directory.
+User-registered executable/Bash/Zsh providers are individually trusted extensions
+that can run in any directory. Static metadata and passive local reads remain
+available everywhere. Pytest marker discovery uses static configuration files;
+plugins and `conftest.py` are never loaded by the bundled marker provider.
+Git repository-override arguments such as `-C` and `--git-dir` use static
+fallback rather than extending authority from the current directory.
+
 Write the [bundled definitions](../../src/completion/catalog/README.md) in
 rcrs. Keep flags, descriptions, and decisions about which candidates to
 offer in the scripts. The host supplies parsed request fields, bounded

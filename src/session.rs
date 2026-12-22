@@ -28,8 +28,8 @@ use rcrs::editor::{
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{
-    ColorCapability, EditorMode, FunctionRequest, GitPoll, GitRequest, GitWorker, PromptContext,
-    Slot, Theme, ThemeAction, ThemeManager, ansi, display_text,
+    ColorCapability, EditorMode, FunctionRequest, PromptContext, Slot, Theme, ThemeAction,
+    ThemeManager, ansi, display_text, git_branch,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -322,16 +322,12 @@ impl Session {
                     }
                 }
                 Ok(ThemeAction::Preview(name)) => {
-                    let (theme, generation) = {
-                        let themes = registry.borrow();
-                        (themes.get(&name).cloned(), themes.generation())
-                    };
+                    let theme = registry.borrow().get(&name).cloned();
                     match theme {
                         Some(theme) => preview_theme(
                             shell,
                             &name,
                             &theme,
-                            generation,
                             last_duration.get(),
                             colors.capability,
                             colors.no_color,
@@ -373,13 +369,7 @@ impl Session {
     }
 
     pub fn startup(&self, shell: &mut Shell) {
-        let path = crate::config::path().map(|path| {
-            if path.is_absolute() {
-                path
-            } else {
-                env::current_dir().unwrap_or_default().join(path)
-            }
-        });
+        let path = crate::config::path();
         if let Some(active) = path.clone() {
             shell.set_source_filter(move |path, source, dialect| {
                 let same_file = path == active
@@ -851,8 +841,6 @@ struct EditSession<'a> {
     terminal: &'a TerminalIntegration,
     context: PromptContext,
     semantic_prompt: bool,
-    git: GitWorker,
-    generation: u64,
     status_words: Vec<OsString>,
     captures: HashMap<FunctionRequest, Capture>,
     picker_capture: Option<(Capture, Range<usize>)>,
@@ -876,17 +864,6 @@ impl<'a> EditSession<'a> {
     ) -> Self {
         let context = prompt_context(shell, status, session.previous_duration.get());
         let appearance = session.appearance(shell);
-        let mut git = GitWorker::new();
-        let themes = session.themes.borrow();
-        let generation = themes.generation();
-        if themes.active().needs_git() {
-            git.start(GitRequest {
-                cwd: context.cwd.clone(),
-                theme_generation: generation,
-                prompt_generation: 0,
-            });
-        }
-        drop(themes);
         Self {
             session,
             shell,
@@ -895,8 +872,6 @@ impl<'a> EditSession<'a> {
             terminal,
             context,
             semantic_prompt: false,
-            git,
-            generation,
             status_words,
             captures: HashMap::new(),
             picker_capture: None,
@@ -913,19 +888,11 @@ impl<'a> EditSession<'a> {
     fn refresh_directory(&mut self) -> io::Result<()> {
         self.prompt_open(false);
         self.program = Evaluation::default();
-        self.git = GitWorker::new();
         self.context = prompt_context(
             self.shell,
             self.context.status,
             self.session.previous_duration.get(),
         );
-        if self.session.themes.borrow().active().needs_git() {
-            self.git.start(GitRequest {
-                cwd: self.context.cwd.clone(),
-                theme_generation: self.generation,
-                prompt_generation: 0,
-            });
-        }
         if self.semantic_prompt {
             self.terminal
                 .report_directory(&mut io::stderr().lock(), &self.context.cwd)?;
@@ -951,16 +918,7 @@ impl<'a> EditSession<'a> {
         self.program = Evaluation::default();
         self.captures.clear();
         self.results.clear();
-        self.git = GitWorker::new();
-        let themes = self.session.themes.borrow();
-        self.generation = themes.generation();
-        if themes.active().needs_git() {
-            self.git.start(GitRequest {
-                cwd: self.context.cwd.clone(),
-                theme_generation: self.generation,
-                prompt_generation: 0,
-            });
-        }
+        self.context.git = git_branch(&self.context.cwd);
     }
 
     fn render(&mut self, slot: Slot) -> String {
@@ -1067,7 +1025,11 @@ impl Hooks for EditSession<'_> {
     fn refresh_preferences(&mut self) -> bool {
         let completion_modes = |session: &Session| {
             let registry = session.completions.borrow();
-            (registry.smart_matching(), registry.mixed_option_prefixes())
+            (
+                registry.smart_matching(),
+                registry.mixed_option_prefixes(),
+                registry.trusted_directories().to_vec(),
+            )
         };
         let before_modes = completion_modes(self.session);
         let before_keymap = self.active_keymap();
@@ -1265,7 +1227,6 @@ impl Hooks for EditSession<'_> {
         self.captures.clear();
         self.results.clear();
         self.program = Evaluation::default();
-        self.git = GitWorker::new();
         if self.semantic_prompt {
             self.terminal.command_start(&mut io::stderr().lock())?;
         }
@@ -1294,16 +1255,6 @@ impl Hooks for EditSession<'_> {
         self.context = context;
         self.status_words = self.shell.variable(b"status").unwrap_or_default();
         self.appearance = self.session.appearance(self.shell);
-        let themes = self.session.themes.borrow();
-        self.generation = themes.generation();
-        if themes.active().needs_git() && !self.shell.exited() {
-            self.git.start(GitRequest {
-                cwd: self.context.cwd.clone(),
-                theme_generation: self.generation,
-                prompt_generation: 0,
-            });
-        }
-        drop(themes);
         if self.semantic_prompt {
             let mut output = io::stderr().lock();
             self.terminal.command_end(&mut output, status)?;
@@ -1793,12 +1744,6 @@ impl Hooks for EditSession<'_> {
     }
 
     fn prompt(&mut self, continuation: bool, mode: Mode) -> Prompt {
-        if let GitPoll::Ready(request, data) = self.git.poll()
-            && request.theme_generation == self.generation
-            && request.cwd == self.context.cwd
-        {
-            self.context.git = data;
-        }
         self.context.mode = match mode {
             Mode::Emacs => None,
             Mode::ViInsert => Some(EditorMode::Insert),
@@ -1833,7 +1778,6 @@ fn preview_theme(
     shell: &mut Shell,
     name: &str,
     theme: &Theme,
-    generation: u64,
     duration: Option<Duration>,
     color: ColorCapability,
     no_color: bool,
@@ -1873,24 +1817,6 @@ fn preview_theme(
         .map(|&(_, slot)| slot)
         .filter(|&slot| !result.is_some_and(|value| value.overrides(slot)))
         .collect::<Vec<_>>();
-    if fallback_slots
-        .iter()
-        .any(|&slot| theme.slot_needs_git(slot))
-    {
-        let mut worker = GitWorker::new();
-        worker.start(GitRequest {
-            cwd: context.cwd.clone(),
-            theme_generation: generation,
-            prompt_generation: 0,
-        });
-        context.git = loop {
-            match worker.poll() {
-                GitPoll::Ready(_, data) => break data,
-                GitPoll::Idle => break None,
-                GitPoll::Pending => std::thread::sleep(Duration::from_millis(5)),
-            }
-        };
-    }
     let requests: HashSet<_> = fallback_slots
         .into_iter()
         .flat_map(|slot| theme.requests(slot, &context))
@@ -1979,8 +1905,10 @@ fn history_persistence(shell: &Shell) -> bool {
 
 fn prompt_context(shell: &Shell, status: i32, duration: Option<Duration>) -> PromptContext {
     let prompt = prompt_words(shell);
+    let cwd = env::current_dir().unwrap_or_default();
     PromptContext {
-        cwd: env::current_dir().unwrap_or_default(),
+        git: git_branch(&cwd),
+        cwd,
         home: shell
             .variable(b"home")
             .and_then(|words| words.into_iter().next())

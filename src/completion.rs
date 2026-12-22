@@ -400,6 +400,7 @@ pub struct Registry {
     external: BTreeMap<Vec<String>, Provider>,
     mixed_option_prefixes: bool,
     smart_matching: bool,
+    trusted_directories: Vec<PathBuf>,
 }
 
 impl Registry {
@@ -417,6 +418,26 @@ impl Registry {
 
     pub fn set_mixed_option_prefixes(&mut self, mixed: bool) {
         self.mixed_option_prefixes = mixed;
+    }
+
+    pub fn trusted_directories(&self) -> &[PathBuf] {
+        &self.trusted_directories
+    }
+
+    /// Trust entries are canonical absolute paths from the user's preferences.
+    pub fn set_trusted_directories(&mut self, directories: Vec<PathBuf>) {
+        self.trusted_directories = directories;
+    }
+
+    fn directory_trusted(&self, cwd: &Path) -> bool {
+        if self.trusted_directories.is_empty() {
+            return false;
+        }
+        cwd.canonicalize().is_ok_and(|cwd| {
+            self.trusted_directories
+                .iter()
+                .any(|root| root.is_absolute() && cwd.starts_with(root))
+        })
     }
 
     pub fn register(
@@ -644,7 +665,8 @@ impl Registry {
         }
         let mut fallback = !bounded_argument;
         if matches.is_empty() && ctx.position == Position::Argument && !bounded_argument {
-            let output = catalog::candidates(&ctx, env, home_path, allow_dynamic);
+            let allow_external = allow_dynamic && self.directory_trusted(&env.cwd);
+            let output = catalog::candidates(&ctx, env, home_path, allow_dynamic, allow_external);
             self.collect(output.candidates, &ctx, &mut matches);
             fallback = output.fallback;
             if !matches.is_empty()

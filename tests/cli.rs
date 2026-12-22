@@ -59,6 +59,78 @@ fn initializes_an_rc_file_and_preserves_user_edits() {
 }
 
 #[test]
+fn clean_invocation_ignores_environment_functions_in_both_dialects() {
+    for (dialect, function) in [("plan9port", "fn#sigexit"), ("rakitzis", "fn_sigexit")] {
+        let run = |clean: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env(function, "{ echo EXIT-HOOK }");
+            command.args(["--dialect", dialect, "--structured-data"]);
+            if clean {
+                command.arg("--clean");
+            }
+            command.args(["-p", "-c", "echo body"]).output().unwrap()
+        };
+        let inherited = run(false);
+        assert!(inherited.status.success(), "{inherited:?}");
+        assert_eq!(inherited.stdout, b"body\nEXIT-HOOK\n");
+        let clean = run(true);
+        assert!(clean.status.success(), "{clean:?}");
+        assert_eq!(clean.stdout, b"body\n");
+    }
+}
+
+#[test]
+fn relative_xdg_configuration_uses_the_absolute_home_fallback() {
+    let root = std::env::temp_dir().join(format!("rcrs-relative-config-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .current_dir(&root)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", "relative-config")
+        .arg("--init")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(home.join(".config/rcrs/rc").is_file());
+    assert!(!root.join("relative-config").exists());
+}
+
+#[test]
+fn shell_owned_lookup_and_redirection_diagnostics_escape_control_bytes() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--clean",
+            "-c",
+            "'/nonexistent-rcrs-diagnostic-\x1b'; echo hello >'/nonexistent-rcrs-dir/\x1b'",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!output.stderr.contains(&27));
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        diagnostic.contains("nonexistent-rcrs-diagnostic-\\x1b"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("nonexistent-rcrs-dir/\\x1b"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn checks_source_without_running_it() {
     use std::io::Write;
     use std::process::Stdio;
@@ -93,6 +165,20 @@ fn checks_source_without_running_it() {
     let result = invalid.wait_with_output().unwrap();
     assert!(!result.status.success());
     assert!(!result.stderr.is_empty());
+}
+
+#[test]
+fn strict_syntax_checks_limit_deep_nesting() {
+    let source = format!("{} echo okay {}", "{ ".repeat(160), " }".repeat(160));
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--clean", "-n", "-c", &source])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("nesting limit"),
+        "{output:?}"
+    );
 }
 
 #[test]

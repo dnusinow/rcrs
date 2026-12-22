@@ -93,6 +93,7 @@ fn git-options {
 }
 
 fn git-refs {
+    if (! ~ $#repository 0) return
     groups=(refs/heads refs/remotes)
     if (~ $1 all) groups=($_groups refs/tags)
     prefix=words{comp-glob-prefix $comp_prefix}
@@ -121,10 +122,12 @@ fn git-refs {
 }
 
 fn git-remotes {
+    if (! ~ $#repository 0) return
     comp-group remotes words{comp-run line git $_repository remote}
 }
 
 fn git-paths {
+    if (! ~ $#repository 0) return
     prefix=words{comp-drop-prefix ./ $comp_prefix}
     dot=''
     if (~ $comp_prefix ./*) dot=./
@@ -141,6 +144,8 @@ fn git-paths {
 }
 
 comp_env=('GIT_OPTIONAL_LOCKS=0' 'GIT_TERMINAL_PROMPT=0')
+# Repository override operands can select another, untrusted directory.
+# Keep static options for these commands and omit repository-specific probes.
 repository=()
 args=$comp_args
 while (~ $args(1) -*) {

@@ -49,7 +49,7 @@ directory, environment, shell state, or external commands.
   list and preview each theme using the shell context captured when the
   picker opened. Enter selects it for this session. Escape or Ctrl-C keeps the
   active theme. The preview shows the primary, right, and continuation
-  prompts as space permits. Git and prompt function previews use the same
+  prompts as space permits. Git previews share the live prompt context. Prompt function previews use the same
   asynchronous workers and limits as the live prompt.
 - Press `/` in the picker for incremental search. Match each
   space-separated fragment anywhere in a theme name, ignoring case. Keep
@@ -173,7 +173,7 @@ concatenated in declaration order, including the spaces the author supplies.
 | `mode` | `INSERT` or `NORMAL` for the initial vi keymap. Empty in Emacs mode. |
 | `jobs` | Count of running and stopped background jobs, including stopped foreground jobs that have returned control to the shell. Empty when the count is zero. |
 | `stopped_jobs` | Count of stopped jobs, including stopped foreground jobs that have returned control to the shell. Empty when the count is zero. |
-| `git` | Branch shorthand, or the first eight hexadecimal digits of the commit when detached. Append `*` for staged or unstaged tracked changes. Untracked files are ignored. Empty outside a repository or while data is unavailable. |
+| `git` | Branch shorthand, or the first eight hexadecimal digits of the commit when detached. Worktree status is unknown. Empty outside a supported repository or while metadata is unavailable. |
 | `function` | Captured standard output from the rc function specified by `name FUNCTION`. Repeatable `arg VALUE` appends one positional argument per pair. Available in all three slots. |
 
 Style options are `fg COLOR`, `bg COLOR`, and repeatable `attr ATTRIBUTE`.
@@ -227,11 +227,11 @@ theme use my-workbench
 Run `theme preview my-workbench` to inspect the layouts using the current
 context. To change the directory color for the next prompt, run
 `theme style my-workbench directory fg green attr bold`. With `RCRS_WORKSPACE=staging`, cwd `~/src/rcrs`, status 7, vi normal
-mode, two jobs, and a dirty Git branch named `main`, a wide terminal could
+mode, two jobs, and a Git branch named `main`, a wide terminal could
 show the primary and continued-input states below.
 
 ```text
-[NORMAL] (staging) ~/src/rcrs !7 % echo 'hello'           2 jobs git:main*
+[NORMAL] (staging) ~/src/rcrs !7 % echo 'hello'           2 jobs git:main
 … continued input
 ```
 
@@ -298,25 +298,15 @@ show the primary and continued-input states below.
 
 ### Git provider
 
-Only schedule Git work for a layout containing a `git` segment or a
-`when git` predicate.
-The initial implementation uses Git porcelain v2, for example
-`git --no-optional-locks -c core.fsmonitor=false status --porcelain=v2 --branch --untracked-files=no --ignore-submodules=dirty`.
-Launch directly with the captured cwd, closed stdin and no terminal ownership.
-Use one worker per session, coalescing pending work to the newest primary
-prompt, with a proposed 200 ms deadline and a 256 KiB output limit. On either
-limit, cancel and reap the provider process. Missing Git, a nonrepository
-directory, provider failure, or a timeout yields an absent segment.
-
-The initial prompt renders immediately. Refresh once when a fresh primary
-prompt opens, including after a command that changes tracked files in place.
-Reuse that result across continuation prompts for the same command. Preview can request
-a one-shot result under the same limits.
-Tag each request with cwd, theme and prompt generation. Apply a completed
-result only if those still match and the editor still owns the terminal.
-Resize and keypress redraws reuse the current result. Before starting a new
-primary prompt, clear the previous result so it cannot appear under a
-different prompt context.
+Read passive branch metadata once for each new prompt context and reuse it on
+redraw and continuation. Search bounded ancestor directories for `.git`, using
+a regular `HEAD` file and supporting Git's linked-worktree `gitdir:` file. A
+symbolic branch or abbreviated detached commit may be shown. Missing, invalid,
+oversized or unsupported metadata yields an absent segment. Built-in prompt
+inspection runs no Git command and displays no worktree cleanliness indicator.
+The same context is used in native segment rendering and programmable previews.
+Explicitly selected external themes and custom callbacks execute with the user's
+ordinary permissions.
 
 ## Implementation and acceptance
 
@@ -325,5 +315,5 @@ different prompt context.
 | 1. Prompt context and rc behavior | Define styled runs, slot selection, and status snapshots. Connect the dialect prompt path and hook timing to the interactive session. | Compare default and custom `$prompt`, empty elements, and Rakitzis hook timing with the pinned references. Confirm rendering, preview and continuation preserve the displayed command status and leave script-visible hook behavior to the core. |
 | 2. Native rc configuration | Add a record decoder for an expanded rc list. Apply complete definitions and individual edits through the same record implementation. Add selection and preview. | Run the documented example through the core parser and theme builtin. Check list composition, argument boundaries for spaces and empty strings, literal `--` values, style references declared later, record order, and explicit empty slots. Reject malformed lists atomically, and verify a live edit becomes visible on the next prompt. |
 | 3. Editor integration | Draw structured styles, the left layout and right prompt. Wire editor roles, mode changes and capability fallback. | Use Linux and macOS pseudo-terminals to check continuation, right-prompt collision and restoration, narrow windows, resize, combining marks and wide characters, configurable roles, control-byte escaping, and terminal attributes after foreground handoff. Compare styled and plain visible text. |
-| 4. Git segment | Parse porcelain output and wire a replaceable asynchronous provider into the prompt lifecycle. | Test clean/dirty/detached branches, missing Git, nonrepositories, output limits, and timeout with a stub provider. Use a real temporary repo to exercise same-directory changes. Deliver delayed results after changing cwd, changing themes and handing off the terminal, then confirm the editor discards them. |
+| 4. Git segment | Read bounded passive HEAD metadata. | Test branches, detached commits, worktree pointers, absent and malformed metadata, and verify previews do not invoke Git. |
 | 5. Function segments | Connect rc subshell capture, descriptor ownership, generation tracking, and redraw. | Set a shell-local workspace variable, change it between commands, and verify the next prompt reflects it. Exercise arguments containing spaces, current cwd, last status, function redefinition, primary/right deduplication, continuation and preview. Test empty output, embedded newlines, nonzero exit, timeout and stale results. Verify the parent cwd and shell variables survive callback execution unchanged. |

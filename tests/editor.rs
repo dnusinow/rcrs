@@ -2386,6 +2386,68 @@ impl Drop for ProfilePty {
 }
 
 #[test]
+fn directory_trust_is_live_and_persistent_in_the_terminal() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("rcrs-trust-pty-{}", std::process::id()));
+    fs::create_dir_all(root.join("rcrs")).unwrap();
+    let root = root.canonicalize().unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let profile = root.join("rcrs/rc");
+    fs::write(
+        &profile,
+        format!(
+            "theme use rc\nprompt=('keys> ' '')\npath=('{}' /usr/bin /bin)\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    let program = root.join("tmux");
+    fs::write(&program, "#!/bin/sh\nprintf 'project\\n'\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    {
+        let mut terminal = ProfilePty::new(&root);
+        terminal.command(&format!("cd '{}'", root.display()), None);
+        terminal.command(
+            &format!(
+                "config set completion.trusted-directories '{}'",
+                root.display()
+            ),
+            None,
+        );
+        terminal.send(b"tmux attach -t pro\t");
+        terminal.expect("project ");
+        terminal.send(b"\x03");
+        wait_for_keys_prompt(&mut terminal.tty, &mut terminal.received);
+        assert!(
+            fs::read_to_string(&profile)
+                .unwrap()
+                .contains("completion.trusted-directories")
+        );
+    }
+    {
+        let mut terminal = ProfilePty::new(&root);
+        terminal.command(&format!("cd '{}'", root.display()), None);
+        terminal.send(b"tmux attach -t pro\t");
+        terminal.expect("project ");
+        terminal.send(b"\x03");
+        wait_for_keys_prompt(&mut terminal.tty, &mut terminal.received);
+        terminal.command("config reset completion.trusted-directories", None);
+        assert!(
+            !fs::read_to_string(&profile)
+                .unwrap()
+                .contains("completion.trusted-directories")
+        );
+    }
+}
+
+#[test]
 fn shared_preferences_keep_pending_input_through_conflicts_and_failed_saves() {
     use std::fs;
 

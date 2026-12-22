@@ -43,6 +43,8 @@ Each executable-protocol record contains a value, description, group, and suffix
 
 The bundled catalog dispatches to an isolated rcrs evaluator and passes `$comp_command`, `$comp_args`, and `$comp_prefix`. A script such as `git.rc` uses those inputs to choose subcommands, refs, remotes, or paths. `comp-group` and `comp-item` publish candidates back to Rust. Utilities with platform-specific options can select a variant and consult tabular option metadata. [Catalog dispatcher](https://github.com/dnusinow/rcrs/blob/main/src/completion/catalog.rs) · [Git definition](https://github.com/dnusinow/rcrs/blob/main/src/completion/catalog/git.rc) · [Catalog authoring guide](https://github.com/dnusinow/rcrs/blob/main/src/completion/catalog/README.md)
 
+Bundled executable-backed providers run only in directories covered by the user's `completion.trusted-directories` preference. Static flags, filesystem completion and passive metadata continue to work outside trusted directories.
+
 Expensive catalog or registered provider work runs in a forked `CompletionWorker`. The worker sends a bounded JSON reply over a Unix socket. The editor can keep accepting keys while it polls, and the session can cancel obsolete work. If starting the worker fails, the registry can answer using its local path. [Completion worker](https://github.com/dnusinow/rcrs/blob/main/src/session/completion_worker.rs)
 
 ## Help uses a separate catalog

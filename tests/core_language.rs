@@ -1,6 +1,21 @@
 use rcrs::core::{Dialect, Shell, check};
 
 #[test]
+fn parent_redirection_restores_close_on_exec_flag() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let raw = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 50) };
+    assert!(raw >= 0);
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let mut shell =
+        rcrs::core::Shell::new(rcrs::core::Dialect::Plan9Port, "rcrs".into(), Vec::new());
+    let source = format!("echo restored >[{}]/dev/null", fd.as_raw_fd());
+    shell.run(source.as_bytes()).unwrap();
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+    assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+}
+
+#[test]
 fn check_accepts_nested_lists_quotes_and_control_flow() {
     check(
         b"x=((a b) ('c''d' '')); fn sample { if (~ $#x 4) echo $x(3) }",

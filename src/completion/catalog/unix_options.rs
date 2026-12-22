@@ -247,6 +247,7 @@ pub(super) fn complete(
     env: &Environment,
     home_path: bool,
     allow_dynamic: bool,
+    allow_external: bool,
 ) -> Output {
     let specs = options(utility, variant);
     let mut seen = BTreeSet::new();
@@ -293,7 +294,14 @@ pub(super) fn complete(
                     false
                 });
                 if terminator.is_none() {
-                    return nested_command(ctx, env, home_path, allow_dynamic, nested);
+                    return nested_command(
+                        ctx,
+                        env,
+                        home_path,
+                        allow_dynamic,
+                        allow_external,
+                        nested,
+                    );
                 }
             } else if matches!(spec.arity, "required" | "separate") {
                 let mut actions = spec.action.split('|');
@@ -434,6 +442,7 @@ pub(super) fn complete(
             env,
             home_path,
             allow_dynamic,
+            allow_external,
             seen.contains("-l") || seen.contains("--local-file"),
         );
     }
@@ -477,6 +486,7 @@ fn nested_command(
     env: &Environment,
     home_path: bool,
     allow_dynamic: bool,
+    allow_external: bool,
     words: Vec<String>,
 ) -> Output {
     let Some((command, arguments)) = words.split_first() else {
@@ -498,7 +508,7 @@ fn nested_command(
         arguments: arguments.to_vec(),
         ..ctx.clone()
     };
-    let output = candidates(&nested, env, home_path, allow_dynamic);
+    let output = candidates(&nested, env, home_path, allow_dynamic, allow_external);
     if output.fallback && output.candidates.is_empty() {
         contextual(paths(&nested, env, home_path))
     } else {

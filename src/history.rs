@@ -415,6 +415,18 @@ impl History {
     }
 }
 
+fn validate_journal_file(file: &File) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != unsafe { libc::geteuid() }
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "expected an owned regular history file with one link",
+        ));
+    }
+    Ok(())
+}
+
 /// Lock a stable inode, separate from the file replaced during compaction.
 fn lock(path: &Path, operation: libc::c_int) -> io::Result<File> {
     let mut name: OsString = path.as_os_str().into();
@@ -425,8 +437,9 @@ fn lock(path: &Path, operation: libc::c_int) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(name)?;
+    validate_journal_file(&file)?;
     loop {
         // The open file owns the descriptor and releases its lock when dropped.
         if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
@@ -448,8 +461,9 @@ fn load(path: &Path, capacity: usize) -> io::Result<Option<Vec<Entry>>> {
     let _lock = lock(path, libc::LOCK_SH)?;
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    validate_journal_file(&file)?;
     Ok(Some(read_log(file, capacity)?.entries.into()))
 }
 
@@ -568,8 +582,9 @@ fn open_history(path: &Path) -> io::Result<(File, File)> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    validate_journal_file(&file)?;
     if file.metadata()?.permissions().mode() & 0o077 != 0 {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }

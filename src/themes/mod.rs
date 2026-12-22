@@ -7,7 +7,7 @@ use std::time::Duration;
 mod style;
 pub use style::{ColorCapability, Style, ansi};
 mod git;
-pub use git::{GitPoll, GitRequest, GitWorker};
+pub use git::git_branch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {

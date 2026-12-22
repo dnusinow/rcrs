@@ -211,6 +211,10 @@ impl Input<'_> {
             ("user", optional(context.user.as_deref())),
             ("host", optional(context.host.as_deref())),
             (
+                "git_branch",
+                optional(context.git.as_deref().map(OsStr::from_bytes)),
+            ),
+            (
                 "status",
                 dict([
                     ("code", number(context.status)),

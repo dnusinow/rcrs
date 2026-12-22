@@ -15,7 +15,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "Usage: rcrs [--dialect=plan9port|rakitzis] [--rc-compat] [-eIilnpsvx] [-c COMMAND | SCRIPT] [ARG ...]
+    "Usage: rcrs [--dialect=plan9port|rakitzis] [--rc-compat] [--clean] [-eIilnpsvx] [-c COMMAND | SCRIPT] [ARG ...]
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --check FILE
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --analyze FILE
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
@@ -56,6 +56,7 @@ struct Options {
     analyze: bool,
     lsp: bool,
     structured_data: Option<bool>,
+    clean: bool,
     interactive: Option<bool>,
     command: Option<OsString>,
     flags: Vec<u8>,
@@ -87,6 +88,8 @@ fn options<'a>(
             opts.structured_data = Some(true);
         } else if arg == "--rc-compat" {
             opts.structured_data = Some(false);
+        } else if arg == "--clean" {
+            opts.clean = true;
         } else if arg == "--lsp" {
             opts.lsp = true;
         } else if arg == "--analyze" {
@@ -253,6 +256,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             positional.to_vec(),
             &opts.flags,
             structured_data,
+            opts.clean,
         );
         if let Ok(path) = env::current_exe() {
             shell.set_shell_path(&path);
@@ -263,7 +267,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
                 .map_err(|error| (1, error.to_string()))?;
         }
         let session = session::Session::new(&mut shell, editing);
-        if editing && !opts.flags.contains(&b'p') {
+        if editing && !opts.clean && !opts.flags.contains(&b'p') {
             session.startup(&mut shell);
         }
         if shell.exited() {
@@ -304,6 +308,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             positional.to_vec(),
             &opts.flags,
             structured_data,
+            opts.clean,
         );
         run_stdin(&mut shell, opts.flags.contains(&b'v'))?;
         return shell
@@ -353,6 +358,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             positional.to_vec(),
             &opts.flags,
             structured_data,
+            opts.clean,
         );
         shell.set_flag(b'c', command_mode);
         if opts.flags.contains(&b'v') {
@@ -373,8 +379,13 @@ fn new_shell(
     positional: Vec<OsString>,
     flags: &[u8],
     structured_data: bool,
+    clean: bool,
 ) -> Shell {
-    let mut shell = Shell::new(dialect, argv0, positional);
+    let mut shell = if clean {
+        Shell::without_imported_functions(dialect, argv0, positional)
+    } else {
+        Shell::new(dialect, argv0, positional)
+    };
     shell.set_structured_data(structured_data);
     if structured_data {
         shell.set_builtin_handler_names(vec!["help".into()]);

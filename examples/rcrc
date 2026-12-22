@@ -1,7 +1,7 @@
 # rcrs configuration
 #
 # rcrs reads ~/.config/rcrs/rc on interactive terminal startup, or
-# $XDG_CONFIG_HOME/rcrs/rc when XDG_CONFIG_HOME is set. Use rcrs -p to skip it.
+# $XDG_CONFIG_HOME/rcrs/rc when XDG_CONFIG_HOME is set. Use rcrs -p to skip it, or --clean to also ignore encoded environment functions.
 # Every setting below is commented out. Values show the effective defaults
 # or the fallback when there is no inherited setting. Uncomment what you
 # want to change. See the last section for environment settings read at launch.
@@ -62,7 +62,11 @@
 # Set to 1 to stop recording new commands. Existing history stays available.
 # rcrs_history_private=0
 
-# Bundled completions are available without configuration. Additional
+# Static bundled completions are available without configuration. Executable-backed
+# bundled providers run only in directories trusted through the user profile.
+# Use config set completion.trusted-directories /absolute/project/path to
+# persist the list, or config browse completion.trusted-directories to edit it.
+# Additional
 # registrations are empty by default. Use complete static for word lists,
 # complete external for an executable, or complete bash and complete zsh
 # for trusted providers from those shells. Run help complete for usage.

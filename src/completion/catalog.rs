@@ -1,5 +1,6 @@
 //! Host interface for the bundled rcrs completion scripts.
 mod manuals;
+mod pytest;
 mod ssh_config;
 mod unix_options;
 
@@ -152,6 +153,7 @@ pub(super) fn candidates(
     env: &Environment,
     home_path: bool,
     allow_dynamic: bool,
+    allow_external: bool,
 ) -> Output {
     let Some(script) = script(ctx) else {
         return Output::default();
@@ -161,9 +163,10 @@ pub(super) fn candidates(
     if !allow_dynamic && dynamic && utility.is_none() {
         return Output::default();
     }
-    let mut shell = Shell::new(Dialect::Plan9Port, "rcrs-completion".into(), Vec::new());
-    shell.discard_imported_functions();
+    let mut shell =
+        Shell::without_imported_functions(Dialect::Plan9Port, "rcrs-completion".into(), Vec::new());
     shell.set_structured_data(true);
+    shell.deny_external_commands();
     shell.set_words(
         b"comp_command",
         ctx.command.iter().map(OsString::from).collect(),
@@ -174,7 +177,7 @@ pub(super) fn candidates(
         shell.set_words(
             b"comp_probe",
             vec![
-                if allow_dynamic && dynamic {
+                if allow_external && dynamic {
                     "yes"
                 } else {
                     "no"
@@ -252,8 +255,15 @@ pub(super) fn candidates(
                 return Some(0);
             }
             ("comp-unix-options", [utility, variant]) => {
-                let completion =
-                    unix_options::complete(utility, variant, &ctx, &env, home_path, allow_dynamic);
+                let completion = unix_options::complete(
+                    utility,
+                    variant,
+                    &ctx,
+                    &env,
+                    home_path,
+                    allow_dynamic,
+                    allow_external,
+                );
                 result.extend(completion.candidates);
                 use_fallback.set(completion.fallback);
                 return Some(0);
@@ -262,7 +272,16 @@ pub(super) fn candidates(
                 super::executable_path(program, &env)
                     .and_then(|path| path.into_os_string().into_string().ok()),
             ),
+            (
+                "comp-run" | "comp-flaws" | "comp-json-field" | "comp-json-keys"
+                | "comp-json-keys-at",
+                _,
+            ) if !allow_external => Value::Vector(Vec::new()),
             ("comp-run", [delimiter @ ("line" | "nul"), program, args @ ..]) => {
+                let Some(program) = super::executable_path(program, &env) else {
+                    shell.set_data_result(Value::Vector(Vec::new()));
+                    return Some(0);
+                };
                 let mut command = Command::new(program);
                 let path = std::env::join_paths(&env.path).ok()?;
                 command.env("PATH", path).args(args);
@@ -282,6 +301,7 @@ pub(super) fn candidates(
                         .filter_map(|word| std::str::from_utf8(word).ok()),
                 )
             }
+            ("comp-pytest-markers", []) => vector(pytest::markers(&env.cwd)),
             ("comp-ssh-config", [] | [_]) => {
                 vector(ssh_config::host_patterns(&env, words.first().copied()))
             }
@@ -353,7 +373,10 @@ fn vector(values: impl IntoIterator<Item = impl Into<String>>) -> Value {
 }
 
 fn flaws_instances(env: &Environment, state: &str) -> Vec<String> {
-    let mut command = Command::new("flaws");
+    let Some(program) = super::executable_path("flaws", env) else {
+        return Vec::new();
+    };
+    let mut command = Command::new(program);
     let Ok(path) = std::env::join_paths(&env.path) else {
         return Vec::new();
     };
@@ -407,7 +430,7 @@ fn flaws_instances(env: &Environment, state: &str) -> Vec<String> {
 }
 
 fn command_output(env: &Environment, program: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = Command::new(program);
+    let mut command = Command::new(super::executable_path(program, env)?);
     let path = std::env::join_paths(&env.path).ok()?;
     command.env("PATH", path).args(args);
     provider::exchange(&mut command, &[], env).ok()

@@ -91,6 +91,7 @@ theme context |> get (status code)
 | --- | --- |
 | `cwd`, `home` | Current directory and home directory. Home can be null. Preserve original path bytes. |
 | `user`, `host` | Username and hostname as strings or null when unavailable. |
+| `git_branch` | Branch name or detached commit abbreviation from passive repository metadata, otherwise null. |
 | `status` | Dictionary with `code` as the numeric status, `failed` as a boolean, and `words` as the selected dialect's raw status words. Use `failed` for tests common to both dialects. |
 | `duration_ms` | Last command duration in whole milliseconds, or null on startup. |
 | `jobs` | Dictionary with integer `active` and `stopped` counts. Active includes stopped jobs. |
@@ -105,11 +106,10 @@ the same fields for the shell state at the time of the preview.
 Use known shell variables such as `$VIRTUAL_ENV` directly and external
 utilities such as `date`, `id`, and `awk` for theme-specific fields.
 
-Git metadata comes from `git`. A prompt function can run it once and use
-the result across all three layouts. The existing built-in `git` segment
-keeps its asynchronous branch and dirty-marker behavior. A shared typed
-repository provider, extra VCSs, and runtime-version providers can follow
-when ports show which fields are worth standardizing.
+The built-in `git` segment and bundled programmable themes use `git_branch`
+from the same passive prompt snapshot. Worktree status and ahead/behind counts
+are unknown. User-configured callbacks and external themes can execute programs;
+register and select these only when you trust their behavior.
 
 ## Result and layout
 

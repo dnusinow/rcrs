@@ -1,5 +1,10 @@
 # Bundled prompt themes
 
+Built-in Git-aware ports now use passive branch metadata. Worktree cleanliness,
+staged counts and ahead/behind status are unknown, so corresponding badges
+are omitted. The individual port descriptions record the original layouts.
+
+
 rcrs ships 50 prompt ports in addition to its own `rc` and `workbench`
 themes. Run `theme browse` and press `/` to search by name. Enter applies the
 highlighted theme for the session. Put `theme use NAME` in your rc file to

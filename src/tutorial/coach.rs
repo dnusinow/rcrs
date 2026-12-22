@@ -17,6 +17,24 @@ pub(super) enum Coach {
 }
 
 impl Coach {
+    pub(super) fn destination(&self) -> String {
+        match self {
+            Self::Codex => "Codex CLI".into(),
+            Self::Claude => "Claude CLI".into(),
+            Self::Command(_) => "configured custom coach command".into(),
+            Self::Chat { url, .. } => {
+                // Show the endpoint authority, never its path or query parameters.
+                url.split_once("://")
+                    .and_then(|(scheme, rest)| {
+                        validate_url(url).ok()?;
+                        let host = rest.split(['/', '?', '#']).next()?;
+                        Some(format!("{scheme}://{host}"))
+                    })
+                    .unwrap_or_else(|| "configured chat endpoint".into())
+            }
+        }
+    }
+
     pub(super) fn ask(&self, cwd: &Path, prompt: &str) -> Result<String, String> {
         let (mut command, label, recovery) = match self {
             Self::Chat { url, model } => return chat(cwd, url, model, prompt),

@@ -43,6 +43,12 @@ impl Drop for Temp {
     }
 }
 
+fn trusted_registry(temp: &Temp) -> Registry {
+    let mut registry = Registry::default();
+    registry.set_trusted_directories(vec![temp.0.canonicalize().unwrap()]);
+    registry
+}
+
 fn choices(registry: &Registry, line: &str, env: &Environment) -> Vec<String> {
     let _guard = CATALOG_LOCK
         .lock()
@@ -114,7 +120,7 @@ fn covers_local_git_branches_remotes_paths_and_options() {
         )
         .unwrap();
     }
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     let env = temp.env();
     expect(&registry, &env, "git switch fe", "feature/daily ");
     expect(&registry, &env, "git fetch ori", "origin ");
@@ -193,6 +199,51 @@ fn install_fixture(temp: &Temp, name: &str, script: &str) {
 }
 
 #[test]
+fn bundled_external_providers_require_explicit_directory_trust() {
+    let temp = Temp::new();
+    let trusted = temp.0.join("trusted");
+    let child = trusted.join("child");
+    let outside = temp.0.join("outside");
+    fs::create_dir_all(&child).unwrap();
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, trusted.join("escape")).unwrap();
+    install_fixture(
+        &temp,
+        "tmux",
+        "printf invoked > invoked; printf 'project\\n'",
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    env.cwd = child.clone();
+    let mut registry = Registry::default();
+    expect(&registry, &env, "tmux at", "attach-session ");
+    assert!(!choices(&registry, "tmux attach -t pro", &env).contains(&"project ".to_owned()));
+    assert!(!child.join("invoked").exists());
+    registry.set_trusted_directories(vec![trusted.canonicalize().unwrap()]);
+    expect(&registry, &env, "tmux attach -t pro", "project ");
+    assert!(child.join("invoked").exists());
+    install_fixture(
+        &temp,
+        "git",
+        "printf invoked > git-invoked; printf 'refs/heads/project\\n'",
+    );
+    expect(&registry, &env, "git switch pro", "project ");
+    fs::remove_file(child.join("git-invoked")).unwrap();
+    let line = format!("git -C '{}' switch pro", outside.display());
+    assert!(!choices(&registry, &line, &env).contains(&"project ".to_owned()));
+    assert!(!child.join("git-invoked").exists());
+    assert!(!outside.join("git-invoked").exists());
+    env.cwd = trusted.join("escape");
+    assert!(!choices(&registry, "tmux attach -t pro", &env).contains(&"project ".to_owned()));
+    assert!(!outside.join("invoked").exists());
+    registry.set_trusted_directories(Vec::new());
+    env.cwd = child.clone();
+    fs::remove_file(child.join("invoked")).unwrap();
+    assert!(!choices(&registry, "tmux attach -t pro", &env).contains(&"project ".to_owned()));
+    assert!(!child.join("invoked").exists());
+}
+
+#[test]
 fn completes_tmux_targets_on_the_selected_socket() {
     let temp = Temp::new();
     install_fixture(
@@ -209,7 +260,7 @@ esac
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "tmux -L work a", "attach-session ");
     expect(
         &registry,
@@ -240,7 +291,7 @@ esac
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "rustup toolchain un", "uninstall ");
     expect(
         &registry,
@@ -289,7 +340,7 @@ printf '%s\n' '[{"name":"work-running","state":"running"},{"name":"work-stopped"
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "flaws start work-st", "work-stopped ");
     expect(&registry, &env, "flaws stop work-run", "work-running ");
     expect(&registry, &env, "flaws ssh work-run", "work-running ");
@@ -321,7 +372,7 @@ esac
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "gh pr che", "checkout ");
     expect(&registry, &env, "gh pr checkout ", "101 ");
     expect(&registry, &env, "gh issue view ", "23 ");
@@ -348,7 +399,7 @@ esac
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "terraform workspace se", "select ");
     expect(&registry, &env, "terraform workspace select st", "staging ");
     expect(
@@ -380,7 +431,7 @@ esac
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "docker context us", "use ");
     expect(&registry, &env, "docker context use wo", "work ");
     expect(&registry, &env, "docker run acme/", "acme/api:latest ");
@@ -415,7 +466,7 @@ esac
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "cargo build -p a", "app ");
     expect(&registry, &env, "cargo run --bin rc", "rcrs ");
     expect(&registry, &env, "brew install rip", "ripgrep ");
@@ -458,14 +509,12 @@ test "$*" = 'kernelspec list --json' || exit 1
 printf '%s\n' '{"kernelspecs":{"python3":{},"research":{}}}'
 "#,
     );
-    install_fixture(
-        &temp,
-        "pytest",
-        r#"
-test "$*" = '--markers' || exit 1
-printf '%s\n' '@pytest.mark.slow: slow tests' '@pytest.mark.integration: integration tests'
-"#,
-    );
+    install_fixture(&temp, "pytest", "printf invoked > pytest-invoked");
+    fs::write(
+        temp.0.join("pytest.ini"),
+        "[pytest]\nmarkers =\n    slow: slow tests\n    integration: integration tests\n",
+    )
+    .unwrap();
     install_fixture(
         &temp,
         "poetry",
@@ -503,7 +552,7 @@ printf '%s\n' '3.12.7' '3.13.1'
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "python -m pi", "pip ");
     expect(&registry, &env, "uv pip un", "uninstall ");
     expect(&registry, &env, "uv pip uninstall re", "requests ");
@@ -518,6 +567,7 @@ printf '%s\n' '3.12.7' '3.13.1'
     expect(&registry, &env, "jupyter kernelspec remove re", "research ");
     expect(&registry, &env, "pip uninstall re", "requests ");
     expect(&registry, &env, "pytest -m sl", "slow ");
+    assert!(!temp.0.join("pytest-invoked").exists());
     expect(&registry, &env, "poetry env remove de", "default ");
     expect(&registry, &env, "poetry remove req", "requests ");
     expect(&registry, &env, "pipx uninstall bl", "black ");
@@ -525,6 +575,47 @@ printf '%s\n' '3.12.7' '3.13.1'
     expect(&registry, &env, "pyenv global 3.", "3.12.7 ");
     expect(&registry, &env, "ruff che", "check ");
     expect(&registry, &env, "pre-commit va", "validate-config ");
+}
+
+#[test]
+fn pytest_marker_completion_reads_project_files_without_running_pytest() {
+    let temp = Temp::new();
+    install_fixture(&temp, "pytest", "printf invoked > pytest-invoked");
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    let child = temp.0.join("tests");
+    fs::create_dir(&child).unwrap();
+    env.cwd = child.clone();
+    let registry = Registry::default();
+    for (name, source) in [
+        (
+            "pytest.ini",
+            "[pytest]\nmarkers =\n    smoke: quick tests\n    slow(reason): long tests\naddopts = -q\n",
+        ),
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\nmarkers = [\"smoke: quick tests\", \"slow(reason): long tests\"]\n",
+        ),
+        (
+            "pytest.toml",
+            "[pytest]\nmarkers = [\"smoke: quick tests\", \"slow(reason): long tests\"]\n",
+        ),
+        (
+            "tox.ini",
+            "[pytest]\nmarkers = smoke: quick tests\n    slow(reason): long tests\n",
+        ),
+        (
+            "setup.cfg",
+            "[tool:pytest]\nmarkers =\n    smoke: quick tests\n    slow(reason): long tests\n",
+        ),
+    ] {
+        fs::write(temp.0.join(name), source).unwrap();
+        expect(&registry, &env, "pytest -m sm", "smoke ");
+        expect(&registry, &env, "py.test -m sl", "slow ");
+        fs::remove_file(temp.0.join(name)).unwrap();
+    }
+    assert!(!child.join("pytest-invoked").exists());
+    assert!(!temp.0.join("pytest-invoked").exists());
 }
 
 #[test]
@@ -583,7 +674,7 @@ printf '%s\n' 'find (GNU findutils) 4.10.0'
     );
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "gls --sor", "--sort ");
     expect(&registry, &env, "./gls '--color=au", "'--color=auto' ");
     expect(&registry, &env, "find . -regext", "-regextype ");
@@ -668,7 +759,7 @@ fn unix_zsh_port_completes_options_and_obeys_argument_context() {
     fs::write(temp.0.join("destination file"), "").unwrap();
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     for (line, candidate) in [
         ("ls --full-t", "--full-time "),
         (
@@ -732,7 +823,7 @@ fn completes_perl_awk_and_jq_script_and_option_operands() {
     fs::write(temp.0.join("local file"), "").unwrap();
     let mut env = temp.env();
     env.path = vec![temp.0.clone().into_os_string()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     for (line, candidate) in [
         ("perl -", "-M "),
         ("perl rep", "report.pl "),
@@ -844,7 +935,7 @@ fn completes_installed_manuals_and_respects_section_and_manpath() {
             fs::write(temp.0.join(dir).join(file), "").unwrap();
         }
     }
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "man --whe", "--where ");
     expect(&registry, &env, "man wi", "widget ");
     expect(&registry, &env, "man -s 1,", "1,3 ");
@@ -896,7 +987,7 @@ fn completes_native_macos_manual_options_and_topics() {
     let temp = Temp::new();
     let mut env = temp.env();
     env.path = vec!["/usr/bin".into(), "/bin".into()];
-    let registry = Registry::default();
+    let registry = trusted_registry(&temp);
     expect(&registry, &env, "/usr/bin/man -", "-o ");
     expect(&registry, &env, "/usr/bin/man -S 1 pri", "printf ");
     assert!(!choices(&registry, "/usr/bin/man --", &env).contains(&"--where ".to_owned()));

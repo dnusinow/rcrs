@@ -1,32 +1,13 @@
 # Programmable layouts for the bundled ports. See THIRD-PARTY.txt.
 #
-# These helpers emit ordinary words to their callers. The layouts themselves
-# always return a structured result. Each Git-aware render uses one status
-# query for all its segments. Include untracked files in the dirty state.
+# Branch metadata comes from the passive prompt context. Worktree status and
+# counts are unknown; do not invoke Git or claim that the worktree is clean.
 fn _rcrs-theme-git {
-    git --no-optional-locks status '--porcelain=v2' --branch >[2]/dev/null | awk '
-        $1 == "#" && $2 == "branch.head" { branch = $3 }
-        $1 == "#" && $2 == "branch.oid" { oid = $3 }
-        $1 == "#" && $2 == "branch.ab" { ahead = $3 + 0; behind = -$4 }
-        $1 == "?" { untracked++ }
-        $1 == "u" { conflicted++ }
-        $1 == "1" || $1 == "2" {
-            if (substr($2, 1, 1) != ".") staged++
-            if (substr($2, 2, 1) != ".") unstaged++
-        }
-        END {
-            if (!length(branch)) exit
-            if (branch == "(detached)") branch = substr(oid, 1, 8)
-            state = "clean"
-            if (staged) state = "staged"
-            if (unstaged || untracked) state = "modified"
-            if (conflicted || (staged && (unstaged || untracked))) state = "dirty"
-            printf "%s %s %d %d %d %d %d", branch, state, staged, unstaged, untracked, ahead, behind
-        }'
+    if (get git_branch $1 |> data test 'string?') /usr/bin/printf '%s unknown 0 0 0 0 0' words{get git_branch $1}
 }
 
 fn _rcrs-theme-text {
-    if (get $1 '' $2 |> data test 'string?') printf %s words{get $1 '' $2}
+    if (get $1 '' $2 |> data test 'string?') /usr/bin/printf %s words{get $1 '' $2}
 }
 
 # Use slash-only splitting so spaces and newlines in paths remain literal.
@@ -38,48 +19,48 @@ fn _rcrs-theme-cwd {
     label=''
     home_parts=()
     if (! ~ $home_dir '' / && ~ $directory $home_dir $home_dir^/*) {
-        ifs='/' { home_parts=`{printf %s $home_dir} }
+        ifs='/' { home_parts=`{/usr/bin/printf %s $home_dir} }
         label='~'
     }
-    ifs='/' { path_parts=`{printf %s $directory} }
+    ifs='/' { path_parts=`{/usr/bin/printf %s $directory} }
     if (~ $#path_parts 0) {
-        printf /
+        /usr/bin/printf /
     }
     if (~ $1 1 && ! ~ $#path_parts 0) {
-        if (~ $directory $home_dir) printf '~'
-        if (! ~ $directory $home_dir) printf %s $path_parts($#path_parts)
+        if (~ $directory $home_dir) /usr/bin/printf '~'
+        if (! ~ $directory $home_dir) /usr/bin/printf %s $path_parts($#path_parts)
     }
     if (! ~ $1 1 && ! ~ $#path_parts 0) {
-        if (test $1 -gt 0 && test $#path_parts -gt $1) {
+        if (/bin/test $1 -gt 0 && /bin/test $#path_parts -gt $1) {
             ifs='
 ' {
-                skip=`{expr $#path_parts - $1}
+                skip=`{/bin/expr $#path_parts - $1}
             }
-            if (test $skip -gt $#home_parts) {
+            if (/bin/test $skip -gt $#home_parts) {
                 label='…'
                 home_parts=$path_parts(1-$skip)
             }
         }
         ifs='
 ' {
-            first=`{expr $#home_parts + 1}
+            first=`{/bin/expr $#home_parts + 1}
         }
-        if (test $first -le $#path_parts)
+        if (/bin/test $first -le $#path_parts)
             for (component in $path_parts($first-)) label=$label^/^$component
-        printf '%s' $"label
+        /usr/bin/printf '%s' $"label
     }
 }
 
 fn _rcrs-theme-basename {
-    ifs='/' { parts=`{printf %s $1} }
-    if (~ $#parts 0) printf %s $1
-    if (! ~ $#parts 0) printf %s $parts($#parts)
+    ifs='/' { parts=`{/usr/bin/printf %s $1} }
+    if (~ $#parts 0) /usr/bin/printf %s $1
+    if (! ~ $#parts 0) /usr/bin/printf %s $parts($#parts)
 }
 
 fn _rcrs-theme-host {
     ifs='' { host_name=`{_rcrs-theme-text host $1} }
-    ifs='.' { host_parts=`{printf %s $"host_name} }
-    if (! ~ $#host_parts 0) printf %s $host_parts(1)
+    ifs='.' { host_parts=`{/usr/bin/printf %s $"host_name} }
+    if (! ~ $#host_parts 0) /usr/bin/printf %s $host_parts(1)
 }
 
 fn _rcrs-theme-powerline {
@@ -89,21 +70,21 @@ fn _rcrs-theme-powerline {
 fn _rcrs-theme-root {
     ifs='
 ' {
-        ~ `{id -u} 0
+        ~ `{/usr/bin/id -u} 0
     }
 }
 
 fn _rcrs-theme-bash-nwinkler {
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     ifs='' {
         directory=`{_rcrs-theme-cwd 0 $1}
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-text host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     sign=''
     branch=''
     mark=''
@@ -111,8 +92,9 @@ fn _rcrs-theme-bash-nwinkler {
     if (! ~ $#repo 0) {
         sign='± '
         branch=' ('^$repo(1)
-        mark=' ✓)'
-        if (! ~ $repo(2) clean) {
+        mark=')'
+        if (~ $repo(2) clean) mark=' ✓)'
+        if (~ $repo(2) staged modified dirty) {
             mark=' ✗)'
             state=failure
         }
@@ -139,18 +121,18 @@ fn _rcrs-theme-bash-nwinkler {
 fn _rcrs-theme-bash-atomic {
     ifs='
 ' {
-        clock=`{date '+%a %b %d - %H:%M'}
+        clock=`{/bin/date '+%a %b %d - %H:%M'}
     }
     ifs='' {
         directory=`{_rcrs-theme-cwd 0 $1}
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     if (! ~ $#repo 0) {
         branch=' '^$repo(1)^' '
-        if (! ~ $repo(2) clean) branch=' '^$repo(1)^'* '
+        if (~ $repo(2) staged modified dirty) branch=' '^$repo(1)^'* '
     }
     failed=''
     failure_code=''
@@ -187,11 +169,11 @@ fn _rcrs-theme-bash-modern {
         directory=`{_rcrs-theme-cwd 0 $1}
         who=`{_rcrs-theme-text user $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     if (! ~ $#repo 0) {
         branch='[±]['^$repo(1)^']'
-        if (! ~ $repo(2) clean) branch='[±]['^$repo(1)^'*]'
+        if (~ $repo(2) staged modified dirty) branch='[±]['^$repo(1)^'*]'
     }
     frame=frame
     if (data test get (status failed) $1) frame=failure
@@ -209,22 +191,22 @@ fn _rcrs-theme-bash-modern {
 fn _rcrs-theme-bash-bobby {
     ifs='
 ' {
-        clock=`{date '+%Y-%m-%d %H:%M:%S'}
+        clock=`{/bin/date '+%Y-%m-%d %H:%M:%S'}
     }
     ifs='' {
         directory=`{_rcrs-theme-cwd 0 $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     mark=''
     tail=''
     state=green
     if (! ~ $#repo 0) {
         branch='± |'^$repo(1)
-        mark=' ✓'
+        if (~ $repo(2) clean) mark=' ✓'
         tail='| '
-        if (! ~ $repo(2) clean) {
+        if (~ $repo(2) staged modified dirty) {
             mark=' ✗'
             state=dirty
         }
@@ -248,14 +230,14 @@ fn _rcrs-theme-bash-bobby {
 fn _rcrs-theme-bash-doubletime {
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     ifs='' {
         directory=`{_rcrs-theme-cwd 0 $1}
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     sign=''
     branch=''
     if (! ~ $#repo 0) {
@@ -289,7 +271,7 @@ fn _rcrs-theme-bash-powerline {
         who=`{_rcrs-theme-text user $2}
         machine=`{_rcrs-theme-host $2}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     branch_style=branch
     if (! ~ $#repo 0) {
@@ -299,7 +281,7 @@ fn _rcrs-theme-bash-powerline {
             if (~ $1 redline) git_icon=''
         }
         branch=' '^$git_icon^' '^$repo(1)^' '
-        if (! ~ $repo(2) clean) branch_style=branch-^$repo(2)
+        if (~ $repo(2) staged modified dirty) branch_style=branch-^$repo(2)
     }
     python=''
     if (! ~ $"VIRTUAL_ENV '') {
@@ -336,7 +318,7 @@ fn _rcrs-theme-bash-powerline {
 
 fn _rcrs-theme-fish-bobthefish {
     ifs='' { directory=`{_rcrs-theme-cwd 3 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     branch_style=branch
     stage=''
@@ -348,7 +330,7 @@ fn _rcrs-theme-fish-bobthefish {
     if (! ~ $#repo 0) {
         branch=' ± '^$repo(1)^' '
         if (_rcrs-theme-powerline $1) branch='  '^$repo(1)^' '
-        if (! ~ $repo(2) clean) {
+        if (~ $repo(2) staged modified dirty) {
             branch_style=branch-^$repo(2)
             if (! ~ $repo(3) 0) stage=' ●'
             if (! ~ $repo(4) 0) changes=' ✚'
@@ -384,7 +366,7 @@ fn _rcrs-theme-fish-bobthefish {
 
 fn _rcrs-theme-fish-tide {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     mark=''
     if (! ~ $#repo 0) {
@@ -413,7 +395,7 @@ fn _rcrs-theme-zsh-agnoster {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     context=''
     if (! ~ $"who $"DEFAULT_USER || ! ~ $"SSH_CONNECTION '')
         context=' '^$"who^'@'^$"machine^' '
@@ -428,7 +410,7 @@ fn _rcrs-theme-zsh-agnoster {
     if (_rcrs-theme-root) privilege=' ⚡ '
     if (! ~ $#repo 0) {
         branch=' ⎇ '^$repo(1)^' '
-        if (! ~ $repo(2) clean) {
+        if (~ $repo(2) staged modified dirty) {
             branch_style=branch-dirty
             branch=' ⎇ '^$repo(1)^' ✚ '
         }
@@ -456,7 +438,7 @@ fn _rcrs-theme-zsh-agnoster {
 
 fn _rcrs-theme-zsh-avit {
     ifs='' { directory=`{_rcrs-theme-cwd 3 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     identity=''
     branch=''
     summary=''
@@ -471,8 +453,9 @@ fn _rcrs-theme-zsh-avit {
         identity=$"who^'@'^$"machine^': '
     }
     if (! ~ $#repo 0) {
-        branch=' '^$repo(1)^' ✔'
-        if (! ~ $repo(2) clean) branch=' '^$repo(1)^' ✗'
+        branch=' '^$repo(1)
+        if (~ $repo(2) clean) branch=$branch^' ✔'
+        if (~ $repo(2) staged modified dirty) branch=' '^$repo(1)^' ✗'
         if (! ~ $repo(3) 0) summary=$summary^'✚'^$repo(3)^' '
         if (! ~ $repo(4) 0) summary=$summary^'⚑'^$repo(4)^' '
         if (! ~ $repo(5) 0) summary=$summary^'◒'^$repo(5)^' '
@@ -499,14 +482,14 @@ fn _rcrs-theme-zsh-avit {
 fn _rcrs-theme-zsh-bureau {
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     ifs='' {
         directory=`{_rcrs-theme-cwd 0 $1}
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     symbol='$ '
     account_style=identity
@@ -548,7 +531,7 @@ fn _rcrs-theme-zsh-af-magic {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     marker=' » '
     git_mark=''
@@ -558,7 +541,7 @@ fn _rcrs-theme-zsh-af-magic {
     if (! ~ $#repo 0) {
         branch=' ('^$repo(1)
         git_mark=')'
-        if (! ~ $repo(2) clean) git_mark='*)'
+        if (~ $repo(2) staged modified dirty) git_mark='*)'
     }
     virtualenv=$"VIRTUAL_ENV
     if (~ $virtualenv '') virtualenv=$"CONDA_DEFAULT_ENV
@@ -592,7 +575,7 @@ fn _rcrs-theme-zsh-josh {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     mark=''
     color=symbol
@@ -600,7 +583,7 @@ fn _rcrs-theme-zsh-josh {
     if (! ~ $#repo 0) {
         branch='('^$repo(1)
         mark=')'
-        if (! ~ $repo(2) clean) mark=') ✗'
+        if (~ $repo(2) staged modified dirty) mark=') ✗'
     }
 
     yield {{
@@ -624,16 +607,16 @@ fn _rcrs-theme-zsh-jonathan {
     }
     ifs='
 ' {
-        clock=`{date '+%a,%b%d'}
+        clock=`{/bin/date '+%a,%b%d'}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     failed=''
     environment=''
     if (_rcrs-theme-root) who=ROOT
     if (! ~ $#repo 0) {
         branch='('^$repo(1)^')──'
-        if (! ~ $repo(2) clean) branch='('^$repo(1)^'✗)──'
+        if (~ $repo(2) staged modified dirty) branch='('^$repo(1)^'✗)──'
     }
     if (data test get (status failed) $1)
         failed=words{get (status code) $1}^' ↵ '
@@ -669,7 +652,7 @@ fn _rcrs-theme-zsh-jonathan {
 fn _rcrs-theme-zsh-clock-right {
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     yield {{right ({{text '['^$"clock^']' style clock}})}}
 }
@@ -677,14 +660,14 @@ fn _rcrs-theme-zsh-clock-right {
 fn _rcrs-theme-zsh-candy {
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     ifs='' {
         directory=`{_rcrs-theme-cwd 0 $2}
         who=`{_rcrs-theme-text user $2}
         machine=`{_rcrs-theme-host $2}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     dirty=''
     close=''
@@ -695,7 +678,7 @@ fn _rcrs-theme-zsh-candy {
     if (! ~ $#repo 0) {
         branch=' ['^$repo(1)
         close=']'
-        if (! ~ $repo(2) clean) dirty=' *'
+        if (~ $repo(2) staged modified dirty) dirty=' *'
     }
 
     yield {{primary (
@@ -715,9 +698,9 @@ fn _rcrs-theme-zsh-amuse {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     dirty=''
     unknown=''
@@ -751,17 +734,18 @@ fn _rcrs-theme-zsh-aussiegeek {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
     ifs='
 ' {
-        clock=`{date '+%I:%M%p'}
+        clock=`{/bin/date '+%I:%M%p'}
     }
     ifs='' {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     if (! ~ $#repo 0) {
-        branch=' ('^$repo(1)^' ✓)'
-        if (! ~ $repo(2) clean) branch=' ('^$repo(1)^' ✗)'
+        branch=' ('^$repo(1)^')'
+        if (~ $repo(2) clean) branch=' ('^$repo(1)^' ✓)'
+        if (~ $repo(2) staged modified dirty) branch=' ('^$repo(1)^' ✗)'
     }
 
     yield {{primary (
@@ -780,20 +764,20 @@ fn _rcrs-theme-zsh-dallas {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
     ifs='
 ' {
-        clock=`{date '+%m/%d/%y %H:%M:%S'}
+        clock=`{/bin/date '+%m/%d/%y %H:%M:%S'}
     }
     ifs='' {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     dirty=''
     marker='% '
     if (_rcrs-theme-root) marker='# '
     if (! ~ $#repo 0) {
         branch='@'^$repo(1)
-        if (! ~ $repo(2) clean) dirty='✗✗✗'
+        if (~ $repo(2) staged modified dirty) dirty='✗✗✗'
     }
 
     yield {{primary (
@@ -813,16 +797,16 @@ fn _rcrs-theme-zsh-crunch {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     mark=''
     state=branch
     if (! ~ $#repo 0) {
         branch=':'^$repo(1)
-        mark=' ✓'
-        if (! ~ $repo(2) clean) {
+        if (~ $repo(2) clean) mark=' ✓'
+        if (~ $repo(2) staged modified dirty) {
             mark=' ✗'
             state=dirty
         }
@@ -843,16 +827,16 @@ fn _rcrs-theme-zsh-geoffgarside {
     ifs='' { directory=`{_rcrs-theme-cwd 1 $1} }
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     ifs='' { who=`{_rcrs-theme-text user $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     marker=' $ '
     if (_rcrs-theme-root) marker=' # '
     if (! ~ $#repo 0) {
         branch=' git:('^$repo(1)^')'
-        if (! ~ $repo(2) clean) branch=' git:('^$repo(1)^'*)'
+        if (~ $repo(2) staged modified dirty) branch=' git:('^$repo(1)^'*)'
     }
 
     yield {{primary (
@@ -869,13 +853,13 @@ fn _rcrs-theme-zsh-ys {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
     ifs='' {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     mark=''
     environment=''
@@ -884,8 +868,8 @@ fn _rcrs-theme-zsh-ys {
     if (_rcrs-theme-root) account_style=root
     if (! ~ $#repo 0) {
         branch=' on git:'^$repo(1)
-        mark=' o'
-        if (! ~ $repo(2) clean) {
+        if (~ $repo(2) clean) mark=' o'
+        if (~ $repo(2) staged modified dirty) {
             mark=' x'
             state=status
         }
@@ -915,14 +899,14 @@ fn _rcrs-theme-zsh-ys {
 
 fn _rcrs-theme-zsh-robby {
     ifs='' { directory=`{_rcrs-theme-cwd 1 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     dirty=''
     arrow=arrow
     if (data test get (status failed) $1) arrow=failure
     if (! ~ $#repo 0) {
         branch='git:('^$repo(1)^') '
-        if (! ~ $repo(2) clean) dirty='✗ '
+        if (~ $repo(2) staged modified dirty) dirty='✗ '
     }
 
     yield {{primary (
@@ -935,13 +919,13 @@ fn _rcrs-theme-zsh-robby {
 
 fn _rcrs-theme-zsh-arrow {
     ifs='' { directory=`{_rcrs-theme-cwd 1 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     color=accent
     if (_rcrs-theme-root) color=privileged
     branch=''
     if (! ~ $#repo 0) {
         branch='git:'^$repo(1)
-        if (! ~ $repo(2) clean) branch=$branch^'*'
+        if (~ $repo(2) staged modified dirty) branch=$branch^'*'
     }
 
     yield {{
@@ -956,7 +940,7 @@ fn _rcrs-theme-zsh-bira {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     identity=identity
     marker='╰─$ '
     branch=''
@@ -971,7 +955,7 @@ fn _rcrs-theme-zsh-bira {
     if (! ~ $#repo 0) {
         branch='‹'^$repo(1)
         tail='› '
-        if (! ~ $repo(2) clean) dirty='●'
+        if (~ $repo(2) staged modified dirty) dirty='●'
     }
     if (! ~ $"VIRTUAL_ENV '') {
         ifs='' { env_name=`{_rcrs-theme-basename $"VIRTUAL_ENV} }
@@ -1000,9 +984,9 @@ fn _rcrs-theme-zsh-clean {
     }
     ifs='
 ' {
-        clock=`{date '+%H:%M:%S'}
+        clock=`{/bin/date '+%H:%M:%S'}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     color=identity
     marker='$ '
     branch=''
@@ -1015,7 +999,7 @@ fn _rcrs-theme-zsh-clean {
     if (! ~ $#repo 0) {
         branch='('^$repo(1)
         tail=') '
-        if (! ~ $repo(2) clean) dirty='✗'
+        if (~ $repo(2) staged modified dirty) dirty='✗'
     }
 
     yield {{
@@ -1038,7 +1022,7 @@ fn _rcrs-theme-zsh-dstufft {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     marker='○ '
     branch=''
     flags=''
@@ -1074,7 +1058,7 @@ fn _rcrs-theme-zsh-flazz {
         directory=`{_rcrs-theme-cwd 3 $1}
         machine=`{_rcrs-theme-host $1}
     }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     symbol='% '
     color=symbol
     mark=''
@@ -1087,7 +1071,7 @@ fn _rcrs-theme-zsh-flazz {
     if (~ words{get mode $1} vi-normal) mark='<<< '
     if (! ~ $#repo 0) {
         branch='‹'^$repo(1)^'› '
-        if (! ~ $repo(2) clean) branch='‹'^$repo(1)^'*› '
+        if (~ $repo(2) staged modified dirty) branch='‹'^$repo(1)^'*› '
     }
     if (data test get (status failed) $1)
         failed=words{get (status code) $1}^' ↵'
@@ -1106,7 +1090,7 @@ fn _rcrs-theme-zsh-flazz {
 
 fn _rcrs-theme-zsh-muse {
     ifs='' { directory=`{_rcrs-theme-cwd 0 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     branch=''
     mark=''
     tail=''
@@ -1118,9 +1102,9 @@ fn _rcrs-theme-zsh-muse {
     failed=''
     if (! ~ $#repo 0) {
         branch=' ('^$repo(1)
-        mark=' ✔'
+        if (~ $repo(2) clean) mark=' ✔'
         tail=')'
-        if (! ~ $repo(2) clean) {
+        if (~ $repo(2) staged modified dirty) {
             mark=' ✘'
             state=dirty
         }
@@ -1151,7 +1135,7 @@ fn _rcrs-theme-zsh-muse {
 
 fn _rcrs-theme-zsh-sorin {
     ifs='' { directory=`{_rcrs-theme-cwd 1 $1} }
-    ifs=' ' { repo=`{_rcrs-theme-git} }
+    ifs=' ' { repo=`{_rcrs-theme-git $1} }
     marker=' ❯ '
     color=symbol
     branch=''

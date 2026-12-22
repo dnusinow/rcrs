@@ -3,7 +3,7 @@ use super::prompt_program::{Appearance, Evaluation, Input};
 use super::{Capture, configured_editor_mode, prompt_context};
 use rcrs::core::Shell;
 use rcrs::editor::{ThemePreview, browse_themes_with_bindings};
-use rcrs::themes::{ColorCapability, GitPoll, GitRequest, GitWorker, Slot, ThemeManager, ansi};
+use rcrs::themes::{ColorCapability, Slot, ThemeManager, ansi};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -26,8 +26,6 @@ pub(super) fn choose(
     context.mode = configured_editor_mode(shell);
     let appearance = Appearance::new(shell, color, no_color);
     let status_words = shell.variable(b"status").unwrap_or_default();
-    let mut git = GitWorker::new();
-    let mut git_started = false;
     let mut captures = HashMap::new();
     let mut results = HashMap::new();
     let mut previous = None;
@@ -40,13 +38,6 @@ pub(super) fn choose(
     };
     browse_themes_with_bindings(names, active, Some(&mut hooks), |index, viewport| {
         let mut shell = shared_shell.borrow_mut();
-        let git_ready = match git.poll() {
-            GitPoll::Ready(_, data) => {
-                context.git = data;
-                true
-            }
-            _ => false,
-        };
         let Some(index) = index else {
             previous = None;
             captures.clear();
@@ -68,15 +59,7 @@ pub(super) fn choose(
                 preview: true,
             },
         );
-        if theme.needs_git() && !git_started {
-            git_started = true;
-            git.start(GitRequest {
-                cwd: context.cwd.clone(),
-                theme_generation: themes.generation(),
-                prompt_generation: 0,
-            });
-        }
-        if git_ready || previous != Some(index) {
+        if previous != Some(index) {
             previous = Some(index);
             let requests: HashSet<_> = [Slot::Primary, Slot::Continuation, Slot::Right]
                 .into_iter()

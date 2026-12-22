@@ -52,6 +52,7 @@ impl<'a> Search<'a> {
         env: &Environment,
         home_path: bool,
         allow_dynamic: bool,
+        allow_external: bool,
         local_file: bool,
     ) -> Output {
         if local_file || ctx.prefix.contains('/') {
@@ -67,7 +68,7 @@ impl<'a> Search<'a> {
             Vec::new()
         };
         if allow_dynamic && provider::check_cancellation().is_ok() {
-            let roots = self.roots(env);
+            let roots = self.roots(env, allow_external);
             let default_sections = std::env::var("MANSECT")
                 .ok()
                 .filter(|value| !value.is_empty());
@@ -84,8 +85,13 @@ impl<'a> Search<'a> {
         }
     }
 
-    fn roots(&self, env: &Environment) -> BTreeSet<PathBuf> {
+    fn roots(&self, env: &Environment, allow_external: bool) -> BTreeSet<PathBuf> {
         let configured = self.path.map(str::to_owned).or_else(|| {
+            if !allow_external {
+                return std::env::var("MANPATH")
+                    .ok()
+                    .filter(|path| !path.is_empty());
+            }
             let program = super::super::executable_path("manpath", env)?;
             let output = command_output(env, program.to_str()?, &[])?;
             let value = String::from_utf8(output).ok()?;

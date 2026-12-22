@@ -24,6 +24,10 @@ fn preview(directory: &Path, dialect: &str, source: &str) -> String {
     let mut shell = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .args(["-i", "--structured-data", "--dialect", dialect])
         .current_dir(directory)
+        .env(
+            "PATH",
+            std::env::join_paths([directory, Path::new("/usr/bin"), Path::new("/bin")]).unwrap(),
+        )
         .env("HOME", directory)
         .env("USER", "lea")
         .env("XDG_CONFIG_HOME", directory)
@@ -50,6 +54,16 @@ fn preview(directory: &Path, dialect: &str, source: &str) -> String {
 #[test]
 fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
     let fixture = Fixture::new("bundled");
+    fs::create_dir(fixture.0.join(".git")).unwrap();
+    fs::write(
+        fixture.0.join(".git/HEAD"),
+        "ref: refs/heads/shared-git-branch\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let git = fixture.0.join("git");
+    fs::write(&git, "#!/bin/sh\nprintf invoked > lookups\n").unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
     let scenario = "
         ifs=':'
         fn git {
@@ -63,6 +77,7 @@ fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
         theme preview avit
         rcrs_keymap=vi
         theme preview bobthefish
+        theme preview workbench
         echo $ifs
     ";
     for dialect in ["plan9port", "rakitzis"] {
@@ -80,18 +95,16 @@ fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
         let avit = lines
             .find(|line| line.contains("shared-git-branch"))
             .unwrap();
-        assert!(avit.contains("shared-git-branch ✗"), "{output}");
-        assert!(avit.contains("✚1 ◒1"), "{output}");
+        assert!(avit.contains("shared-git-branch"), "{output}");
+        assert!(!avit.contains("shared-git-branch ✗"), "{output}");
+        assert!(!avit.contains("shared-git-branch ✔"), "{output}");
+        assert!(!avit.contains("✚1 ◒1"), "{output}");
         let bobthefish = lines.find(|line| line.contains(" I ")).unwrap();
         assert!(bobthefish.contains(" I >"), "{output}");
         assert!(bobthefish.contains(" ± shared-git-branch "), "{output}");
+        assert!(output.contains("git:shared-git-branch"), "{output}");
         assert_eq!(lines.last(), Some(":"), "{output}");
-        assert_eq!(
-            fs::read(fixture.0.join("lookups")).unwrap(),
-            b"xxx",
-            "each programmable prompt queries Git once, including Avit's two slots"
-        );
-        fs::remove_file(fixture.0.join("lookups")).unwrap();
+        assert!(!fixture.0.join("lookups").exists(), "theme invoked Git");
     }
 }
 
