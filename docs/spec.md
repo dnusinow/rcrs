@@ -20,6 +20,7 @@
 - [Daily-driver roadmap](specs/daily-driver.md)
 - [Shell quality of life](specs/quality-of-life.md)
 - [Structured values and data readers](specs/structured-values.md)
+- [Proposed native argument and structured value revision](superpowers/specs/2026-12-21-rc-word-lists-and-structured-values-design.md)
 - [Data access, collection operations, and data pipes](specs/data-operations.md)
 - [Type inspection and conversion](specs/data-types.md)
 

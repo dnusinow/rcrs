@@ -136,6 +136,53 @@ help.
 
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
+## Planned linting
+
+Extend the shared analysis library with a rule-based linter, using existing
+parser spans and control-flow information where possible. Expose advisory
+diagnostics through `rcrs --analyze FILE` and `rcrs --lsp` so agents, CI,
+and editors receive the same findings. Preserve each diagnostic's severity
+when translating to the LSP representation. Keep `--check` parse-only.
+Give each rule a stable code, a documented rationale, and an actionable
+message. Plan a way to suppress a deliberate use and to select warning
+severity in automated checks. Analysis must remain side-effect-free.
+
+The first security rule should accompany the proposed [native byte-pipe
+behavior](../superpowers/specs/2026-12-21-rc-word-lists-and-structured-values-design.md#handoff-to-unix-byte-pipes-rc-06).
+Report a warning when a structured value can enter `|` or an ordinary stdout
+redirection in command position, causing the first recursively flattened word
+to select the command. Start with statically recognizable structured producers
+and literal structured bindings, including qualified `rcrs` library names and
+their imported aliases, and extend to data flow through variables and
+functions as useful.
+Make the risk especially clear for values read or parsed from external input.
+
+```rc
+:read json settings.json | wc -l
+```
+
+Example warning: Structured data entering `|` is flattened and executed.
+Use `|> :to FORMAT` to serialize it, or pass the value as arguments to an
+explicitly named word-oriented command using `*_{...}` for a producing
+call. An explicit choice of data consumer, such as `:to json`, resolves
+this warning. Ordinary rc argument-list dispatch is
+legal and retains its existing behavior. Run this rule only in dialect modes
+that implement the revised structured-value semantics. When type or command
+resolution is unknown, communicate the uncertainty; the absence of a warning
+is insufficient to establish that an input cannot lead to command execution.
+
+Add an advisory rule for suspicious unused structured results from operations
+with known value-only behavior, and for boolean values in status-only
+conditions. A deliberate discard or a call for its ordinary side effects is
+valid. Prefer precise findings over warnings on every structured call.
+
+Acceptance cases include direct expansions, structured-returning calls,
+file-backed data flowing through variables, explicit encoding and unpacking,
+incomplete code, classic compatibility modes, matching batch/editor
+diagnostics and analysis that never invokes a project command. Editor quick
+fixes can offer explicit alternatives where the desired transformation is
+clear; do not guess a serialization format on behalf of the author.
+
 ## Implementation and acceptance
 
 1. Expose a shared analysis API and a batch command. Analyze complete and
