@@ -56,27 +56,6 @@ pub(super) fn dictionary_prefix(
     Ok((entries, reader.index))
 }
 
-/// Recognize the beginning of a current dictionary even when a later
-/// separator or value is malformed. Legacy tokens may contain colons, so an
-/// explicit legacy version can still disambiguate those old spellings.
-pub(super) fn starts_current_dictionary(text: &str) -> bool {
-    let mut reader = Reader {
-        text,
-        index: 2,
-        legacy: false,
-        migration: None,
-    };
-    reader.skip(false);
-    if reader.peek() == Some(b':') {
-        return true;
-    }
-    if reader.value(1).is_ok() {
-        reader.skip(false);
-        return reader.peek() == Some(b':');
-    }
-    false
-}
-
 /// Convert a legacy dictionary using the same passive reader, retaining
 /// original whitespace, comments and safe scalar spellings at every depth.
 pub(super) fn migrate_dictionary(text: &str) -> Result<String, DocumentError> {

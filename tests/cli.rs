@@ -70,8 +70,8 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
     }
     let _cleanup = Cleanup(root.clone());
     let original = root.join("rc");
-    let before = b"# keep invalid UTF-8: \xff\r\necho executed >marker\r\n";
-    let after = b"\r\necho finish # keep\xff\r\n";
+    let before = b"# keep invalid UTF-8: \xff\r\nv={{x old}}\r\necho executed >marker\r\n";
+    let after = b"\r\nfn old { echo {{x old}} |> get x }\r\necho finish # keep\xff\r\n";
     let legacy = b"config preferences {{ version 1 unknown ({{}} () '`{touch marker}') }}";
     let bytes = [before.as_slice(), legacy, after].concat();
     std::fs::write(&original, &bytes).unwrap();
@@ -95,12 +95,28 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
         let repeated = run(&copy);
         assert!(repeated.status.success(), "{repeated:?}");
         assert_eq!(repeated.stdout, migrated.stdout);
+        let check = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .current_dir(&root)
+            .args(["--dialect", dialect, "--structured-data", "--check"])
+            .arg(&copy)
+            .output()
+            .unwrap();
+        assert!(
+            !check.status.success(),
+            "obsolete executable syntax must not become runnable: {check:?}"
+        );
+        assert!(!root.join("marker").exists());
         let invalid = root.join("invalid");
         for declaration in [
             b"config preferences {{ version: 2, value: `{touch marker} }}".as_slice(),
             b"config preferences {{ version 1 value `{touch marker} }}",
             b"config preferences {{ version: 2 unknown true }}",
+            b"config preferences {{ version:2 unknown }}",
             b"config preferences {{ version 8 }}",
+            b"config preferences {{ name: Alice }}",
+            b"if (true)\nconfig preferences {{ version 1 unknown yes }}",
+            b"config preferences {{ version 1 unknown yes }} && echo unexpected",
+            b"config preferences {{ version 1 }}\nconfig preferences {{ version 1 }}",
         ] {
             std::fs::write(&invalid, [before.as_slice(), declaration, after].concat()).unwrap();
             let failed = run(&invalid);

@@ -146,6 +146,13 @@ fn readers_reject_oversized_documents_and_alias_expansion() {
             .unwrap_err()
             .contains("limit")
     );
+    for format in ["rcrs", "rcrs-v1"] {
+        assert!(
+            parse(format, oversized.as_bytes())
+                .unwrap_err()
+                .contains("limit")
+        );
+    }
     let mut exponential = String::from("level0: &a0 [0]\n");
     for depth in 1..24 {
         let previous = depth - 1;
@@ -306,6 +313,28 @@ fn legacy_empty_dictionary_and_versioned_documents_are_distinct() {
     assert_eq!(encode("rcrs", &vector).unwrap(), "{{}}");
     assert!(parse("rcrs", b"# rcrs-data-format: 1\n{{}}").is_err());
     assert!(encode("rcrs-v1", &legacy).is_err());
+}
+
+#[test]
+fn native_readers_enforce_depth_and_roundtrip_exact_decimals() {
+    for (format, open, close) in [("rcrs", "{{", "}}"), ("rcrs-v1", "(", ")")] {
+        let at_limit = format!("{}0{}", open.repeat(127), close.repeat(127));
+        assert!(parse(format, at_limit.as_bytes()).is_ok(), "{format}");
+        let beyond_limit = format!("{}0{}", open.repeat(128), close.repeat(128));
+        assert!(
+            parse(format, beyond_limit.as_bytes())
+                .unwrap_err()
+                .contains("nesting limit"),
+            "{format}"
+        );
+        let exact = "123456789012345678901234567890.01234567890123456789";
+        let value = parse(format, exact.as_bytes()).unwrap();
+        assert_eq!(encode("rcrs", &value).unwrap(), exact);
+        assert_eq!(
+            parse("rcrs", encode("rcrs", &value).unwrap().as_bytes()).unwrap(),
+            value
+        );
+    }
 }
 
 #[test]

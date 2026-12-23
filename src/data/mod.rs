@@ -187,37 +187,70 @@ pub fn native_dictionary_prefix(bytes: &[u8]) -> Result<(Vec<NativeEntry>, usize
     native_dictionary_prefix_versioned(bytes).map(|(entries, length, _)| (entries, length))
 }
 
-/// Read a profile dictionary and identify whether it used the legacy grammar.
+fn dictionary_text(bytes: &[u8]) -> &str {
+    let bytes = &bytes[..bytes.len().min(MAX_INPUT_BYTES)];
+    // Executable shell source following the dictionary need not be UTF-8.
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap(),
+    }
+}
+
+/// Read an explicitly current dictionary before its preference version field
+/// has been written (the migration's intermediate text can be ambiguous).
+pub fn native_current_dictionary_prefix(bytes: &[u8]) -> Result<(Vec<NativeEntry>, usize), String> {
+    native::dictionary_prefix(dictionary_text(bytes), false).map_err(|error| error.to_string())
+}
+
+/// Read a profile dictionary and identify which grammar it used. The version
+/// field is reserved by the profile format; other keys remain ordinary data.
 pub fn native_dictionary_prefix_versioned(
     bytes: &[u8],
 ) -> Result<(Vec<NativeEntry>, usize, bool), String> {
-    let bytes = &bytes[..bytes.len().min(MAX_INPUT_BYTES)];
-    // Executable shell source following the dictionary need not be UTF-8.
-    let text = match std::str::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap(),
-    };
-    native::dictionary_prefix(text, false)
-        .map(|(entries, length)| (entries, length, false))
-        .or_else(|current| {
-            let Ok((entries, length)) = native::dictionary_prefix(text, true) else {
-                return Err(current);
-            };
-            // A malformed current declaration can accidentally parse as
-            // legacy pairs. Only an explicit legacy version disambiguates
-            // punctuation at the start of such an unquoted dictionary.
-            let legacy_version = entries
+    let text = dictionary_text(bytes);
+    let current = native::dictionary_prefix(text, false);
+    let old = native::dictionary_prefix(text, true);
+    let version = |entries: &[NativeEntry]| entries.iter().any(|entry| entry.key == "version");
+    match (current, old) {
+        (Ok((entries, length)), _) if version(&entries) => {
+            // Only a successfully decoded current version field declares
+            // current syntax. The old grammar may see a different key.
+            Ok((entries, length, false))
+        }
+        (_, Ok((entries, length))) if version(&entries) => {
+            // An actual v1 version key disambiguates another key called
+            // `version:` (or any other colon-containing legacy key).
+            Ok((entries, length, true))
+        }
+        (Ok((current, current_length)), Ok((previous, previous_length))) => {
+            if current_length != previous_length
+                || !current
+                    .iter()
+                    .map(|entry| (&entry.key, &entry.value))
+                    .eq(previous.iter().map(|entry| (&entry.key, &entry.value)))
+            {
+                return Err(
+                    "ambiguous unversioned preferences dictionary; specify version 1 or version: 2"
+                        .into(),
+                );
+            }
+            Ok((current, current_length, false))
+        }
+        (Ok((entries, length)), Err(_)) => Ok((entries, length, false)),
+        (Err(current), Ok((entries, length))) => {
+            // An apparent current version marker with broken punctuation
+            // must not become an unknown legacy key just because its text
+            // happens to parse as alternating pairs.
+            if entries
                 .iter()
-                .any(|entry| entry.key == "version" && entry.value == Value::Number("1".into()));
-            let current_version = entries.iter().any(|entry| {
-                entry.key == "version:" && &text[entry.key_span.clone()] == "version:"
-            });
-            if current_version || !legacy_version && native::starts_current_dictionary(text) {
-                return Err(current);
+                .any(|entry| text[entry.key_span.clone()].starts_with("version:"))
+            {
+                return Err(current.to_string());
             }
             Ok((entries, length, true))
-        })
-        .map_err(|error| error.to_string())
+        }
+        (Err(current), Err(_)) => Err(current.to_string()),
+    }
 }
 
 /// Convert a validated legacy profile dictionary to current grammar, keeping

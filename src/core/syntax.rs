@@ -94,6 +94,7 @@ pub fn lex_with_data(
         source,
         dialect,
         structured_data,
+        false,
         &mut tokens,
         None,
         &HashSet::new(),
@@ -114,6 +115,7 @@ fn lex_into(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
+    legacy_collections: bool,
     tokens: &mut Vec<Token>,
     mut profile_blocks: Option<&mut Vec<ProfileDeclaration>>,
     ordinary_braces: &HashSet<usize>,
@@ -160,6 +162,7 @@ fn lex_into(
             .as_ref()
             .is_some_and(|level| level.split_separators == 0);
         if structured_data
+            && !legacy_collections
             && ch == b'{'
             && next == Some(b'{')
             && !ordinary_braces.contains(&(source_offset + start))
@@ -638,7 +641,49 @@ pub fn profile_declaration(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Option<ProfileDeclaration>, Error> {
-    let parsed = parse_source(source, dialect, structured_data, SourceMode::Profile);
+    validate_profile_declaration(parse_source(
+        source,
+        dialect,
+        structured_data,
+        SourceMode::Profile,
+    ))
+}
+
+/// For a copy migration only, recognize the previous native literal grammar
+/// outside the passive preferences declaration. Prefer the grammar matching
+/// the profile version when both parse, and never fall back after a valid
+/// syntax tree establishes that the declaration is compound or nested.
+pub fn migration_profile_declaration(
+    source: &[u8],
+    dialect: Dialect,
+) -> Result<Option<ProfileDeclaration>, Error> {
+    let current = parse_source(source, dialect, true, SourceMode::Profile);
+    let parsed = |source: &ParsedSource| source.lex_errors.is_empty() && source.tree.is_ok();
+    let legacy_preferences = current
+        .profile_blocks
+        .first()
+        .is_some_and(|(_, dictionary)| {
+            crate::data::native_dictionary_prefix_versioned(&source[dictionary.clone()])
+                .is_ok_and(|(_, _, legacy)| legacy)
+        });
+    if parsed(&current) && !legacy_preferences {
+        return validate_profile_declaration(current);
+    }
+    let legacy = parse_source(source, dialect, true, SourceMode::LegacyProfile);
+    if parsed(&legacy) {
+        return validate_profile_declaration(legacy);
+    }
+    if parsed(&current) {
+        return validate_profile_declaration(current);
+    }
+    let classic = parse_source(source, dialect, false, SourceMode::Profile);
+    if parsed(&classic) {
+        return validate_profile_declaration(classic);
+    }
+    validate_profile_declaration(current)
+}
+
+fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDeclaration>, Error> {
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);
     }
@@ -834,6 +879,7 @@ pub(crate) fn tokens_for_analysis(
 enum SourceMode {
     Strict,
     Profile,
+    LegacyProfile,
     Tokens,
     Analysis,
 }
@@ -863,8 +909,10 @@ fn parse_source(
                 source,
                 dialect,
                 structured_data,
+                mode == SourceMode::LegacyProfile,
                 &mut tokens,
-                (mode == SourceMode::Profile).then_some(&mut profile_blocks),
+                matches!(mode, SourceMode::Profile | SourceMode::LegacyProfile)
+                    .then_some(&mut profile_blocks),
                 &ordinary_braces,
                 0,
             );
@@ -878,6 +926,7 @@ fn parse_source(
             eof: source.len(),
             dialect,
             structured_data,
+            legacy_collections: mode == SourceMode::LegacyProfile,
             recovery: matches!(mode, SourceMode::Tokens | SourceMode::Analysis)
                 .then_some(&mut parser_errors),
             depth: 0,
@@ -918,6 +967,7 @@ fn analysis_lex(
             &source[offset..],
             dialect,
             structured_data,
+            false,
             &mut segment,
             None,
             ordinary_braces,
@@ -969,6 +1019,7 @@ struct Parser<'a> {
     eof: usize,
     dialect: Dialect,
     structured_data: bool,
+    legacy_collections: bool,
     recovery: Option<&'a mut Vec<Error>>,
     depth: usize,
     ordinary_braces: &'a HashSet<usize>,
@@ -1025,7 +1076,7 @@ impl Parser<'_> {
     }
 
     fn discover_ordinary_group(&mut self, closes_split_separator: bool) {
-        if self.at_collection() {
+        if !self.legacy_collections && self.at_collection() {
             let start = self.span().start;
             if !self.ordinary_braces.contains(&start)
                 && self.discovered_group.is_none()
@@ -1309,17 +1360,20 @@ impl Parser<'_> {
             }
             let condition = self.condition()?;
             self.newline();
-            let previous = std::mem::replace(&mut self.else_boundary, self.structured_data);
+            let previous = std::mem::replace(
+                &mut self.else_boundary,
+                self.structured_data && !self.legacy_collections,
+            );
             let yes = self.command(0);
             self.else_boundary = previous;
             let yes = yes?;
             let mut no = None;
             if self.structured_data || self.dialect == Dialect::Rakitzis {
                 let before = self.index;
-                if !self.structured_data {
+                if !self.structured_data || self.legacy_collections {
                     self.newline();
                 }
-                if if self.structured_data {
+                if if self.structured_data && !self.legacy_collections {
                     self.keyword(b"else")
                 } else {
                     self.reserved(b"else")
@@ -1470,6 +1524,16 @@ impl Parser<'_> {
 
     fn collection(&mut self) -> Result<WordKind, Error> {
         self.newline();
+        if self.legacy_collections {
+            let mut entries = Vec::new();
+            while !self.collection_close()? {
+                let key = self.word()?;
+                self.newline();
+                entries.push((key, self.word()?));
+                self.newline();
+            }
+            return Ok(WordKind::Dict(entries));
+        }
         if self.collection_close()? {
             return Ok(WordKind::Vector(Vec::new()));
         }
@@ -1544,7 +1608,7 @@ impl Parser<'_> {
                     )
             )
         ) || (self.structured_data && self.else_boundary && self.at_keyword(b"else"))
-            || (!self.structured_data
+            || ((!self.structured_data || self.legacy_collections)
                 && self.dialect == Dialect::Rakitzis
                 && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b"else"))
     }

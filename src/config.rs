@@ -58,12 +58,21 @@ pub(crate) fn read_startup_profile(
     parse_startup_profile(source.as_deref().unwrap_or_default(), dialect)
 }
 
-fn declaration(source: &[u8], dialect: Dialect) -> Result<Option<Declaration>, String> {
+fn declaration(
+    source: &[u8],
+    dialect: Dialect,
+    migration: bool,
+) -> Result<Option<Declaration>, String> {
     // The declaration is native even when ordinary rc uses classic syntax.
     // Try native first, then the classic parser for existing compatibility rc.
-    let spans = syntax::profile_declaration(source, dialect, true)
-        .or_else(|native| syntax::profile_declaration(source, dialect, false).map_err(|_| native))
-        .map_err(|error| error.to_string())?;
+    let spans = if migration {
+        syntax::migration_profile_declaration(source, dialect)
+    } else {
+        syntax::profile_declaration(source, dialect, true).or_else(|native| {
+            syntax::profile_declaration(source, dialect, false).map_err(|_| native)
+        })
+    }
+    .map_err(|error| error.to_string())?;
     let Some((command, dictionary)) = spans else {
         return Ok(None);
     };
@@ -78,7 +87,10 @@ fn declaration(source: &[u8], dialect: Dialect) -> Result<Option<Declaration>, S
 }
 
 pub(crate) fn parse_profile(source: &[u8], dialect: Dialect) -> Result<Profile, String> {
-    let (profile, diagnostic) = parse_startup_profile(source, dialect)?;
+    validated_profile(parse_startup_profile(source, dialect)?)
+}
+
+fn validated_profile((profile, diagnostic): (Profile, Option<String>)) -> Result<Profile, String> {
     match diagnostic {
         Some(error) => Err(error),
         None => Ok(profile),
@@ -89,7 +101,14 @@ fn parse_startup_profile(
     source: &[u8],
     dialect: Dialect,
 ) -> Result<(Profile, Option<String>), String> {
-    let declaration = declaration(source, dialect)?;
+    let declaration = declaration(source, dialect, false)?;
+    Ok(profile_from_declaration(source, declaration))
+}
+
+fn profile_from_declaration(
+    source: &[u8],
+    declaration: Option<Declaration>,
+) -> (Profile, Option<String>) {
     let mut profile = Profile {
         source: source.to_vec(),
         executable: source.to_vec(),
@@ -155,7 +174,7 @@ fn parse_startup_profile(
                 .collect();
         }
     }
-    Ok((profile, diagnostic))
+    (profile, diagnostic)
 }
 
 pub(crate) fn read_source(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -357,14 +376,14 @@ fn update_source(
         entries,
         legacy,
         ..
-    }) = declaration(source, dialect)?
+    }) = declaration(source, dialect, false)?
     {
         if legacy {
             return Err("legacy preferences version 1; convert a copy using rcrs --migrate-profile PATH before saving".into());
         }
         if !entries.iter().any(|entry| entry.key == "version") {
             edit_dictionary(&mut result, dictionary, &entries, "version", Some("2"))?;
-            let declaration = declaration(&result, dialect)?.expect("updated declaration");
+            let declaration = declaration(&result, dialect, false)?.expect("updated declaration");
             edit_dictionary(
                 &mut result,
                 declaration.dictionary,
@@ -392,21 +411,18 @@ fn update_source(
 /// Transform only the passive preference block. The caller publishes the
 /// completed copy to stdout, leaving original files and executable bytes alone.
 pub(crate) fn migrate_profile(source: &[u8], dialect: Dialect) -> Result<Vec<u8>, String> {
-    let previous = parse_profile(source, dialect)?;
-    let Some(Declaration {
-        dictionary,
-        legacy: true,
-        ..
-    }) = declaration(source, dialect)?
-    else {
+    let original = declaration(source, dialect, true)?;
+    let dictionary = original
+        .as_ref()
+        .filter(|declaration| declaration.legacy)
+        .map(|declaration| declaration.dictionary.clone());
+    let previous = validated_profile(profile_from_declaration(source, original))?;
+    let Some(dictionary) = dictionary else {
         return Ok(source.to_vec());
     };
     let mut result = source.to_vec();
     let converted = data::migrate_legacy_dictionary(&source[dictionary.clone()])?;
-    let (entries, length, legacy) = data::native_dictionary_prefix_versioned(converted.as_bytes())?;
-    if legacy {
-        return Err("could not convert preferences to version 2".into());
-    }
+    let (entries, length) = data::native_current_dictionary_prefix(converted.as_bytes())?;
     let start = dictionary.start;
     result.splice(dictionary, converted.bytes());
     edit_dictionary(
@@ -416,7 +432,8 @@ pub(crate) fn migrate_profile(source: &[u8], dialect: Dialect) -> Result<Vec<u8>
         "version",
         Some("2"),
     )?;
-    let current = parse_profile(&result, dialect)?;
+    let updated = declaration(&result, dialect, true)?;
+    let current = validated_profile(profile_from_declaration(&result, updated))?;
     if current.values != previous.values || current.executable != previous.executable {
         return Err("could not preserve preferences and executable source while converting".into());
     }
@@ -932,6 +949,96 @@ mod tests {
         }
         assert_eq!(migrate_profile(&converted, DIALECT).unwrap(), converted);
         assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn explicit_legacy_version_disambiguates_unknown_version_colon_key() {
+        for original in [
+            b"config preferences {{ version 1 version: 99 }}\n".as_slice(),
+            b"config preferences {{ version: 99 version 1 }}\n",
+        ] {
+            let previous = parse_profile(original, DIALECT).unwrap();
+            assert_eq!(previous.values["version:"], Value::Number("99".into()));
+            assert!(!previous.values.contains_key("version"));
+            let migrated = migrate_profile(original, DIALECT).unwrap();
+            assert_eq!(
+                parse_profile(&migrated, DIALECT).unwrap().values,
+                previous.values
+            );
+            let migrated = String::from_utf8(migrated).unwrap();
+            assert!(migrated.contains("'version:': 99"));
+            assert!(migrated.contains("version: 2"));
+        }
+    }
+
+    #[test]
+    fn unversioned_profiles_require_explicit_selection_only_when_ambiguous() {
+        let legacy = b"config preferences {{ my:key value }}\n";
+        let previous = parse_profile(legacy, DIALECT).unwrap();
+        assert_eq!(previous.values["my:key"], Value::String("value".into()));
+        let migrated = migrate_profile(legacy, DIALECT).unwrap();
+        assert_eq!(
+            parse_profile(&migrated, DIALECT).unwrap().values,
+            previous.values
+        );
+
+        let source = b"config preferences {{ name: Alice }}\n";
+        for error in [
+            parse_profile(source, DIALECT).unwrap_err(),
+            migrate_profile(source, DIALECT).unwrap_err(),
+        ] {
+            assert!(
+                error.contains("ambiguous unversioned preferences dictionary"),
+                "{error}"
+            );
+            assert!(error.contains("version 1 or version: 2"), "{error}");
+        }
+        let legacy = b"config preferences {{ version 1 name: Alice }}\n";
+        let current = b"config preferences {{ version: 2, name: Alice }}\n";
+        assert_eq!(
+            parse_profile(legacy, DIALECT).unwrap().values["name:"],
+            Value::String("Alice".into())
+        );
+        assert_eq!(
+            parse_profile(current, DIALECT).unwrap().values["name"],
+            Value::String("Alice".into())
+        );
+
+        let current_only = b"config preferences {{ 'name': Alice }}\n";
+        let profile = parse_profile(current_only, DIALECT).unwrap();
+        assert_eq!(profile.values["name"], Value::String("Alice".into()));
+        let directory = TestDirectory::new();
+        let path = directory.0.join("rc");
+        fs::write(&path, current_only).unwrap();
+        save_preference(&path, DIALECT, "another", Some(&Value::Bool(true)), None).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("version: 2"));
+    }
+
+    #[test]
+    fn migration_alone_accepts_old_executable_literals_and_legacy_else_scope() {
+        let before = b"v={{name old}}\nfn old { echo {{x old}} |> get x }\n";
+        let preferences = b"config preferences {{ version 1 history.private true }}\n";
+        let after = b"fn later { echo {{other ($v {{}})}} }\n";
+        let source = [before.as_slice(), preferences, after].concat();
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            assert!(parse_profile(&source, dialect).is_err());
+            let migrated = migrate_profile(&source, dialect).unwrap();
+            assert!(migrated.starts_with(before));
+            assert!(migrated.ends_with(after));
+            assert!(parse_profile(&migrated, dialect).is_err());
+            assert!(syntax::check_with_data(&migrated, dialect, true).is_err());
+            for compound in [
+                b"if (true)\nconfig preferences {{ version 1 history.private true }}\n".as_slice(),
+                b"if (false) echo never\nelse\nconfig preferences {{ version 1 history.private true }}\n",
+                b"config preferences {{ version 1 history.private true }} && echo extra\n",
+                b"config preferences {{ version 1 history.private true }} >file\n",
+                b"config preferences {{ version 1 history.private true }}\nconfig preferences {{ version 1 }}\n",
+            ] {
+                let source = [before.as_slice(), compound, after].concat();
+                let error = migrate_profile(&source, dialect).unwrap_err();
+                assert!(error.contains("profile declaration") || error.contains("duplicate config preferences"), "{dialect:?}: {error}");
+            }
+        }
     }
 
     #[test]
