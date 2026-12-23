@@ -972,15 +972,60 @@ mod tests {
     }
 
     #[test]
-    fn unversioned_profiles_require_explicit_selection_only_when_ambiguous() {
-        let legacy = b"config preferences {{ my:key value }}\n";
+    fn supported_versions_take_precedence_over_other_decoded_version_fields() {
+        let legacy = b"config preferences {{'x': version, 1 : val, version: 7}}\n";
         let previous = parse_profile(legacy, DIALECT).unwrap();
-        assert_eq!(previous.values["my:key"], Value::String("value".into()));
+        assert_eq!(previous.values["x"], Value::String(":".into()));
+        assert_eq!(previous.values[":"], Value::String("val".into()));
+        assert_eq!(previous.values["version:"], Value::Number("7".into()));
         let migrated = migrate_profile(legacy, DIALECT).unwrap();
         assert_eq!(
             parse_profile(&migrated, DIALECT).unwrap().values,
             previous.values
         );
+
+        let current = b"config preferences {{'x': version, 7 : val, version: 2}}\n";
+        let profile = parse_profile(current, DIALECT).unwrap();
+        assert_eq!(profile.values["x"], Value::String("version".into()));
+        assert_eq!(profile.values["7"], Value::String("val".into()));
+        assert_eq!(migrate_profile(current, DIALECT).unwrap(), current);
+
+        for ambiguous in [
+            b"config preferences {{'x': version, 1 : val, version: 2}}\n".as_slice(),
+            b"config preferences {{'x': version, 3 : val, version: 7}}\n",
+        ] {
+            for error in [
+                parse_profile(ambiguous, DIALECT).unwrap_err(),
+                migrate_profile(ambiguous, DIALECT).unwrap_err(),
+            ] {
+                assert!(
+                    error.contains("ambiguous preferences version fields"),
+                    "{error}"
+                );
+                assert!(error.contains("quote ambiguous keys"), "{error}");
+            }
+        }
+        for unsupported in [
+            b"config preferences {{version 3}}\n".as_slice(),
+            b"config preferences {{version: 3}}\n",
+        ] {
+            let error = parse_profile(unsupported, DIALECT).unwrap_err();
+            assert!(error.contains("unsupported preferences version"), "{error}");
+        }
+    }
+
+    #[test]
+    fn unversioned_profiles_require_explicit_selection_only_when_ambiguous() {
+        for key in ["my:key", "version:key", "version:2"] {
+            let legacy = format!("config preferences {{{{ {key} value }}}}\n");
+            let previous = parse_profile(legacy.as_bytes(), DIALECT).unwrap();
+            assert_eq!(previous.values[key], Value::String("value".into()));
+            let migrated = migrate_profile(legacy.as_bytes(), DIALECT).unwrap();
+            assert_eq!(
+                parse_profile(&migrated, DIALECT).unwrap().values,
+                previous.values
+            );
+        }
 
         let source = b"config preferences {{ name: Alice }}\n";
         for error in [

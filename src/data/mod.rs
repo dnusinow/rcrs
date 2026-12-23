@@ -210,40 +210,61 @@ pub fn native_dictionary_prefix_versioned(
     let text = dictionary_text(bytes);
     let current = native::dictionary_prefix(text, false);
     let old = native::dictionary_prefix(text, true);
-    let version = |entries: &[NativeEntry]| entries.iter().any(|entry| entry.key == "version");
+    fn version(entries: &[NativeEntry]) -> Option<&Value> {
+        entries
+            .iter()
+            .find(|entry| entry.key == "version")
+            .map(|entry| &entry.value)
+    }
     match (current, old) {
-        (Ok((entries, length)), _) if version(&entries) => {
-            // Only a successfully decoded current version field declares
-            // current syntax. The old grammar may see a different key.
-            Ok((entries, length, false))
-        }
-        (_, Ok((entries, length))) if version(&entries) => {
-            // An actual v1 version key disambiguates another key called
-            // `version:` (or any other colon-containing legacy key).
-            Ok((entries, length, true))
-        }
         (Ok((current, current_length)), Ok((previous, previous_length))) => {
+            let current_version = version(&current);
+            let previous_version = version(&previous);
+            let current_supported = current_version == Some(&Value::Number("2".into()));
+            let previous_supported = previous_version == Some(&Value::Number("1".into()));
+            // Actual supported versions take priority over coincidental
+            // occurrences of the reserved key under the other grammar.
+            if current_supported != previous_supported {
+                return Ok(if current_supported {
+                    (current, current_length, false)
+                } else {
+                    (previous, previous_length, true)
+                });
+            }
+            // If only one grammar carries a version field, let the profile
+            // validator report its unsupported value if necessary.
+            if current_version.is_some() != previous_version.is_some() {
+                return Ok(if current_version.is_some() {
+                    (current, current_length, false)
+                } else {
+                    (previous, previous_length, true)
+                });
+            }
             if current_length != previous_length
                 || !current
                     .iter()
                     .map(|entry| (&entry.key, &entry.value))
                     .eq(previous.iter().map(|entry| (&entry.key, &entry.value)))
             {
-                return Err(
+                let message = if current_version.is_some() {
+                    "ambiguous preferences version fields; reformat the version field and quote ambiguous keys to select version 1 or version: 2"
+                } else {
                     "ambiguous unversioned preferences dictionary; specify version 1 or version: 2"
-                        .into(),
-                );
+                };
+                return Err(message.into());
             }
             Ok((current, current_length, false))
         }
         (Ok((entries, length)), Err(_)) => Ok((entries, length, false)),
         (Err(current), Ok((entries, length))) => {
             // An apparent current version marker with broken punctuation
-            // must not become an unknown legacy key just because its text
-            // happens to parse as alternating pairs.
-            if entries
-                .iter()
-                .any(|entry| text[entry.key_span.clone()].starts_with("version:"))
+            // must not become an unknown legacy key. An actual legacy
+            // version field disambiguates that key, and longer colon-
+            // containing names remain ordinary legacy keys.
+            if version(&entries).is_none()
+                && entries
+                    .iter()
+                    .any(|entry| &text[entry.key_span.clone()] == "version:")
             {
                 return Err(current.to_string());
             }

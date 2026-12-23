@@ -111,7 +111,7 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
             b"config preferences {{ version: 2, value: `{touch marker} }}".as_slice(),
             b"config preferences {{ version 1 value `{touch marker} }}",
             b"config preferences {{ version: 2 unknown true }}",
-            b"config preferences {{ version:2 unknown }}",
+            b"config preferences {{'x': version, 1 : val, version: 2}}",
             b"config preferences {{ version 8 }}",
             b"config preferences {{ name: Alice }}",
             b"if (true)\nconfig preferences {{ version 1 unknown yes }}",
