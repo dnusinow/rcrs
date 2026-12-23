@@ -92,6 +92,9 @@ impl Shell {
             .cloned()
             .or_else(|| self.lookup(b"home")?.into_iter().next())
             .unwrap_or_default();
+        if self.structured_data() && target.contains(&0) {
+            return Err(Error::runtime("NUL in directory pathname"));
+        }
         let path = Path::new(OsStr::from_bytes(&target));
         let success = self.change_using_cdpath(path, true);
         if !success {

@@ -1285,7 +1285,11 @@ impl Parser<'_> {
     }
 
     fn command_inner(&mut self, min: u8) -> Result<Command, Error> {
-        let mut left = self.prefix()?;
+        let left = self.prefix()?;
+        self.command_tail(left, min)
+    }
+
+    fn command_tail(&mut self, mut left: Command, min: u8) -> Result<Command, Error> {
         let mut operators = 0;
         loop {
             let (priority, operator) = match self.peek() {
@@ -1470,6 +1474,10 @@ impl Parser<'_> {
             });
         }
         let first = self.word()?;
+        self.simple_prefix(first)
+    }
+
+    fn simple_prefix(&mut self, first: Word) -> Result<Command, Error> {
         if self.take(Op::Eq) {
             let value = self.word()?;
             let body = if self.at_end() {
@@ -1601,9 +1609,12 @@ impl Parser<'_> {
     fn unpack_operand(&mut self) -> Result<UnpackOperand, Error> {
         self.without_else_boundary(|parser| {
             parser.newline();
-            let start = parser.index;
+            let span = parser.span();
+            let collection = parser.at_collection();
             // A single expression reading a value must not dispatch its words.
-            if parser.at_collection()
+            // Reuse a parsed leading word in a producing call: reparsing it
+            // would double the work at every nested unpack operand.
+            let command = if collection
                 || parser.at_lambda()
                 || matches!(
                     parser.peek(),
@@ -1612,17 +1623,27 @@ impl Parser<'_> {
                             | TokenKind::Unpack(_)
                             | TokenKind::Word(_, true)
                     )
-                )
-            {
+                ) {
                 let word = parser.word()?;
+                let after_word = parser.index;
                 parser.newline();
                 if parser.peek() == Some(&TokenKind::Op(Op::RightBrace)) {
                     return Ok(UnpackOperand::Value(Box::new(word)));
                 }
-                parser.index = start;
-            }
-            let span = parser.span();
-            let command = parser.command(3)?;
+                parser.index = after_word;
+                if collection {
+                    return Err(Error::new(
+                        span,
+                        "expected a value or a simple producing command",
+                    ));
+                }
+                parser.bounded_depth(|parser| {
+                    let left = parser.simple_prefix(word)?;
+                    parser.command_tail(left, 3)
+                })?
+            } else {
+                parser.command(3)?
+            };
             if !is_simple_call(&command) {
                 return Err(Error::new(
                     span,

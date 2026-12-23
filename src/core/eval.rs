@@ -2048,12 +2048,12 @@ impl Shell {
     }
 
     fn execute(&mut self, args: &[Bytes], replace_external: bool) -> Result<(), Error> {
-        if self.structured_data() && args.iter().any(|word| word.contains(&0)) {
-            return Err(Error::runtime("NUL in command argument"));
-        }
         let Some((command, args)) = args.split_first() else {
             return Ok(());
         };
+        if self.structured_data() && command.contains(&0) {
+            return Err(Error::runtime("NUL in command name"));
+        }
         if self.flags.contains(&b'x') {
             eprintln!(
                 "{}",
@@ -2089,6 +2089,11 @@ impl Shell {
         }
         if args.is_empty() && self.autocd_directory(command) {
             return self.cd(std::slice::from_ref(command));
+        }
+        // Check external arguments before allocating a foreground job or
+        // spawning a process. Word-oriented shell builtins may consume NUL.
+        if self.structured_data() && args.iter().any(|arg| arg.contains(&0)) {
+            return Err(Error::runtime("NUL in external argument"));
         }
         if self.jobs.is_some() {
             let words = std::iter::once(command)
@@ -2524,6 +2529,9 @@ impl Shell {
                 let Some((file, args)) = args.split_first() else {
                     return Ok(true);
                 };
+                if self.structured_data() && file.contains(&0) {
+                    return Err(Error::runtime("NUL in sourced pathname"));
+                }
                 let paths = if self.dialect == Dialect::Rakitzis {
                     vec![PathBuf::from(OsStr::from_bytes(file))]
                 } else {
@@ -2564,6 +2572,9 @@ impl Shell {
                 let Some((name, args)) = args.split_first() else {
                     return Err(Error::runtime("missing builtin name"));
                 };
+                if self.structured_data() && name.contains(&0) {
+                    return Err(Error::runtime("NUL in command name"));
+                }
                 if !self.invoke_builtin_handler(name, args) && !self.builtin(name, args)? {
                     self.external(name, args, false)?;
                 }

@@ -121,3 +121,15 @@ fn adjacent_unpack_is_contextual_and_accepts_data_pipe_operands() {
         );
     }
 }
+
+#[test]
+fn nested_value_headed_unpack_calls_parse_without_reparsing_their_prefix() {
+    let mut operand = String::from("vector x");
+    for _ in 0..26 {
+        operand = format!("*{{{operand} other}}");
+    }
+    let source = format!("echo {operand}");
+    for dialect in DIALECTS {
+        check_with_data(source.as_bytes(), dialect, true).unwrap();
+    }
+}

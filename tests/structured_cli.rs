@@ -1075,3 +1075,43 @@ to-string {{a, b}} || echo rejected
         assert!(!directory.join("typed-marker").exists());
     }
 }
+
+#[test]
+fn projected_nul_is_allowed_by_internal_word_operations_only() {
+    let source = r#"w=*_{parse json '"a\u0000b"'}
+~ $w $w || exit 1
+builtin echo $w"#;
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--clean",
+            "--structured-data",
+            "--dialect=rakitzis",
+            "-c",
+            source,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(output.stdout, b"a\x00b\n");
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args([
+                "--clean",
+                "--structured-data",
+                "--dialect",
+                dialect,
+                "-c",
+                r#"w=*_{parse json '"a\u0000b"'}; /usr/bin/printf '%s' $w"#,
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("NUL in external argument"),
+            "{output:?}"
+        );
+    }
+}
