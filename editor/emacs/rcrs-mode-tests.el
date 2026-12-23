@@ -9,7 +9,7 @@
 
 (ert-deftest rcrs-mode-lexical-highlighting-and-index ()
   (with-temp-buffer
-    (insert "fn greet {\ncat <<'END'\nfn hidden { $ignored }\nEND\necho 'it''s # literal' name#part # comment\n}\nfn second { echo ok |> emit $___private }\n")
+    (insert "fn greet {\ncat <<'END'\nfn hidden { $ignored }\nEND\necho 'it''s # literal' name#part # comment\n}\nfn second { echo ok |> to rcrs $___private }\n")
     (rcrs-mode)
     (font-lock-ensure)
     (should (nth 3 (syntax-ppss (rcrs-test--point "hidden"))))
@@ -35,7 +35,7 @@
     (should (eq 'font-lock-function-name-face (get-text-property (rcrs-test--point "shown") 'face)))))
 
 (ert-deftest rcrs-mode-distinguishes-dialects-and-native-forms ()
-  (let ((source "echo {{x (a b)}}; map lam{echo ok} *_{get name $_private} |> emit
+  (let ((source "echo {{x (a b)}}; map lam{echo ok} *_{get name $_private} |> to rcrs
 cat <<[0]END
 $$cash $expanded
 END
@@ -53,7 +53,7 @@ END
     (let ((rcrs-dialect 'rakitzis) (rcrs-rc-compat t))
       (with-temp-buffer
         (insert "echo $^joined; cat <<<'here string'
-echo lam{echo ok} |> emit
+echo lam{echo ok} |> to rcrs
 ")
         (rcrs-mode)
         (font-lock-ensure)

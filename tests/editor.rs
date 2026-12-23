@@ -799,8 +799,8 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
         tty.write_all(
             concat!(
                 "fn pty-theme { badge=LIVE-ONLY; ",
-                "if (data test get preview $1) badge=PREVIEW-ONLY; ",
-                "if (! data test get preview $1) ",
+                "if (~ *_{get preview $1} true) badge=PREVIEW-ONLY; ",
+                "if (! ~ *_{get preview $1} true) ",
                 "/bin/sh -c 'while [ ! -f release ]; do sleep 0.01; done'; ",
                 "yield {{primary: {{{{text: $badge}}, {{kind: fill, glyph: '-'}}, ",
                 "{{kind: line_break}}, {{text: 'dynamic> '}}}}, ",
@@ -1571,7 +1571,7 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
             read_until(tty, received, "\x1b[38;2;18;52;86m");
             tty.write_all(b"\x03").unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"theme context |> get color |> emit json\r")
+            tty.write_all(b"theme context |> get color |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
 
@@ -1580,7 +1580,7 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
             read_until(tty, received, "\x1b[?2004l");
             read_until(tty, received, "\x1b[?2004h");
             read_until(tty, received, "\x1b[38;2;18;52;86mkeys> ");
-            tty.write_all(b"theme context |> get color |> emit json\r")
+            tty.write_all(b"theme context |> get color |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try appearance.color off\r").unwrap();
@@ -1599,10 +1599,8 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
             assert!(String::from_utf8_lossy(&bytes).contains("\x1b]133;C;"));
             let bytes = read_until(tty, received, "keys> ");
             assert!(!String::from_utf8_lossy(&bytes).contains("\x1b]133;A;"));
-            tty.write_all(
-                b"config show system.terminal-integration |> get resolved |> emit json\r",
-            )
-            .unwrap();
+            tty.write_all(b"config show system.terminal-integration |> get resolved |> to json\r")
+                .unwrap();
             wait_for_keys_prompt(tty, received);
         },
         "\"none\"\n\"truecolor\"\n1\nfalse\n",
@@ -1788,9 +1786,9 @@ fn picker_provider_preference_completes_function_names_and_uses_the_selection() 
 fn cursor_help_opens_the_pipeline_segments_docs_and_preserves_the_draft() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"true | emit json riht\x1b[D\x1b[D\x1bh")
+            tty.write_all(b"true | to json riht\x1b[D\x1b[D\x1bh")
                 .unwrap();
-            read_until(tty, received, "Usage  emit");
+            read_until(tty, received, "Usage  to");
             tty.write_all(b"q").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"g\r").unwrap();
@@ -2661,7 +2659,7 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
         b.expect("keys> ");
         a.command("config reset environment.PREFS_GENERIC_CREATED", None);
         b.command(
-            "config show environment.PREFS_GENERIC_CREATED |> get effective |> emit json",
+            "config show environment.PREFS_GENERIC_CREATED |> get effective |> to json",
             Some("{\"inherit\":true}\r\n"),
         );
     });
@@ -2706,7 +2704,7 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
                 }
                 tty.write_all(b"\x03").unwrap();
                 wait_for_keys_prompt(tty, received);
-                tty.write_all(b"config show history.private |> get effective |> emit json\r")
+                tty.write_all(b"config show history.private |> get effective |> to json\r")
                     .unwrap();
                 wait_for_keys_prompt(tty, received);
             }
@@ -2719,7 +2717,7 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
 fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draft() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn sample-render { if (data test get preview $1) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: *_{get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences\r").unwrap();
+            tty.write_all(b"fn sample-render { if (~ *_{get preview $1} true) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: *_{get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences\r").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"echo original draft\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
@@ -2743,7 +2741,7 @@ fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draf
             tty.write_all(b"\r").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(
-                b"config show menu.route.completion.git.branch |> get frontend |> emit json\r",
+                b"config show menu.route.completion.git.branch |> get frontend |> to json\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
@@ -2770,7 +2768,7 @@ fn failing_preference_value_frontend_returns_to_stock_search() {
             read_until(tty, received, "Applied · This terminal");
             tty.write_all(b"\x03").unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show history.private |> get effective |> emit json\r")
+            tty.write_all(b"config show history.private |> get effective |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
         },
@@ -2799,13 +2797,13 @@ fn preference_value_completion_includes_registered_themes_and_typed_choices() {
             tty.write_all(b"config try appearance.theme zzpr\t\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show appearance.theme |> get effective |> emit json\r")
+            tty.write_all(b"config show appearance.theme |> get effective |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try completion.matching sm\t\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show completion.matching |> get effective |> emit json\r")
+            tty.write_all(b"config show completion.matching |> get effective |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try history.private f\t\r").unwrap();
@@ -2826,7 +2824,7 @@ fn config_apply_validates_and_applies_a_dictionary_in_the_parent_shell() {
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show completion.matching |> get effective |> emit json\r")
+            tty.write_all(b"config show completion.matching |> get effective |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"echo $rcrs_history_private\r").unwrap();
@@ -2841,7 +2839,7 @@ fn config_apply_validates_and_applies_a_dictionary_in_the_parent_shell() {
             tty.write_all(b"parse json '{\"history.private\":null}' |> config apply --local\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show history.private |> get effective |> emit json\r")
+            tty.write_all(b"config show history.private |> get effective |> to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
         },
@@ -2862,19 +2860,15 @@ fn config_completes_discovered_menu_routes_and_frontend_values() {
             tty.write_all(b"config try menu.route.completion.cust\tzzr\t\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(
-                b"config show menu.route.completion.custom |> get frontend |> emit json\r",
-            )
-            .unwrap();
+            tty.write_all(b"config show menu.route.completion.custom |> get frontend |> to json\r")
+                .unwrap();
             wait_for_keys_prompt(tty, received);
 
             tty.write_all(b"config try menu.route.completion.custom inh\t\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(
-                b"config show menu.route.completion.custom |> get frontend |> emit json\r",
-            )
-            .unwrap();
+            tty.write_all(b"config show menu.route.completion.custom |> get frontend |> to json\r")
+                .unwrap();
             wait_for_keys_prompt(tty, received);
         },
         "\"zzroute\"\n\"stock\"\n",

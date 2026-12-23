@@ -23,15 +23,12 @@ result or to return a constructed value. It requires one value and completes
 the current function successfully. `return [STATUS]` ends the current
 function with a shell status, using the current status when omitted.
 
-A structured result stays structured until a consumer explicitly projects,
-serializes, or discards it. A standalone value at the interactive prompt is
-shown by the shell's value renderer outside the command's stdout. In scripts,
-a value with no consumer is an error. A value from an earlier statement in
-a function or command list also requires a consumer. The diagnostic points
-to the producing command and suggests a data pipe, emission, or
-`data discard COMMAND ARG ...`. This last form runs the ordinary call,
-preserves its stdout and status, and explicitly drops its value.
-Ordinary commands that produce only stdout and status keep their behavior.
+Structured results, stdout, and command status are independent. A standalone
+value at the interactive prompt is shown by the shell's value renderer outside
+the command's stdout. Scripts and intermediate statements may ignore unused
+structured results. The ordinary stdout, status, and side effects still apply.
+Use `to FORMAT VALUE` for a document or `printf '%s\n' VALUE` for projected
+words when deliberately writing to a byte sink such as `>/dev/null`.
 
 ## First-class functions
 
@@ -115,7 +112,7 @@ backquotes with an empty separator to keep the complete serialized text
 as one word, including its final newline.
 
 ```rc
-foostring=``''{emit $foo}
+foostring=``''{to rcrs $foo}
 ```
 
 Use the [substitution rules](../superpowers/specs/2026-12-12-command-substitution-design.md)
@@ -136,7 +133,7 @@ spelling `producer |>out cat` also means a byte pipe and a redirect.
 
 ```rc
 read json settings.json |> decode-settings
-read json settings.json |> get (server port) |> emit json
+read json settings.json |> get {{server, port}} |> to json
 decoder={ref decode-settings}
 predicate={ref enabled}
 load-documents |> map $decoder
@@ -146,13 +143,13 @@ load-servers |> filter $predicate
 Stage stdout and stderr follow ordinary shell rules, including explicit
 redirections. `|` still connects byte streams, and classic rc mode retains
 its existing parsing. Use a brace group to place a data pipe chain inside
-an ordinary byte pipeline, for example `{ read json settings.json |> emit } | cat`.
+an ordinary byte pipeline, for example `{ read json settings.json |> to rcrs } | cat`.
 Require grouping when mixing the two pipe operators in one command.
 
 Each nonfinal stage must succeed and produce one structured result before
 the following stage runs. Null and false are valid results. Stop the chain
 on failure or a missing result. Earlier side effects still take place.
-The last stage can write its output to stdout, as `emit` does. When it returns
+The last stage can write its output to stdout, as `to FORMAT` does. When it returns
 a value, the ordinary rules for interactive display and unconsumed results
 apply.
 
@@ -175,17 +172,17 @@ fn load-config {
 }
 
 load-config settings.json          # interactive shell displays the result
-load-config settings.json |> get (server host) |> emit json
-defaults={{server {{host localhost}}}}
-load-config settings.json |> merge $defaults |> emit json
+load-config settings.json |> get {{server, host}} |> to json
+defaults={{server: {{host: localhost}}}}
+load-config settings.json |> merge $defaults |> to json
 ```
 
 `read` takes a filename, with `'-'` reading standard input when the caller
 supplies it explicitly. `parse` takes text. Both return values through the
 evaluator. A data operation error aborts the enclosing command or assignment
 with a nonzero status and an operation-specific diagnostic. Ordinary
-pipelines and redirections carry bytes. Use `emit $cfg | cat` to serialize
-a collection into a byte pipe, or specify a format with `emit FORMAT VALUE`.
+pipelines and redirections carry bytes. Use `to rcrs $cfg | cat` to serialize
+a collection into a byte pipe with an explicit format.
 A flat list of words in command position supplies the command and its arguments,
 including in byte pipes. Use `*_{$name}` to flatten a structured command list explicitly
 when it represents command words. A callable in command position runs as usual.
@@ -198,7 +195,7 @@ called a vector in the existing builtin API. Keep the `vector` and
 
 A selector can be a single string key, a positive integer index, or a vector
 of selectors for a nested path. Vector indices start at one. An empty path
-selects the root. For example, `get name $item` and `get (name) $item`
+selects the root. For example, `get name $item` and `get {{name}} $item`
 select the same dictionary field.
 Interpret each selector against the current container. A decimal digit
 string such as `2` selects index 2 of a list and the string key `2` of a
@@ -211,14 +208,14 @@ is a type or range error. A key whose value is null is present.
 | --- | --- |
 | `read FORMAT PATH`, `parse FORMAT TEXT` | Return the root value of a document from a file or string. |
 | `get PATH [DEFAULT] VALUE` | Return the selected value. If absent, return the supplied default or report a missing-path error. Errors on malformed paths still propagate. |
-| `has? SELECTOR VALUE` | Check presence of a dictionary key or nested path, including a present null. For a vector value and a non-vector selector, test element membership by value. Use a path such as `(2)` to test a vector position. |
+| `has? SELECTOR VALUE` | Check presence of a dictionary key or nested path, including a present null. For a vector value and a non-vector selector, test element membership by value. Use a path such as `{{2}}` to test a vector position. |
 | `type VALUE` | Return a string naming the value's type. |
 | `count COLLECTION` | Return vector length or dictionary entry count as an integer. |
 | `keys DICT`, `vals DICT`, `entries DICT` | Return ordered vectors. Each entry is a two-element vector of key and value. |
 | `vector VALUE ...` | Construct a vector from resolved operands, including variable values. |
 | `assoc PATH NEW VALUE` | Return a copy with the final dictionary key inserted or replaced, or the final vector position replaced. Intermediate containers must exist. An empty path replaces the root. |
 | `dissoc KEY DICT` | Return a dictionary without the key. A missing key produces the original logical value. |
-| `conj VECTOR VALUE ...` | Append elements and return a new vector. |
+| `conj [ITEM ...] VECTOR` | Append items in written order to the final vector operand and return a new vector. |
 | `merge DICT ...` | Merge left to right. Later values overwrite an existing key in place. New keys append in input order. This is a shallow merge. |
 | `encode FORMAT VALUE` | Return one UTF-8 string containing the serialized document. |
 
@@ -229,31 +226,30 @@ contribute one word. Projected arguments retain literal bytes without globbing o
 splitting. Callable values fail projection. Explicit document serialization
 preserves structure and types.
 
-`data test OP OPERAND ...` runs a boolean operation and maps true to status
-0, false to 1, and an operation error to 2. This works in ordinary rc
-conditionals. Pass a single key directly or use a `(...)` literal for a
-nested path.
+Boolean predicates return structured booleans independently of their successful
+command status. Use rc's `~` pattern match to test their projected words in
+conditionals, or keep the result typed when passing it to another data stage or
+callback. Pass a single key directly or use a structured list for a nested path.
 
 ```rc
-if (data test 'has?' (server tls) $cfg)
+if (~ *_{'has?' {{server, tls}} $cfg} true)
     echo 'tls is configured'
 
-assoc (server host) 'example.test' $cfg |> dissoc debug |> emit json > settings.new.json
+assoc {{server, host}} 'example.test' $cfg |> dissoc debug |> to json > settings.new.json
 ```
 
-`emit [FORMAT] VALUE` writes one encoded document to stdout, ending in a
-newline. The default `rcrs` format writes
-[native data documents](structured-values.md#native-data-documents) for
-inspection, fixtures, or editing. Encoding preserves tree values across a
-same-format round trip. The same native reader backs `read rcrs` and
-`parse rcrs`. `data emit FORMAT VALUE` is also supported. `emit --pretty VALUE`
-writes the same native data document with two-space indentation and one
-list element or dictionary entry per line.
+`to FORMAT VALUE` writes one encoded document to stdout, ending in a newline.
+The explicit `rcrs` format writes a versioned [native data document](structured-values.md#native-data-documents).
+Encoding preserves tree values across a same-format round trip. `encode FORMAT
+VALUE` returns the serialized document as a string without writing stdout.
+`to --pretty rcrs VALUE` writes a native document with two-space indentation and
+one list element or dictionary entry per line. A successful `to` produces no
+structured result. Encoding and output errors return recoverable command status.
 
 ```rc
-read json settings.json |> emit > settings.rcrsdata
-read rcrs settings.rcrsdata |> emit json
-read rcrs settings.rcrsdata |> emit --pretty
+read json settings.json |> to rcrs > settings.rcrsdata
+read rcrs settings.rcrsdata |> to json
+read rcrs settings.rcrsdata |> to --pretty rcrs
 ```
 
 JSON rejects date/time and non-finite values. TOML requires a dictionary
@@ -272,13 +268,13 @@ as lookup and editing.
 | `first VECTOR`, `rest VECTOR` | Return the first item or the tail. An empty vector yields null for `first` and an empty vector for `rest`. |
 | `take COUNT VECTOR`, `drop COUNT VECTOR` | Take or drop a nonnegative count from the front, clamped to the length. |
 | `slice FROM TO VECTOR` | Use one-based bounds with an exclusive end. The end may equal length plus one. |
-| `concat VECTOR ...`, `reverse VECTOR` | Join vectors or reverse their order. |
-| `select-keys DICT KEYS`, `rename-keys DICT RENAMES` | Preserve input order, skip absent requested keys, and reject collisions on rename. |
+| `concat VECTOR ...`, `reverse VECTOR` | Join vectors in operand order or reverse a single vector. Incoming data-pipe operands occupy the final position. |
+| `select-keys KEYS DICT`, `rename-keys RENAMES DICT` | Preserve input order, skip absent requested keys, and reject collisions on rename. |
 | `eq? A B`, `null? VALUE`, `empty? VALUE` | Test structural equality, null, or an empty string or collection. Function equality compares identity. |
 | `vector?`, `dict?`, `string?`, `number?`, `boolean?`, `function?` | Test the type of one value. |
 | `map FUNCTION VECTOR`, `filter FUNCTION VECTOR` | Call once per item in order. Collect returned values or retain original items for which the callback returns true. Filter requires a boolean. |
 | `reduce FUNCTION INITIAL VECTOR` | Pass the accumulator and next item to the callback, in that order. Return the final accumulator. |
-| `update VALUE PATH FUNCTION` | Look up an existing value, pass it to the callback, and replace it with the result. |
+| `update PATH FUNCTION VALUE` | Look up an existing value, pass it to the callback, and replace it with the result. |
 | `sort-by FUNCTION VECTOR` | Compute one key per item, in input order. Sort stably on homogeneous string or finite number keys. |
 | `group-by FUNCTION VECTOR` | Require a string key per item and return a dictionary of vectors in first-seen order. |
 
@@ -303,13 +299,12 @@ Lazy sequences can follow separately.
   Check stdout routing, left-to-right effects, grouping with byte pipes,
   classic mode parsing, and early stops on failure or missing results.
 - Check that backquotes retain subshell isolation and dialect-specific
-  stdout splitting, including an explicit separator. An unconsumed
-  structured result inside a backquote produces an error.
-- Check that a standalone result renders interactively and reports an
-  unconsumed value in a script. Cover an intermediate function result,
-  intentional discard, and errors for unconsumed results in byte pipelines.
-  Verify explicit serialization with `emit`, and check that flat word lists
-  in command position still run the intended command in a byte pipeline.
+  stdout splitting, including an explicit separator. An ordinary structured
+  result inside a backquote does not itself write bytes.
+- Check that a standalone result renders interactively and ordinary unused
+  results are ignored in scripts and intermediate statements. Verify explicit
+  serialization with `to FORMAT`, and check that flat word lists in command
+  position still run the intended command in a byte pipeline.
 - Read one JSON fixture and access it by string keys and one-based vector
   positions. Cover punctuation in keys, missing keys, explicit null, default
   values, invalid paths, and shell-visible predicate exit codes.
@@ -320,7 +315,7 @@ Lazy sequences can follow separately.
   key iteration order, duplicate key rejection at read time, overwrite
   ordering in merge, and order-independent dictionary equality when exposed.
 - Encode and read each supported format. For `rcrs`, exercise
-  `emit` to a file and `parse rcrs` on the result of `encode rcrs`.
+  `to rcrs` to a file and `parse rcrs` on the result of `encode rcrs`.
   Compare the resulting values and dictionary iteration order. Verify
   diagnostics include the path of a value that the output format cannot
   represent.

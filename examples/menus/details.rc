@@ -2,7 +2,7 @@ fn details-view {
     selected=*_{get selected $1}
     if (~ $selected '') {
         label='No matches'
-        if (data test get loading false $1) label='Searching…'
+        if (~ *_{get loading false $1} true) label='Searching…'
         yield {{rows: {{{{{{text: $label, role: completion_description}}}}}}}}
     }
     detail=*_{get {{items, $selected, annotation}} '' $1}
@@ -43,7 +43,7 @@ fn details-page {
 
 fn details-add-description {
     if (~ $1 '') details-rows $2
-    if not conj $2 {{{{text: $1, role: completion_description}}}} |> details-rows
+    if not conj {{{{text: $1, role: completion_description}}}} $2 |> details-rows
 }
 
 fn details-rows {

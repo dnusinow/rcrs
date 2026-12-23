@@ -27,8 +27,8 @@ function and builtin lookup.
 `number?` includes non-finite numbers. `finite?` and `integer?` return false
 for them. Predicates return false for values of unrelated types and report an
 error for invalid arguments or arity. The `vector` type label denotes a
-list written with parentheses in shell expressions. Use `data test` to turn a boolean result
-into rc exit status.
+list written with double braces in shell expressions. Test a boolean result
+with `~ *_{PREDICATE VALUE} true` for rc match status.
 
 ## Scalar conversion
 
@@ -50,12 +50,12 @@ rejects text such as `0443`, `+443`, ` 443`, `443/tcp`, and `NaN`.
 `to-datetime` accepts TOML offset date-time, local date-time, local date, and
 local time. It validates the date and time and adds no timezone to local values.
 Scalar conversions reject collections and functions. Use `encode` to serialize
-a collection to a structured string, `emit` to write a document to stdout,
-or `words{...}` to project a result into rc arguments.
+a collection to a structured string, `to FORMAT` to write a document to stdout,
+or `*_{...}` to project a result into rc arguments.
 
 ```rc
-to-integer '443' |> emit json
-to-boolean 'false' |> emit json
+to-integer '443' |> to json
+to-boolean 'false' |> to json
 to-datetime '2026-12-01T09:30:00-05:00' |> type
 ```
 
@@ -77,7 +77,7 @@ that return matches for a shell loop are a possible future extension.
 
 - Inspect every runtime type. Check integral values with zero, negative
   numbers, exact large integers, exponent notation, fractional numbers, and
-  non-finite values. Test ordinary words, missing operands, and `data test`
+  non-finite values. Test ordinary words, missing operands, and projected boolean match
   status handling in both rc dialects.
 - Check conversions with valid inputs, rejected text and types, and malformed
   dates or offsets. Verify that numeric conversion preserves precision and

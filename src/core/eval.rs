@@ -2303,14 +2303,7 @@ impl Shell {
                     || self.structured_data()
                         && (matches!(
                             name.as_slice(),
-                            b"data"
-                                | b"emit"
-                                | b"yield"
-                                | b"ref"
-                                | b"pushd"
-                                | b"popd"
-                                | b"dirs"
-                                | b"set"
+                            b"to" | b"yield" | b"ref" | b"pushd" | b"popd" | b"dirs" | b"set"
                         ) || crate::data::operations::is_operation(name))
                     || matches!(
                         name.as_slice(),

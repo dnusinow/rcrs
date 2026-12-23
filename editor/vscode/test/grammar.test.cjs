@@ -38,7 +38,7 @@ test("highlights native operators, names, and structural punctuation", () => {
   const lines = tokenize([
     "fn greet 'second name' {",
     "  config={{message (hello world)}}",
-    "  map lam{ emit $___private } *_{ echo hello } |> emit json | cat",
+    "  map lam{ to rcrs $___private } *_{ echo hello } |> to json | cat",
     "}",
   ]);
   assert.ok(hasScope(lines[0], "fn", "storage.type.function.rcrs"));

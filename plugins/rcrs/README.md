@@ -42,7 +42,7 @@ checkout that contains `.agents/plugins/marketplace.json`. If your CLI lacks
 `plugin add`, you can still ask the agent to read
 `plugins/rcrs/skills/writing-rcrs/SKILL.md` in this checkout.
 If an rcrs command behaves differently, ask
-the agent to check the actual executable with `rcrs -c 'help get |> emit json'`
+the agent to check the actual executable with `rcrs -c 'help get |> to json'`
 and report the mode and any missing operations.
 
 ## Install locally in Claude Code

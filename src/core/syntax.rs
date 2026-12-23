@@ -2244,8 +2244,7 @@ mod structured_tests {
     #[test]
     fn contextual_punctuation_tokens_match_analysis_and_execution() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
-            let source =
-                b"emit json {{key:~}}; {{echo a,b a:b a,#}}; emit json {{a,# ignore '\n b}}";
+            let source = b"to json {{key:~}}; {{echo a,b a:b a,#}}; to json {{a,# ignore '\n b}}";
             let tokens = lex_with_data(source, dialect, true).unwrap();
             assert_eq!(tokens_for_analysis(source, dialect, true), tokens);
             let (_, errors) = parse_for_analysis(source, dialect, true);
@@ -2308,7 +2307,7 @@ mod structured_tests {
     fn data_pipes_require_simple_stages_and_grouping_with_byte_pipes() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let command = parse_with_data(
-                b"read json settings.json|> get (server port) |> emit json",
+                b"read json settings.json|> get (server port) |> to json",
                 dialect,
                 true,
             )
@@ -2323,8 +2322,8 @@ mod structured_tests {
                         && matches!(right.as_ref(), Command::Simple(..))
             ));
             for source in [
-                b"read json settings.json |> emit | cat".as_slice(),
-                b"cat settings.json | parse json |> emit",
+                b"read json settings.json |> to rcrs | cat".as_slice(),
+                b"cat settings.json | parse json |> to rcrs",
                 b"parse json 42 |> { echo bad }",
             ] {
                 assert!(
@@ -2332,8 +2331,8 @@ mod structured_tests {
                     "{source:?}"
                 );
             }
-            check_with_data(b"{ parse json 42 |> emit } | cat", dialect, true).unwrap();
-            check_with_data(b"parse json 42 |> >log type |> emit", dialect, true).unwrap();
+            check_with_data(b"{ parse json 42 |> to rcrs } | cat", dialect, true).unwrap();
+            check_with_data(b"parse json 42 |> >log type |> to rcrs", dialect, true).unwrap();
             check_with_data(b"echo '|>' | cat", dialect, true).unwrap();
             assert!(
                 !lex(b"echo |>cat", dialect)
@@ -2348,7 +2347,7 @@ mod structured_tests {
     fn leading_redirections_belong_to_their_data_pipe_stage() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let Command::List(commands) = parse_with_data(
-                b">first producer >second |> >middle type |> emit >last",
+                b">first producer >second |> >middle type |> to rcrs >last",
                 dialect,
                 true,
             )

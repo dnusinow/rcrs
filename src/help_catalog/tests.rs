@@ -22,8 +22,8 @@ fn catalog_search_finds_tasks_and_prefers_exact_topic_names() {
             "{query:?} did not find {expected:?}"
         );
     }
-    let exact = search(NATIVE, "emit");
-    assert_eq!(exact[0].name, "emit");
+    let exact = search(NATIVE, "to");
+    assert_eq!(exact[0].name, "to");
     assert!(search(NATIVE, "zzzimpossibletopic").is_empty());
 }
 
@@ -33,7 +33,7 @@ fn catalog_exposes_same_topic_in_classic_mode_with_availability() {
         native: false,
         ..NATIVE
     };
-    let topic = lookup(classic, Category::Command, "emit").unwrap();
+    let topic = lookup(classic, Category::Command, "to").unwrap();
     assert!(!topic.available);
     let syntax = lookup(classic, Category::Syntax, "data-pipe").unwrap();
     assert!(!syntax.available);

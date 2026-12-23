@@ -6,7 +6,7 @@ if (! ~ $#* 1) {
 }
 
 fn selected {
-    if (! get path $1 |> data test 'string?') {
+    if (! ~ *_{get path $1 |> 'string?'} true) {
         echo 'expected a string path on every record' >[1=2]
         return 2
     }
@@ -22,10 +22,10 @@ fn selected {
 fn deliver {
     # $1 is the requested action. The data pipe supplies the paths as $2.
     if (~ $1 --preview) {
-        emit json $2
+        to json $2
         return
     }
-    if (data test 'empty?' $2) return 0
+    if (~ *_{'empty?' $2} true) return 0
     # Replace this standalone script with the external tool, even for a name like deliver.
     exec $1 $2
 }

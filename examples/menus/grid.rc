@@ -1,5 +1,5 @@
 fn grid-records {
-    if (! data test 'empty?' $1)
+    if (! ~ *_{'empty?' $1} true)
         printf '%s\t%s\t%s\n' *_{$1}
 }
 
@@ -122,7 +122,7 @@ fn grid-update {
     }
     if (~ $key ctrl-u) key=page-up
     if (~ $key ctrl-d) key=page-down
-    if (~ $key tab back-tab && data test get multiple false $1) yield {{action: default}}
+    if (~ $key tab back-tab && ~ *_{get multiple false $1} true) yield {{action: default}}
     if (! ~ $key up down left right page-up page-down tab back-tab) yield {{action: default}}
     id=``$nl{grid-layout $1 $key} || return 1
     if (~ $#id 1) yield {{action: select, id: $id(1)}}

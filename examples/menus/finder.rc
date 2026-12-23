@@ -1,5 +1,5 @@
 fn finder-records {
-    if (! data test 'empty?' $1)
+    if (! ~ *_{'empty?' $1} true)
         printf '%s\t%s\t%s\n' *_{$1}
 }
 

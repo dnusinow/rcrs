@@ -3,7 +3,7 @@ const workerUrl = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/lab/worker.mjs
 const examples = [
   { label: 'Lists and variables', source: 'colors=(red blue)\necho colors:^$#colors\necho paint:^$colors', structured: false },
   { label: 'Pipe and redirection', source: "echo 'red blue' | cat > colors.txt", structured: false },
-  { label: 'Structured pipe', source: 'emit 42 |> count', structured: true },
+  { label: 'Structured pipe', source: 'vector 42 |> count', structured: true },
   { label: 'Incomplete quote', source: "echo 'hello", structured: false },
 ];
 ---

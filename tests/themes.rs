@@ -395,8 +395,8 @@ fn theme_context_exposes_a_current_structured_snapshot() {
         "rcrs_keymap=vi
          rcrs_prompt_glyphs=powerline
          false
-         theme context |> emit json
-         theme context |> get preview |> emit json
+         theme context |> to json
+         theme context |> get preview |> to json
         ",
     );
     assert!(output.status.success(), "{output:?}");
@@ -429,8 +429,8 @@ fn theme_context_exposes_a_current_structured_snapshot() {
 fn theme_context_can_be_serialized_inside_a_pipe_or_command_substitution() {
     let output = preview_script(
         "false
-         {theme context |> emit json} | cat
-         ifs='' { snapshot=`{theme context |> emit json} }
+         {theme context |> to json} | cat
+         ifs='' { snapshot=`{theme context |> to json} }
          printf '%s' $snapshot
         ",
     );

@@ -36,7 +36,7 @@ fn demo-prompt {
     directory=words{get cwd $1}
     clock=`{date '+%H:%M'}
     accent=ok
-    if (data test get (status failed) $1)
+    if (~ *_{get {{status, failed}} $1} true)
         accent=error
 
     yield {{
@@ -82,9 +82,9 @@ the same fields as the callback argument. It uses the current shell status
 and the editor mode a fresh prompt starts in. Its `preview` field is false.
 
 ```rc
-theme context |> emit json
+theme context |> to json
 theme context |> get (status code)
-{theme context |> emit json} | jq .
+{theme context |> to json} | jq .
 ```
 
 | Field | Type and meaning |

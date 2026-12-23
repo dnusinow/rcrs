@@ -45,7 +45,7 @@ fn batch_analysis_recovers_after_invalid_command_and_indexes_partial_functions()
 fn batch_analysis_uses_explicit_mode_and_preserves_raw_byte_spans() {
     let (status, result) = analyze(
         &["--dialect=rakitzis"],
-        b"fn \xff { echo ok }; emit json hi |> parse json\n",
+        b"fn \xff { echo ok }; to json hi |> parse json\n",
     );
     assert_eq!(status, 0);
     assert_eq!(result["dialect"], "rakitzis");

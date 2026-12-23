@@ -52,7 +52,7 @@ The session builds a `PromptContext` from the working directory, previous status
 Inspect the callback's inputs in a native interactive session.
 
 ```rc
-theme context |> emit json
+theme context |> to json
 ```
 
 ## Where Starship could fit

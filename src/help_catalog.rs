@@ -207,7 +207,7 @@ const SESSION: &[Doc] = &[
         "Configure or inspect key bindings.",
         &[
             "bind emacs ctrl-o editor submit",
-            "bind list all |> emit json",
+            "bind list all |> to json",
         ],
     ),
     example(
@@ -239,7 +239,7 @@ const NATIVE_SESSION: &[Doc] = &[example(
     &[
         "config",
         "config set appearance.theme workbench",
-        "config list |> emit json",
+        "config list |> to json",
     ],
 )];
 
@@ -270,20 +270,15 @@ const NATIVE: &[Doc] = &[
         "Change directory and save the old directory, or swap the top two directories.",
     ),
     doc(
-        "data",
-        "data SUBCOMMAND [ARG ...]",
-        "Test, write, or explicitly discard structured results.",
-    ),
-    doc(
-        "emit",
-        "emit [FORMAT] VALUE | emit --pretty VALUE",
+        "to",
+        "to FORMAT VALUE | to --pretty rcrs VALUE",
         "Write one structured value as a document.",
     ),
     example(
         "help",
         "help [list | browse [WORD ...] | search WORD ... | setting NAME | syntax TOPIC | key KEYS | [command] NAME [SUBTOPIC ...]]",
         "Discover commands, editor actions, settings, and syntax.",
-        &["help theme context |> emit json"],
+        &["help theme context |> to json"],
     ),
     doc(
         "ref",
@@ -310,7 +305,7 @@ const OPERATIONS: &[Doc] = &[
     ),
     doc(
         "conj",
-        "conj VECTOR VALUE ...",
+        "conj [ITEM ...] VECTOR",
         "Append values to a collection.",
     ),
     doc(
@@ -389,7 +384,7 @@ const OPERATIONS: &[Doc] = &[
     ),
     doc(
         "rename-keys",
-        "rename-keys DICT RENAMES",
+        "rename-keys RENAMES DICT",
         "Rename keys in a dictionary.",
     ),
     doc(
@@ -400,7 +395,7 @@ const OPERATIONS: &[Doc] = &[
     doc("reverse", "reverse VECTOR", "Reverse a list."),
     doc(
         "select-keys",
-        "select-keys DICT KEYS",
+        "select-keys KEYS DICT",
         "Keep the selected keys of a dictionary.",
     ),
     doc(
@@ -425,7 +420,7 @@ const OPERATIONS: &[Doc] = &[
     ),
     doc(
         "update",
-        "update VALUE PATH FUNCTION",
+        "update PATH FUNCTION VALUE",
         "Apply a function to the value at a path.",
     ),
     doc(
@@ -517,16 +512,6 @@ const SUBTOPICS: &[Doc] = &[
         "Find the effective keys bound directly to a command.",
     ),
     doc(
-        "data discard",
-        "data discard COMMAND [ARG ...]",
-        "Run a command and discard its structured result.",
-    ),
-    doc(
-        "data test",
-        "data test OPERATION [ARG ...]",
-        "Evaluate a boolean operation as a command status.",
-    ),
-    doc(
         "editor actions",
         "editor actions",
         "List named editing actions.",
@@ -575,7 +560,7 @@ const SUBTOPICS: &[Doc] = &[
         "theme context",
         "theme context",
         "Return the context passed to a programmable prompt.",
-        &["theme context |> emit json"],
+        &["theme context |> to json"],
     ),
     doc(
         "theme define",

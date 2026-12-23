@@ -225,7 +225,7 @@ $0 -c greet     # Bob
 Read a structured document and select a field:
 .PP
 .nf
-read json config.json |> get (server host) |> emit json
+read json config.json |> get {{server, host}} |> to json
 .fi
 .SH SEE ALSO
 .BR sh (1),

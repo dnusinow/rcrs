@@ -1125,18 +1125,18 @@ impl Shell {
                 self.set_data_result(Value::Function(id));
                 self.set_status(0);
             }
-            b"data" => self.data_command(args)?,
-            b"emit" => match args {
-                [value] => self.emit_document(Some("rcrs"), value)?,
-                [Argument::Word(option), value] if option == "--pretty" => {
-                    self.emit_document(None, value)?;
-                }
+            b"to" => match args {
                 [Argument::Word(format), value] => {
-                    self.emit_document(Some(utf8(format)?), value)?
+                    self.write_document(utf8(format)?, false, value)?;
+                }
+                [Argument::Word(option), Argument::Word(format), value]
+                    if option == "--pretty" && format == "rcrs" =>
+                {
+                    self.write_document("rcrs", true, value)?;
                 }
                 _ => {
                     return Err(Error::runtime(
-                        "usage: emit [FORMAT] VALUE | emit --pretty VALUE",
+                        "usage: to FORMAT VALUE | to --pretty rcrs VALUE",
                     ));
                 }
             },
@@ -1165,60 +1165,32 @@ impl Shell {
         Ok(true)
     }
 
-    fn emit_document(&mut self, format: Option<&str>, argument: &Argument) -> Result<(), Error> {
+    fn write_document(
+        &mut self,
+        format: &str,
+        pretty: bool,
+        argument: &Argument,
+    ) -> Result<(), Error> {
         let value = operations::as_value(argument).map_err(Error::runtime)?;
-        let document = match format {
-            Some(format) => crate::data::encode_document(format, &value),
-            None => crate::data::encode_pretty_document(&value),
+        let document = if pretty {
+            crate::data::encode_pretty_document(&value)
+        } else {
+            crate::data::encode_document(format, &value)
         }
         .map_err(Error::runtime)?;
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(document.strip_suffix('\n').unwrap_or(&document).as_bytes())?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        let output_error = |error: io::Error| Error::runtime(format!("to: {error}"));
+        // Write through an owned duplicate of the active stdout descriptor.
+        // Rust's global stdout stream silently accepts writes to a closed fd.
+        let descriptor = super::process::duplicate_above(libc::STDOUT_FILENO, 3)
+            .map_err(output_error)?
+            .ok_or_else(|| Error::runtime("to: stdout is closed"))?;
+        let mut stdout = std::fs::File::from(descriptor);
+        stdout
+            .write_all(document.strip_suffix('\n').unwrap_or(&document).as_bytes())
+            .map_err(output_error)?;
+        stdout.write_all(b"\n").map_err(output_error)?;
+        self.take_data_result();
         self.set_status(0);
-        Ok(())
-    }
-
-    fn data_command(&mut self, args: &[Argument]) -> Result<(), Error> {
-        match args {
-            [Argument::Word(operation), Argument::Word(format), value] if operation == "emit" => {
-                self.emit_document(Some(utf8(format)?), value)?;
-            }
-            [Argument::Word(operation), call @ ..]
-                if operation == "discard" && !call.is_empty() =>
-            {
-                let result = self.execute_data(call, false);
-                self.take_data_result();
-                result?;
-            }
-            [Argument::Word(operation), call @ ..] if operation == "test" && !call.is_empty() => {
-                let result = self
-                    .execute_data(call, false)
-                    .and_then(|()| self.require_result());
-                match result {
-                    Ok(Value::Bool(value)) => self.set_status(i32::from(!value)),
-                    Ok(_) => {
-                        eprintln!("rcrs: data test requires a boolean result");
-                        self.set_status(2);
-                    }
-                    Err(error) if error.runtime_failure.is_some() => {
-                        if error.runtime_failure != Some(crate::core::RuntimeFailure::Propagate)
-                            || self.last_runtime_error.is_none()
-                        {
-                            eprintln!("rcrs: {error}");
-                        }
-                        self.set_status(2);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            _ => {
-                return Err(Error::runtime(
-                    "usage: data emit FORMAT VALUE | data test COMMAND ... | data discard COMMAND ...",
-                ));
-            }
-        }
         Ok(())
     }
 }
@@ -1276,7 +1248,7 @@ fn uses_structured(command: &Command) -> bool {
         Command::Simple(args, redirs) => {
             let typed_builtin = |word: &Word| {
                 matches!(&word.kind, super::WordKind::Literal(name, _) if
-                    matches!(name.as_slice(), b"data" | b"emit" | b"yield" | b"ref") || operations::is_operation(name))
+                    matches!(name.as_slice(), b"to" | b"yield" | b"ref") || operations::is_operation(name))
             };
             args.first().is_some_and(typed_builtin)
                 || matches!(args.as_slice(), [first, second, ..] if

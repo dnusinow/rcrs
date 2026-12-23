@@ -13,7 +13,7 @@ fn rcrs() -> Command {
 #[test]
 fn builtin_topics_are_available_to_noninteractive_data_pipes() {
     let output = rcrs()
-        .args(["-c", "help theme context |> emit json"])
+        .args(["-c", "help theme context |> to json"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -29,7 +29,7 @@ fn help_lists_shell_actions_and_commands_in_a_stable_order() {
     let output = rcrs()
         .args([
             "-c",
-            "help list |> emit json; help editor vi-normal |> emit json",
+            "help list |> to json; help editor vi-normal |> to json",
         ])
         .output()
         .unwrap();
@@ -46,6 +46,10 @@ fn help_lists_shell_actions_and_commands_in_a_stable_order() {
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(names.contains(&"bind"));
     assert!(names.contains(&"help"));
+    assert!(names.contains(&"to"));
+    for retired in ["emit", "data", "data test", "data discard"] {
+        assert!(!names.contains(&retired), "{retired}");
+    }
     let topic: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     assert_eq!(topic["name"], "editor vi-normal");
     assert_eq!(topic["kind"], "builtin");
@@ -68,10 +72,7 @@ fn help_shows_shadowed_definitions_without_running_external_commands() {
     fs::set_permissions(&external, fs::Permissions::from_mode(0o755)).unwrap();
     let output = rcrs()
         .current_dir(&directory.0)
-        .args([
-            "-c",
-            "path=(.); fn cd { echo shadow }; help cd |> emit json",
-        ])
+        .args(["-c", "path=(.); fn cd { echo shadow }; help cd |> to json"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -101,7 +102,7 @@ fn interactive_help_prints_a_page_and_keeps_data_pipe_results_structured() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"help editor\nhelp editor yank-pop |> emit json\n")
+        .write_all(b"help editor\nhelp editor yank-pop |> to json\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -117,7 +118,7 @@ fn interactive_help_prints_a_page_and_keeps_data_pipe_results_structured() {
 #[test]
 fn bare_help_handles_plain_and_piped_output() {
     let output = rcrs()
-        .args(["-c", "help | cat; help |> emit json"])
+        .args(["-c", "help | cat; help |> to json"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -135,7 +136,7 @@ fn bare_help_handles_plain_and_piped_output() {
 #[test]
 fn help_search_catalog_and_live_setting_queries_share_structured_topics() {
     let output = rcrs().args(["-c",
-        "help search save draft |> emit json; rcrs_chord_timeout_ms=89; help setting rcrs_chord_timeout_ms |> emit json; help syntax data-pipe |> emit json",
+        "help search save draft |> to json; rcrs_chord_timeout_ms=89; help setting rcrs_chord_timeout_ms |> to json; help syntax data-pipe |> to json",
     ]).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -184,12 +185,12 @@ fn help_key_and_reverse_lookup_reflect_live_overrides() {
         .write_all(
             concat!(
                 "bind emacs ctrl-o editor yank-pop\n",
-                "help key ctrl-o |> emit json\n",
-                "bind where-is editor yank-pop |> emit json\n",
-                "help editor yank-pop |> emit json\n",
+                "help key ctrl-o |> to json\n",
+                "bind where-is editor yank-pop |> to json\n",
+                "help editor yank-pop |> to json\n",
                 "bind emacs ctrl-o editor yank\n",
-                "bind where-is editor yank-pop |> emit json\n",
-                "help setting RCRS_DIALECT |> emit json\n",
+                "bind where-is editor yank-pop |> to json\n",
+                "help setting RCRS_DIALECT |> to json\n",
             )
             .as_bytes(),
         )
@@ -220,4 +221,11 @@ fn help_key_and_reverse_lookup_reflect_live_overrides() {
     );
     assert!(!has_ctrl_o(&docs.next().unwrap()));
     assert_eq!(docs.next().unwrap()["timing"], "launch");
+}
+
+#[test]
+fn data_operation_help_uses_explicit_formats_and_data_last_signatures() {
+    let output = rcrs().args(["-c", "help to |> get usage |> to json; help update |> get usage |> to json; help select-keys |> get usage |> to json; help rename-keys |> get usage |> to json; help conj |> get usage |> to json"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"\"to FORMAT VALUE | to --pretty rcrs VALUE\"\n\"update PATH FUNCTION VALUE\"\n\"select-keys KEYS DICT\"\n\"rename-keys RENAMES DICT\"\n\"conj [ITEM ...] VECTOR\"\n");
 }

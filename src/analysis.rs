@@ -410,7 +410,10 @@ pub fn static_completions(
     } else if context.position == Position::Argument
         && !options.rc_compat
         && args.is_empty()
-        && matches!(context.command.as_deref(), Some("emit" | "read" | "parse"))
+        && matches!(
+            context.command.as_deref(),
+            Some("to" | "encode" | "read" | "parse")
+        )
     {
         let topic = context
             .command

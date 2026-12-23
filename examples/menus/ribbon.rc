@@ -12,7 +12,7 @@ fn ribbon-view {
     id=*_{get selected $1}
     query=*_{get query $1}
     label='No matches'
-    if (data test get loading $1) label='Searching…'
+    if (~ *_{get loading $1} true) label='Searching…'
     if (! ~ $id '') label=*_{get {{items, $id, label}} $1}
     yield {{rows: {{{{
         {{text: '> ', role: completion_query}},

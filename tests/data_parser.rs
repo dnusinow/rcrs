@@ -9,8 +9,8 @@ ports={{80, 443}}
 server={{host: 'localhost', ports: $ports}}
 callback=lam{ read json $1 }
 result=*_{get {{server, host}} $server}
-data emit rcrs {{ {{k: 'a,''b'}}, {{'x,#', '$literal'}} }}
-filter lam{ 'has?' active $1 } {{ {{active: 'yes'}} }} |> emit
+to rcrs {{ {{k: 'a,''b'}}, {{'x,#', '$literal'}} }}
+filter lam{ 'has?' active $1 } {{ {{active: 'yes'}} }} |> to rcrs
 echo '{{braces}}' [ab]* a,b >[2=1]
 {{echo nested}}
 "#;

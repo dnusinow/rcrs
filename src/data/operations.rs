@@ -417,7 +417,7 @@ pub fn operate(
                     .collect(),
             ))
         }
-        (b"conj", [value, later @ ..]) => {
+        (b"conj", [later @ .., value]) => {
             let mut items = vector(value)?.to_vec();
             items.extend_from_slice(later);
             Ok(Value::Vector(items))
@@ -465,7 +465,7 @@ pub fn operate(
         (b"reverse", [value]) => Ok(Value::Vector(
             vector(value)?.iter().rev().cloned().collect(),
         )),
-        (b"select-keys", [value, keys]) => {
+        (b"select-keys", [keys, value]) => {
             let keys = vector(keys)?
                 .iter()
                 .map(string)
@@ -478,7 +478,7 @@ pub fn operate(
                     .collect(),
             ))
         }
-        (b"rename-keys", [value, renames]) => {
+        (b"rename-keys", [renames, value]) => {
             let renames = dict(renames)?;
             for (_, target) in renames {
                 string(target)?;
@@ -570,7 +570,7 @@ pub fn operate(
                     invoke(callable, vec![accumulator, item.clone()])
                 })
         }
-        (b"update", [value, path, callable]) => {
+        (b"update", [path, callable, value]) => {
             let path = path_steps(path);
             let item = lookup(value, path)?.ok_or("missing data path")?;
             let new = invoke(function(callable)?, vec![item.clone()])?;

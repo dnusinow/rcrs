@@ -352,7 +352,7 @@ fn temporary_status_preserves_nonlocal_control_flow() {
                 let returned = run("fn f { status=0 return 7 }; f || printf recovered", &[]);
                 assert!(returned.status.success(), "{returned:?}");
                 assert_eq!(returned.stdout, b"recovered");
-                let yielded = run("fn f {status=0 yield value}; status=4; f |> emit json", &[]);
+                let yielded = run("fn f {status=0 yield value}; status=4; f |> to json", &[]);
                 assert!(yielded.status.success(), "{yielded:?}");
                 assert_eq!(yielded.stdout, b"\"value\"\n");
             }

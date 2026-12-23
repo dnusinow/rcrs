@@ -10,7 +10,7 @@ Default rcrs mode gives a command three ways to communicate. It can write bytes 
 Run this at the rcrs prompt. It prints the JSON number `8080`.
 
 ```sh
-parse json '{"server":{"port":8080}}' |> get (server port) |> emit json
+parse json '{"server":{"port":8080}}' |> get {{server, port}} |> to json
 ```
 
 ```text
@@ -18,18 +18,18 @@ parse json <text>
      |
      | Dict { server → Dict { port → Number("8080") } }
      v
-get (server port) <incoming dictionary>
+get {{server, port}} <incoming dictionary>
      |
      | Number("8080")
      v
-emit json <incoming number>
+to json <incoming number>
      |
      | JSON bytes: 8080 + newline
      v
 stdout
 ```
 
-The [parser](../syntax/) builds a `Command::DataPipe` tree with simple command stages. `Shell::eval_data_pipe` collects the stages, expands each stage's written arguments, and appends the incoming result as one argument. It runs in the current evaluator. A nonfinal stage must succeed and yield a result. A result of `null` or `false` is still present, because status and the optional value are tracked independently. The final stage can return another value or handle the value itself, as `emit` does. [Data pipeline loop](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
+The [parser](../syntax/) builds a `Command::DataPipe` tree with simple command stages. `Shell::eval_data_pipe` collects the stages, expands each stage's written arguments, and appends the incoming result as one argument. It runs in the current evaluator. A nonfinal stage must succeed and yield a result. A result of `null` or `false` is still present, because status and the optional value are tracked independently. The final stage can return another value or handle the value itself, as `to FORMAT` does. [Data pipeline loop](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
 
 ## Keep the shape until you need bytes
 
@@ -49,7 +49,7 @@ printf '<%s>\n' *_{$args}
 <two files>
 ```
 
-External commands automatically project lists, dictionaries, and typed scalars to rc words. Dictionary keys and values are traversed in insertion order. `*_{…}` makes the same projection explicit, including for a producing data command. Use `*{…}` for one-level unpack or `emit` to serialize a value. [Expansion and projection rules](https://github.com/dnusinow/rcrs/blob/main/docs/specs/structured-values.md#expansion-and-the-unix-boundary) · [Projection code](https://github.com/dnusinow/rcrs/blob/main/src/data/operations.rs)
+External commands automatically project lists, dictionaries, and typed scalars to rc words. Dictionary keys and values are traversed in insertion order. `*_{…}` makes the same projection explicit, including for a producing data command. Use `*{…}` for one-level unpack or `to FORMAT` to serialize a value. [Expansion and projection rules](https://github.com/dnusinow/rcrs/blob/main/docs/specs/structured-values.md#expansion-and-the-unix-boundary) · [Projection code](https://github.com/dnusinow/rcrs/blob/main/src/data/operations.rs)
 
 ## Source entry points
 
@@ -60,4 +60,4 @@ External commands automatically project lists, dictionaries, and typed scalars t
 | Named functions and closures | The evaluator stores callable bodies and refers to them through `Value::Function` IDs. A `lam{…}` captures visible bindings by value and gets fresh invocation bindings. [Callable implementation](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs) |
 | Results handed to the session or an embedding caller | `Shell::take_data_result` consumes the current result. `run_function_value` invokes a named function with typed arguments and obtains its result. [Shell data API](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs) |
 
-At the interactive prompt, a standalone result can be displayed by the shell after evaluation. In scripts and in nonfinal statements, unused results require a consumer. `yield VALUE` completes a function with a value. `return [STATUS]` completes it with status. `data discard COMMAND ARG ...` runs a command for its ordinary effects and explicitly drops the value. [Result consumption](https://github.com/dnusinow/rcrs/blob/main/docs/specs/data-operations.md#function-calls-and-structured-results) · [Data runtime tests](https://github.com/dnusinow/rcrs/blob/main/tests/data_runtime.rs)
+At the interactive prompt, a standalone result can be displayed by the shell after evaluation. Scripts and nonfinal statements ignore unused results. `yield VALUE` completes a function with a value. `return [STATUS]` completes it with status. Use `to FORMAT VALUE` to write a document, or `encode FORMAT VALUE` to return its serialized text as a string. [Result consumption](https://github.com/dnusinow/rcrs/blob/main/docs/specs/data-operations.md#function-calls-and-structured-results) · [Data runtime tests](https://github.com/dnusinow/rcrs/blob/main/tests/data_runtime.rs)

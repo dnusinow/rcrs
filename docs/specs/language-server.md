@@ -96,7 +96,7 @@ can describe topics unavailable under the selected compatibility mode.
 
 Useful early completions include an editor action after `bind emacs KEY
 editor`, a function name in command position, and the `rcrs` and `json`
-format names after `emit`. Use the parser's replacement spans and quote
+format names after `to`, `encode`, `read`, and `parse`. Use the parser's replacement spans and quote
 state. Leave inference for dynamic list elements and dictionary keys to a
 later milestone. Known usage such as `get PATH VALUE`, including the
 implicit incoming value in `|>` stages, belongs in hover and later signature

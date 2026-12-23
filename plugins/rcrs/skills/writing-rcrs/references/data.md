@@ -5,17 +5,17 @@ structured value. Decide which result the next step needs.
 
 - **Unix filter** — `producer | filter-command` connects stdout to stdin.
 - **Value** — `read json - |> get files` passes the value as the **last** argument.
-- **JSON bytes** — finish with `|> emit json`. Group the chain in braces
+- **JSON bytes** — finish with `|> to json`. Group the chain in braces
   before a byte pipe.
 - **Arguments** — `*_{get files $cfg}` recursively projects a scalar or collection.
-- **Condition** — `if (data test 'has?' files $cfg) …` tests a boolean via status.
+- **Condition** — `if (~ *_{'has?' files $cfg} true) …` tests a boolean via status.
 
 ## Follow a small example
 
 ```rc
-cfg={{files ('read me' 'literal*')}}
+cfg={{files: {{'read me', 'literal*'}}}}
 printf '<%s>\n' *_{get files $cfg}
-get files $cfg |> count |> emit json
+get files $cfg |> count |> to json
 ```
 
 The first command after the assignment passes two literal arguments.
@@ -24,12 +24,12 @@ and values. A list is one value when passed to an rcrs function. A flat
 string list expands to individual arguments at an external command.
 
 ```rc
-cat settings.json | { read json - |> get (server ports) |> emit json }
+cat settings.json | { read json - |> get {{server, ports}} |> to json }
 ```
 
 Use `read json settings.json` directly when a file is the source.
 `read FORMAT -` consumes stdin. `parse FORMAT TEXT` takes a text argument.
-`emit` defaults to native rcrs data. Select `emit json` for JSON consumers.
+Use `to rcrs VALUE` for a versioned native document or `to json VALUE` for JSON consumers.
 `encode json VALUE` returns a string instead of printing it.
 
 ## Compose functions
@@ -39,7 +39,7 @@ fn active { get enabled $1 }
 fn display_name { get name $1 }
 active_ref={ref active}
 name_ref={ref display_name}
-read json - |> filter $active_ref |> map $name_ref |> emit json
+read json - |> filter $active_ref |> map $name_ref |> to json
 ```
 
 For input `[{"enabled":true,"name":"North Coast"}]` this prints
@@ -66,18 +66,17 @@ can still be an option.
 
 ## Common mistakes
 
-- **Unconsumed structured value.** The prompt can display a final value.
-  A script needs a consumer such as `emit json`, `*_{…}`, or another
-  data stage. `data discard COMMAND …` intentionally ignores a result.
-  Static checks alone won't catch this. Even `help get` needs a consumer
-  when used with `rcrs -c`.
+- **Unconsumed structured value.** The prompt displays a final value. Scripts
+  and intermediate statements can ignore results. To produce stdout, use an
+  explicit consumer such as `to json` or `printf '%s\n'`. Even `help get`
+  needs an output consumer when its documentation is needed from `rcrs -c`.
 - **Unexpected command lookup.** `cfg=read json file` temporarily assigns
   `read` to `cfg` and runs `json file`. Pipe into a function and use its
   `$1` to work with the value more than once. Backquotes capture bytes.
 - **Null list in concatenation.** A function named `record-path` can be
   called by name, but `$record-path` reads `$record` plus a suffix. Use
   `$'record-path'` or name the callback `record_path`.
-- **Wrong selection.** `get (items 1 name) $cfg` starts at the first item.
+- **Wrong selection.** `get {{items, 1, name}} $cfg` starts at the first item.
   Dots in a string are literal. `get key fallback $cfg` supplies a default
   for an absent key. A present JSON null remains null.
 - **Numbers become strings.** Ordinary shell words such as `80` are strings.
@@ -85,8 +84,8 @@ can still be an option.
   scalar arguments. Select fields or serialize a dictionary before passing
   it to a byte-oriented program.
 - **Lost errors.** A failed data stage stops the chain. A successful stage
-  can return `false` or `null`. `data test` maps true, false and an operation
-  error to statuses 0, 1 and 2 respectively.
+  can return `false` or `null`. `~ *_{PREDICATE VALUE} true` explicitly tests
+  the projected boolean with ordinary rc match status.
 
-For signatures, use `help get |> get usage |> emit json`. For examples,
-use `help syntax data-pipe |> get examples |> emit json`.
+For signatures, use `help get |> get usage |> to json`. For examples,
+use `help syntax data-pipe |> get examples |> to json`.

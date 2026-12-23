@@ -300,17 +300,17 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "byte-pipe",
         "Send stdout from one command to the stdin of another with |.",
-        "A byte pipe carries text or binary data. Commands such as cat and sed read stdin. echo prints its arguments. In rcrs, use emit FORMAT to serialize a value for a byte pipe and read FORMAT - to parse stdin.",
+        "A byte pipe carries text or binary data. Commands such as cat and sed read stdin. echo prints its arguments. In rcrs, use to FORMAT to serialize a value for a byte pipe and read FORMAT - to parse stdin.",
         &[
             "printf 'one\\ntwo\\n' | wc -l",
-            "{read json settings.json |> emit json} | cat",
-            "cfg={{greeting: hello}}; emit $cfg | {read rcrs - |> get greeting |> emit}",
+            "{read json settings.json |> to json} | cat",
+            "cfg={{greeting: hello}}; to rcrs $cfg | {read rcrs - |> get greeting |> to rcrs}",
         ],
         "stdin stdout unix posix text bytes pipelines",
         &[
             ("syntax", "data-pipe"),
             ("syntax", "redirection"),
-            ("command", "emit"),
+            ("command", "to"),
             ("command", "read"),
         ],
         false,
@@ -318,17 +318,17 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "data-pipe",
         "Pass a typed result to the next command with |>.",
-        "A data pipe appends the left command's result as the right command's last argument. It preserves lists, dictionaries, and scalars. Use emit FORMAT to write bytes and read FORMAT - to parse bytes from stdin. Use braces to group a data pipeline when connecting it to a byte pipe. This operator requires rcrs mode.",
+        "A data pipe appends the left command's result as the right command's last argument. It preserves lists, dictionaries, and scalars. Use to FORMAT to write bytes and read FORMAT - to parse bytes from stdin. Use braces to group a data pipeline when connecting it to a byte pipe. This operator requires rcrs mode.",
         &[
-            "read json settings.json |> get {{server, port}} |> emit json",
-            "{read json settings.json |> emit} | cat",
-            "cat settings.json | {read json - |> get {{server, port}} |> emit json}",
+            "read json settings.json |> get {{server, port}} |> to json",
+            "{read json settings.json |> to rcrs} | cat",
+            "cat settings.json | {read json - |> get {{server, port}} |> to json}",
         ],
         "typed structured values pipe stdout stdin serialization conversion rcrs unix bytes",
         &[
             ("syntax", "byte-pipe"),
             ("syntax", "list-splicing"),
-            ("command", "emit"),
+            ("command", "to"),
             ("command", "read"),
         ],
         true,
@@ -455,7 +455,7 @@ pub(super) fn annotations(name: &str) -> (&'static str, &'static str, Links) {
             "shortcut keymap find binding",
             &[("command", "bind show"), ("action", "editor describe-key")],
         ),
-        "emit" | "read" => (
+        "to" | "read" => (
             "",
             "serialization convert stdin stdout json yaml toml",
             &[("syntax", "data-pipe"), ("syntax", "byte-pipe")],

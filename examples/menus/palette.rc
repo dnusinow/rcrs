@@ -1,5 +1,5 @@
 fn palette-records {
-    if (! data test 'empty?' $1)
+    if (! ~ *_{'empty?' $1} true)
         printf '%s\t%s\t%s\t%s\n' *_{$1}
 }
 
@@ -106,7 +106,7 @@ fn palette-view {
     header={{{{text: 'Actions > '^$query, role: completion_query}}}}
     if (~ $focused '') {
         status_text='No matches'
-        if (data test get loading $1) status_text='Searching…'
+        if (~ *_{get loading $1} true) status_text='Searching…'
         yield {{rows: {{{{$header(1), {{text: '  ·  '^$status_text, role: completion_description}}}}}}}}
     }
     if (~ *_{get rows $1} 1) {
