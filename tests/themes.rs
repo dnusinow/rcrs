@@ -305,16 +305,16 @@ fn programmable_preview_returns_styled_slots_with_context_and_arguments() {
                 echo output-must-not-leak
                 place=words{get cwd $3}
                 yield {{
-                    primary ({{text $1 style {{fg green}}}} {{kind line_break}} {{text $place}})
-                    right ({{text right-marker}})
-                    right_line 1
-                    continuation ()
+                    primary: {{ {{text: $1, style: {{fg: green}}}}, {{kind: line_break}}, {{text: $place}} }},
+                    right: {{ {{text: right-marker}} }},
+                    right_line: 1,
+                    continuation: {{}}
                 }}
             }
-            layout=(
-                {{record prompt name preview-demo args ('two words' '')}}
-                {{record segment slot continuation kind text value do-not-display}}
-            )
+            layout={{
+                {{record: prompt, name: preview-demo, args: {{'two words', ''}}}},
+                {{record: segment, slot: continuation, kind: text, value: do-not-display}}
+            }}
             theme define program $layout
             theme preview program
         ",
@@ -335,7 +335,7 @@ fn programmable_preview_returns_styled_slots_with_context_and_arguments() {
 fn invalid_programmable_preview_uses_the_declarative_fallback() {
     let output = preview_script(
         "
-            fn malformed { yield {{primary ({{text wrong-field wrong true}})}} }
+            fn malformed { yield {{primary: {{ {{text: wrong-field, wrong: true}} }} }} }
             theme define invalid -- segment primary text value fallback -- prompt malformed
             theme preview invalid
         ",
@@ -355,7 +355,7 @@ fn invalid_programmable_preview_uses_the_declarative_fallback() {
 fn preview_ignores_callbacks_for_slots_replaced_by_a_program() {
     let output = preview_script(
         "fn unused { false }
-         fn success { yield {{primary ({{text rendered}})}} }
+         fn success { yield {{primary: {{ {{text: rendered}} }} }} }
          theme define replaced -- segment primary function name unused -- prompt success
          theme preview replaced
         ",
@@ -370,13 +370,13 @@ fn preview_escapes_control_bytes_in_program_output_and_diagnostics() {
     let output = preview_script(
         r#"fn safe-bytes {
             ifs='' { bytes=`{printf '\377\033'} }
-            yield {{primary ({{text $bytes}})}}
+            yield {{primary: {{ {{text: $bytes}} }} }}
         }
         theme define safe -- prompt safe-bytes
         theme preview safe
         fn bad-style {
             ifs='' { control=`{printf '\033[2J'} }
-            yield {{primary ({{text example style $control}})}}
+            yield {{primary: {{ {{text: example, style: $control}} }} }}
         }
         theme define invalid -- prompt bad-style
         theme preview invalid

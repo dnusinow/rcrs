@@ -23,7 +23,7 @@ fn lambda_captures_its_arguments_and_binding_once() {
                     f=overwritten
                     $copy $1
                 }
-                fn same { 'eq?' (first second) $1 }
+                fn same { 'eq?' {{first, second}} $1 }
                 fn verify { wrap first |> invoke second |> same }
                 data test verify
             ",
@@ -35,10 +35,10 @@ fn lambda_captures_its_arguments_and_binding_once() {
 #[test]
 fn a_failed_dictionary_assignment_preserves_the_previous_binding() {
     let mut shell = shell(Dialect::Rakitzis);
-    shell.run(b"x={{key original}}; duplicate=key").unwrap();
+    shell.run(b"x={{key: original}}; duplicate=key").unwrap();
     assert_eq!(
         shell
-            .run(b"x={{key replacement $duplicate other}}")
+            .run(b"x={{key: replacement, $duplicate: other}}")
             .unwrap(),
         1
     );
@@ -46,9 +46,9 @@ fn a_failed_dictionary_assignment_preserves_the_previous_binding() {
 }
 
 #[test]
-fn ordinary_shell_commands_reject_structures_as_argv() {
+fn ordinary_shell_commands_accept_nested_argument_sequences() {
     let mut shell = shell(Dialect::Plan9Port);
-    assert_eq!(shell.run(b"echo ((a b) c)").unwrap(), 1);
+    assert_eq!(shell.run(b"echo ((a b) c)").unwrap(), 0);
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn a_redirected_data_pipe_stage_runs_its_callee_in_process() {
 #[test]
 fn ordinary_functions_export_and_structured_definitions_stay_local() {
     let output = rakitzis_command(
-        "fn regular { echo okay }; fn localdata { x={{key one}} }; fn localread { read json example }; /usr/bin/env",
+        "fn regular { echo okay }; fn localdata { x={{key: one}} }; fn localread { read json example }; /usr/bin/env",
     );
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();

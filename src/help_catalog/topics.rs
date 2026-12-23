@@ -304,7 +304,7 @@ pub(super) const SYNTAX: &[Topic] = &[
         &[
             "printf 'one\\ntwo\\n' | wc -l",
             "{read json settings.json |> emit json} | cat",
-            "cfg={{greeting hello}}; emit $cfg | {read rcrs - |> get greeting |> emit}",
+            "cfg={{greeting: hello}}; emit $cfg | {read rcrs - |> get greeting |> emit}",
         ],
         "stdin stdout unix posix text bytes pipelines",
         &[
@@ -320,9 +320,9 @@ pub(super) const SYNTAX: &[Topic] = &[
         "Pass a typed result to the next command with |>.",
         "A data pipe appends the left command's result as the right command's last argument. It preserves lists, dictionaries, and scalars. Use emit FORMAT to write bytes and read FORMAT - to parse bytes from stdin. Use braces to group a data pipeline when connecting it to a byte pipe. This operator requires rcrs mode.",
         &[
-            "read json settings.json |> get (server port) |> emit json",
+            "read json settings.json |> get {{server, port}} |> emit json",
             "{read json settings.json |> emit} | cat",
-            "cat settings.json | {read json - |> get (server port) |> emit json}",
+            "cat settings.json | {read json - |> get {{server, port}} |> emit json}",
         ],
         "typed structured values pipe stdout stdin serialization conversion rcrs unix bytes",
         &[

@@ -29,6 +29,8 @@ pub enum Op {
     RightBrace,
     LeftParen,
     RightParen,
+    Comma,
+    Colon,
     Eq,
     Concat,
     Var,
@@ -506,6 +508,7 @@ pub(crate) enum WordKind {
     Lambda(Box<Command>),
     Words(Box<Command>),
     List(Vec<Word>),
+    Vector(Vec<Word>),
     Dict(Vec<(Word, Word)>),
     Concat(Box<Word>, Box<Word>),
     Variable(Op, Box<Word>, Option<Vec<Word>>),
@@ -1131,7 +1134,9 @@ impl Parser<'_> {
             let mut no = None;
             if self.structured_data || self.dialect == Dialect::Rakitzis {
                 let before = self.index;
-                self.newline();
+                if !self.structured_data {
+                    self.newline();
+                }
                 if self.reserved(b"else") {
                     self.newline();
                     no = Some(Box::new(self.command(0)?));
@@ -1255,7 +1260,7 @@ impl Parser<'_> {
             )
     }
 
-    fn at_dictionary(&self) -> bool {
+    fn at_collection(&self) -> bool {
         self.structured_data
             && matches!(
                 self.tokens.get(self.index..self.index + 2),
@@ -1264,6 +1269,119 @@ impl Parser<'_> {
                         && second.kind == TokenKind::Op(Op::LeftBrace)
                         && first.span.end == second.span.start
             )
+    }
+
+    /// Punctuation is significant only at a collection's own depth. The
+    /// ordinary lexer retains commas/colons in words; expose separators here
+    /// after the parser has established that these braces introduce a value.
+    fn collection_tokens(&mut self) {
+        let mut depth = 0usize;
+        let mut end = self.index;
+        let mut tokens = Vec::new();
+        while let Some(token) = self.tokens.get(end) {
+            match token.kind {
+                TokenKind::Op(Op::LeftBrace | Op::LeftParen) => depth += 1,
+                TokenKind::Op(Op::RightBrace | Op::RightParen) => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            if depth == 0
+                && let TokenKind::Word(bytes, false) = &token.kind
+                && bytes.iter().any(|byte| matches!(byte, b',' | b':'))
+            {
+                let mut start = 0;
+                for (offset, byte) in bytes.iter().copied().enumerate() {
+                    let op = match byte {
+                        b',' => Op::Comma,
+                        b':' => Op::Colon,
+                        _ => continue,
+                    };
+                    if offset > start {
+                        tokens.push(Token {
+                            kind: TokenKind::Word(bytes[start..offset].to_vec(), false),
+                            span: token.span.start + start..token.span.start + offset,
+                        });
+                    }
+                    tokens.push(Token {
+                        kind: TokenKind::Op(op),
+                        span: token.span.start + offset..token.span.start + offset + 1,
+                    });
+                    start = offset + 1;
+                }
+                if start < bytes.len() {
+                    tokens.push(Token {
+                        kind: TokenKind::Word(bytes[start..].to_vec(), false),
+                        span: token.span.start + start..token.span.end,
+                    });
+                }
+            } else {
+                tokens.push(token.clone());
+            }
+            end += 1;
+        }
+        self.tokens.splice(self.index..end, tokens);
+    }
+
+    fn collection_close(&mut self) -> Result<bool, Error> {
+        if !self.take(Op::RightBrace) {
+            return Ok(false);
+        }
+        if self.tokens[self.index - 1].span.end != self.span().start {
+            return Err(self.error("expected adjacent closing braces"));
+        }
+        self.expect(Op::RightBrace, "expected second closing brace")?;
+        Ok(true)
+    }
+
+    fn collection(&mut self) -> Result<WordKind, Error> {
+        self.collection_tokens();
+        self.newline();
+        if self.collection_close()? {
+            return Ok(WordKind::Vector(Vec::new()));
+        }
+        if self.take(Op::Colon) {
+            self.newline();
+            if !self.collection_close()? {
+                return Err(self.error("expected closing braces after empty dictionary"));
+            }
+            return Ok(WordKind::Dict(Vec::new()));
+        }
+        let mut items = Vec::new();
+        let mut entries = Vec::new();
+        loop {
+            let item = self.word()?;
+            self.newline();
+            if self.take(Op::Colon) {
+                if !items.is_empty() {
+                    return Err(self.error("cannot mix vector and dictionary entries"));
+                }
+                self.newline();
+                entries.push((item, typed_scalar(self.word()?)));
+            } else {
+                if !entries.is_empty() {
+                    return Err(self.error("expected colon after dictionary key"));
+                }
+                items.push(typed_scalar(item));
+            }
+            self.newline();
+            if self.collection_close()? {
+                break;
+            }
+            self.expect(Op::Comma, "expected comma or closing braces")?;
+            self.newline();
+            if self.collection_close()? {
+                break;
+            }
+        }
+        Ok(if entries.is_empty() {
+            WordKind::Vector(items)
+        } else {
+            WordKind::Dict(entries)
+        })
     }
 
     fn value_call(&mut self) -> Result<Command, Error> {
@@ -1295,7 +1413,7 @@ impl Parser<'_> {
                             | Op::RightParen
                     )
             )
-        ) || self.dialect == Dialect::Rakitzis
+        ) || (self.structured_data || self.dialect == Dialect::Rakitzis)
             && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b"else")
     }
 
@@ -1357,7 +1475,7 @@ impl Parser<'_> {
                             | Op::Match
                     )
             )
-        ) || self.at_dictionary()
+        ) || self.at_collection()
             || self.process_substitution()
     }
 
@@ -1395,7 +1513,7 @@ impl Parser<'_> {
             if !self.take(Op::Concat)
                 && !(self.can_word()
                     && self.span().start == word.span.end
-                    && !self.at_dictionary()
+                    && !self.at_collection()
                     && (self.dialect == Dialect::Plan9Port && ends_in_substitute(&word)
                         || !matches!(
                             self.tokens[self.index - 1].kind,
@@ -1425,33 +1543,16 @@ impl Parser<'_> {
         };
         let can_process = self.process_substitution();
         let lambda = value_position && self.at_lambda();
-        let dictionary = self.at_dictionary();
+        let collection = self.at_collection();
         self.index += 1;
         let kind = match token.kind {
             TokenKind::Word(..) if lambda => {
                 self.expect(Op::LeftBrace, "expected lambda body")?;
                 WordKind::Lambda(Box::new(self.list(Some(Op::RightBrace))?))
             }
-            TokenKind::Op(Op::LeftBrace) if dictionary => {
+            TokenKind::Op(Op::LeftBrace) if collection => {
                 self.index += 1;
-                let mut entries = Vec::new();
-                loop {
-                    self.newline();
-                    if self.take(Op::RightBrace) {
-                        if self.tokens[self.index - 1].span.end != self.span().start {
-                            return Err(self.error("expected adjacent closing braces"));
-                        }
-                        self.expect(Op::RightBrace, "expected second closing brace")?;
-                        break;
-                    }
-                    let key = self.word()?;
-                    self.newline();
-                    if self.peek() == Some(&TokenKind::Op(Op::RightBrace)) {
-                        return Err(self.error("expected dictionary value after key"));
-                    }
-                    entries.push((key, self.word()?));
-                }
-                WordKind::Dict(entries)
+                self.collection()?
             }
             TokenKind::Project => {
                 self.expect(Op::LeftBrace, "expected words projection body")?;
@@ -1582,6 +1683,16 @@ fn ends_in_substitute(word: &Word) -> bool {
     }
 }
 
+fn typed_scalar(mut word: Word) -> Word {
+    if let WordKind::Literal(bytes, false) = &word.kind
+        && let Ok(text) = std::str::from_utf8(bytes)
+        && let Some(value) = crate::data::typed_scalar(text)
+    {
+        word.kind = WordKind::Data(value);
+    }
+    word
+}
+
 fn concatenate(left: Word, right: Word) -> Word {
     let span = left.span.start..right.span.end;
     Word {
@@ -1595,37 +1706,69 @@ mod structured_tests {
     use super::*;
 
     #[test]
-    fn dictionaries_have_a_contextual_grammar() {
+    fn native_collection_delimiters_and_typing() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             for source in [
-                b"cfg={{host localhost ports (80 443)}}".as_slice(),
-                b"get (port) {{host localhost port 80}}",
-                b"cfg=({{port 80}} {{host $hostname,}})",
-                b"cfg={{\n# comment\nserver {{port 80}}\n}}",
-                b"empty={{}}",
+                b"cfg={{one, {{key1: v11}}, three,}}".as_slice(),
+                b"cfg={{:}}",
+                b"cfg={{}}",
+                b"get {{port}} {{host: localhost, port: 80}}",
+                b"cfg={{port: (80), host: $hostname,}}",
+                b"cfg={{\n# comment\nserver: {{port: 80}},\n}}",
+                b"cfg={{'a,b': 'https://example.org:443'}}",
+                b"cfg={{`{printf '%s' a:b,c}, (a:b,c), lam{ echo a:b,c }}}",
+                b"cfg={{443, $port, '443', 4^43, true, null}}",
             ] {
-                check_with_data(source, dialect, true).unwrap();
+                check_with_data(source, dialect, true)
+                    .unwrap_or_else(|err| panic!("{source:?}: {err}"));
                 assert!(check_with_data(source, dialect, false).is_err());
             }
             for source in [
                 b"{{echo nested}}".as_slice(),
                 b"fn echo_nested {{echo nested}}",
-                b"prefix=''{{echo nested}}",
                 b"switch (x) {{case x; echo nested}}",
+                b"site=https://example.org:443; echo a,b",
             ] {
                 check_with_data(source, dialect, true).unwrap();
                 check_with_data(source, dialect, false).unwrap();
             }
-            assert!(check_with_data(b"cfg={{missing}}", dialect, true).is_err());
-            assert!(check_with_data(b"cfg={{host localhost} }", dialect, true).is_err());
+            for source in [
+                b"cfg={{,a}}".as_slice(),
+                b"cfg={{a,,b}}",
+                b"cfg={{one, key: value}}",
+                b"cfg={{key: value, one}}",
+                b"cfg={{key:}}",
+                b"cfg={{a b}}",
+                b"cfg={{a} }",
+            ] {
+                assert!(
+                    check_with_data(source, dialect, true).is_err(),
+                    "{source:?}"
+                );
+            }
             for source in [
                 b"cfg={{".as_slice(),
                 b"cfg={{host",
-                b"cfg={{host localhost}",
+                b"cfg={{host: localhost}",
+                b"cfg={{a,",
             ] {
                 let error = check_with_data(source, dialect, true).unwrap_err();
                 assert!(error.is_incomplete(), "{source:?}: {error}");
             }
+            let parsed = parse_with_data(
+                b"fn sample { yield {{443, $port, '443', 4^43, true, null}} }",
+                dialect,
+                true,
+            )
+            .unwrap();
+            let printed = super::super::format::function_body(&parsed, dialect);
+            assert!(
+                printed
+                    .windows(b"{{443, $port, '443', 4^43, true, null}}".len())
+                    .any(|part| part == b"{{443, $port, '443', 4^43, true, null}}"),
+                "{printed:?}"
+            );
+            check_with_data(&printed, dialect, true).unwrap();
         }
     }
 

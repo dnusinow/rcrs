@@ -340,7 +340,7 @@ const OPERATIONS: &[Doc] = &[
         "get",
         "get PATH [DEFAULT] VALUE",
         "Look up a key, one-based index, or nested path.",
-        &["read json config.json |> get (server port)"],
+        &["read json config.json |> get {{server, port}}"],
     ),
     doc(
         "group-by",
@@ -623,8 +623,8 @@ const SUBTOPICS: &[Doc] = &[
         "config apply [--local] DICTIONARY",
         "Apply several preferences as one transaction. Typed null resets a preference.",
         &[
-            "config apply {{'editor.keymap' vi 'completion.matching' smart}}",
-            "config apply --local {{'history.private' true}}",
+            "config apply {{'editor.keymap': vi, 'completion.matching': smart}}",
+            "config apply --local {{'history.private': true}}",
         ],
     ),
     doc(

@@ -1,11 +1,11 @@
 fn ribbon-update {
-    if (~ words{get (event kind) $1} command) {
-        if (~ words{get (event name) $1} cancel) {
+    if (~ words{get {{event, kind}} $1} command) {
+        if (~ words{get {{event, name}} $1} cancel) {
             if (! ~ words{get query $1} '')
-                yield {{action set-query query ''}}
+                yield {{action: set-query, query: ''}}
         }
     }
-    yield {{action default}}
+    yield {{action: default}}
 }
 
 fn ribbon-view {
@@ -13,29 +13,29 @@ fn ribbon-view {
     query=words{get query $1}
     label='No matches'
     if (data test get loading $1) label='Searching…'
-    if (! ~ $id '') label=words{get (items $id label) $1}
-    yield {{rows ((
-        {{text '> ' role completion_query}}
-        {{text $query role completion_query}}
-        {{text '  ›  '}}
-        {{text $label role completion_selected}}
-    ))}}
+    if (! ~ $id '') label=words{get {{items, $id, label}} $1}
+    yield {{rows: {{{{
+        {{text: '> ', role: completion_query}},
+        {{text: $query, role: completion_query}},
+        {{text: '  ›  '}},
+        {{text: $label, role: completion_selected}}
+    }}}}}}
 }
 
 fn fzf-lines {
     for (id in words{get matches $1}) {
-        printf '%s\t%s\n' $id words{get (items $id label) $1}
+        printf '%s\t%s\n' $id words{get {{items, $id, label}} $1}
     }
 }
 
 fn choose-fzf {
     picked=``$nl{
         fzf-lines $1 | fzf --delimiter $tab --with-nth 2.. --accept-nth 1
-    } || { yield {{action stay}} }
-    if (! ~ $#picked 1) yield {{action stay}}
-    yield {{action accept id $picked(1)}}
+    } || { yield {{action: stay}} }
+    if (! ~ $#picked 1) yield {{action: stay}}
+    yield {{action: accept, id: $picked(1)}}
 }
-menu define ribbon {{offer query update ribbon-update render ribbon-view}}
+menu define ribbon {{offer: query, update: ribbon-update, render: ribbon-view}}
 menu bind ribbon ctrl-n next
 menu bind ribbon ctrl-p previous
 menu bind ribbon ctrl-t foreground choose-fzf

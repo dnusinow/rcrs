@@ -12,14 +12,14 @@ fn nesting_preserves_lists_and_dictionaries_with_ordinary_assignment() {
     let output = shell(
         r#"files=('one file' 'two files')
 args=(-v $files)
-cfg={{args $args outer {{items (a (b c) d)}}}}
+cfg={{args: {{$args}}, outer: {{items: {{a, {{b, c}}, d}}}}}}
 copy=$cfg
 emit json $copy"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        br#"{"args":["-v",["one file","two files"]],"outer":{"items":["a",["b","c"],"d"]}}
+        br#"{"args":["-v","one file","two files"],"outer":{"items":["a",["b","c"],"d"]}}
 "#,
     );
 }
@@ -28,7 +28,7 @@ emit json $copy"#,
 fn filters_projects_and_emits_native_data() {
     let output = shell(
         r#"fn show {
-    printf '<%s>\n' words{get (1 name) $1}
+    printf '<%s>\n' words{get {{1, name}} $1}
     emit $1
 }
 parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' |> get items |> filter lam{ get active $1 } |> show"#,
@@ -68,11 +68,11 @@ fn emit_defaults_to_native_format_and_supports_stdout_capture() {
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c"])
             .arg(
-                "foo=(a b c)\n\
+                "foo={{a, b, c}}\n\
                  foostring=`{emit $foo}\n\
                  printf '<%s>\\n' $foostring\n\
                  emit json $foo | cat\n\
-                 phrase=('two words')\n\
+                 phrase={{'two words'}}\n\
                  ifs='' { foostring=`{emit $phrase} }\n\
                  printf '<%s>\\n' $foostring",
             )
@@ -112,7 +112,7 @@ $command there | cat
 (printf '%s\n' inline) | cat
 fn say { echo callable }
 $say | cat
-doc={{answer 42}}
+doc={{answer: '42'}}
 emit $doc | cat"#,
             )
             .output()
@@ -156,11 +156,11 @@ extras=(
     -- segment continuation text value 'continue> '
 )
 theme define composed $base $extras
-layout=(
-    {{kind text value 'shell '}}
-    {{kind function name banner args ('two words' '')}}
-    {{slot continuation kind text value 'continue> '}}
-)
+layout={{
+    {{kind: text, value: 'shell '}},
+    {{kind: function, name: banner, args: {{'two words', ''}}}},
+    {{slot: continuation, kind: text, value: 'continue> '}}
+}}
 theme define nested $layout
 theme preview flat
 theme preview composed
@@ -181,8 +181,8 @@ fn higher_order_operations_use_named_and_anonymous_callables() {
         r#"fn score { get score $1 }
 fn scores { map $score $1 |> emit json }
 fn group { group-by lam{ get team $1 } $1 |> keys |> emit json }
-fn copies { reduce lam{ conj $1 $2 } () $1 |> emit json }
-fn revise { update $1 (1 team) lam{ yield z } |> get (1 team) |> emit json }
+fn copies { reduce lam{ conj $1 $2 } {{}} $1 |> emit json }
+fn revise { update $1 {{1, team}} lam{ yield z } |> get {{1, team}} |> emit json }
 fn items { parse json '[{"team":"b","score":1e27},{"team":"a","score":-2},{"team":"a","score":1.25}]' }
 items |> sort-by $score |> group
 items |> sort-by $score |> scores
@@ -216,12 +216,12 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"value={{x}}\n")
+        .write_all(b"value={{x:}}\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("dictionary value"),
+        String::from_utf8_lossy(&output.stderr).contains("expected word"),
         "{output:?}"
     );
 }
@@ -230,7 +230,10 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
 fn structured_data_is_enabled_without_a_flag() {
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .env_remove("RCRS_COMPAT")
-        .args(["-c", "cfg={{files (a b c)}}; echo words{get files $cfg}"])
+        .args([
+            "-c",
+            "cfg={{files: {{a, b, c}}}}; echo words{get files $cfg}",
+        ])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -254,20 +257,20 @@ fn classic_mode_keeps_separate_namespaces_in_nested_shells() {
 #[test]
 fn single_selectors_and_vector_membership_need_no_path_wrapper() {
     let output = shell(
-        r#"foo=(a b c)
+        r#"foo={{a, b, c}}
 data test 'has?' a $foo || exit 1
 data test 'has?' d $foo && exit 2
-data test 'has?' (2) $foo || exit 3
+data test 'has?' {{2}} $foo || exit 3
 fn has-nullable { 'has?' nullable $1 }
 fn check-null { parse json '{"nullable":null}' |> has-nullable }
 data test check-null || exit 4
-item={{name sam nullable word}}
+item={{name: sam, nullable: word}}
 fn updated { assoc name lee $item |> update-name }
 fn update-name { update $1 name lam{ yield 'two words' } }
 updated |> dissoc nullable |> emit json
-printf '<%s>\n' words{get name $item} words{get (2) $foo}
-get (2) $foo |> emit json
-get 2 {{2 'key, not an index'}} |> emit json"#,
+printf '<%s>\n' words{get name $item} words{get {{2}} $foo}
+get {{2}} $foo |> emit json
+get 2 {{2: 'key, not an index'}} |> emit json"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -285,7 +288,7 @@ get 2 {{2 'key, not an index'}} |> emit json"#,
 fn get_takes_the_value_last_even_with_a_default() {
     let output = shell(
         r#"fn cfg { parse json '{"server":{"port":443},"cert":null}' }
-cfg |> get (server port) |> emit
+cfg |> get {{server, port}} |> emit
 cfg |> get absent 'backup' |> emit
 cfg |> get cert 'backup' |> emit"#,
     );
@@ -300,13 +303,13 @@ fn preserves_empty_and_singleton_shapes() {
 singleton=(hello)
 empty=''
 none=()
-doc={{word $word singleton $singleton empty $empty none $none mapping {{}}}}
+doc={{word: $word, singleton: $singleton, empty: $empty, none: {{$none}}, mapping: {{:}}}}
 emit json $doc"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        br#"{"word":"hello","singleton":["hello"],"empty":"","none":[],"mapping":{}}
+        br#"{"word":"hello","singleton":"hello","empty":"","none":[],"mapping":{}}
 "#,
     );
 }
@@ -315,10 +318,10 @@ emit json $doc"#,
 fn nested_values_reach_functions_and_loop_bindings_whole() {
     let output = shell(
         r#"fn show { emit json $1 }
-rows=((a) (b c))
+rows={{{{a}}, {{b, c}}}}
 show $rows
 show $rows(1)
-show $rows(1-2)
+show {{$rows(1-2)}}
 for (row in $rows) show $row
 echo $#rows"#,
     );
@@ -336,12 +339,12 @@ echo $#rows"#,
 }
 
 #[test]
-fn nested_lists_require_projection_at_external_argv_boundary() {
-    let output = shell("files=(one two); args=(-v $files); /usr/bin/printf 'unexpected\\n' $args");
-    assert!(!output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
+fn ordinary_sequences_project_at_external_argv_boundary() {
+    let output = shell("files=(one two); args=(-v $files); /usr/bin/printf '<%s>\\n' $args");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"<-v>\n<one>\n<two>\n");
 
-    let output = shell("args=(first {{inside yes}}); /usr/bin/printf 'unexpected\\n' $_args");
+    let output = shell("args=(first {{inside: yes}}); /usr/bin/printf 'unexpected\\n' $_args");
     assert!(!output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
 }
@@ -384,8 +387,8 @@ placed=(before $_files after)
 #[test]
 fn leading_underscore_parity_matches_quoted_variable_names() {
     let output = shell(
-        r#"_hiddenvar=(a (b c))
-__hiddenvar=(d (e f))
+        r#"_hiddenvar={{a, {{b, c}}}}
+__hiddenvar={{d, {{e, f}}}}
 emit json $__hiddenvar
 emit json $'_hiddenvar'
 emit json $____hiddenvar
@@ -640,7 +643,7 @@ fn lookup_value { vector `{exit 7} }
 echo words{lookup_value} || echo $status
 if (echo `{exit 7}) echo unexpected
 ! echo `{exit 7}
-echo `` ({{invalid selector}}) {echo unexpected >[1=2]} || echo $status
+echo `` ({{invalid: selector}}) {echo unexpected >[1=2]} || echo $status
 echo `{exit 9}
 echo unexpected
 "#;
@@ -700,4 +703,136 @@ fn emit_pretty_formats_native_data_and_can_be_read_back() {
         rcrs::data::encode("rcrs", &data).unwrap(),
         "{{'list' (1 true 'a''b') 'empty' {{}}}}"
     );
+}
+
+#[test]
+fn ordinary_slots_and_structured_identity() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_remove("RCRS_COMPAT")
+            .args(["--structured-data", "--dialect", dialect, "-c"])
+            .arg(
+                r#"
+fn show { printf '%s %s\n' $#* $#1 }
+files=('one file' 'two files')
+show $files
+show (-v $files)
+show (a (b c) d)
+show {{one, {{two, three}}}}
+show {{}}
+show {{:}}
+fn forward { show $* }
+forward -v {{key: value}}
+v={{one, {{two, three}}}}
+args=($v)
+show $args
+show ()
+show ''
+fn dump { /usr/bin/printf '<%s>\n' $* }
+fn relay { dump (-v $* (last)) }
+relay $1 'two words' '' '*'
+"#,
+            )
+            .arg(OsString::from_vec(b"non-utf8-\xff file".to_vec()))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"2 1\n3 1\n4 1\n1 2\n1 0\n1 0\n2 1\n1 2\n0 0\n1 1\n<-v>\n<non-utf8-\xff file>\n<two words>\n<>\n<*>\n<last>\n");
+    }
+}
+
+#[test]
+fn scalar_context_and_key_validation() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_remove("RCRS_COMPAT")
+            .args(["--structured-data", "--dialect", dialect, "-c"])
+            .arg(
+                r#"
+port=443
+emit json {{443, $port, '443', 4^43, true, null}}
+emit json {{(443 true), 17}}
+wrapped='a,b'
+emit json {{$wrapped, `{printf '%s' a:b,c}}}
+files=(a b)
+emit json {{paths: {{$files}}}}
+emit json {{1: value, 'a,b': 'https://example.org:443'}}
+existing={{key: original}}
+existing={{paths: $files}} || emit json $existing
+a=key
+existing={{key: replacement, $a: other}} || emit json $existing
+existing={{paths: ()}} || emit json $existing
+"#,
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"[443,\"443\",\"443\",\"443\",true,null]\n[\"443\",\"true\",17]\n[\"a,b\",\"a:b,c\"]\n{\"paths\":[\"a\",\"b\"]}\n{\"1\":\"value\",\"a,b\":\"https://example.org:443\"}\n{\"key\":\"original\"}\n{\"key\":\"original\"}\n{\"key\":\"original\"}\n");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("dictionary value must produce exactly one argument"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("duplicate dictionary key"), "{stderr}");
+    }
+}
+
+#[test]
+fn native_conditional_spelling_by_logical_line() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let source = "if (false) { printf wrong } else { printf a }\nif (false) { printf wrong } \\\nelse { printf b }\nif (false) { printf wrong }\nif not { printf c }\n";
+    let script = std::env::temp_dir().join(format!("rcrs-conditional-{}.rc", std::process::id()));
+    std::fs::write(&script, source).unwrap();
+    for dialect in ["plan9port", "rakitzis"] {
+        let command = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            command
+                .env_remove("RCRS_COMPAT")
+                .args(["--structured-data", "--dialect", dialect]);
+            command
+        };
+        let checked = command().arg("--check").arg(&script).output().unwrap();
+        assert!(checked.status.success(), "{dialect}: {checked:?}");
+        assert!(checked.stdout.is_empty());
+        let direct = command().args(["-c", source]).output().unwrap();
+        let file = command().arg(&script).output().unwrap();
+        let mut child = command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(source.as_bytes())
+            .unwrap();
+        let stdin = child.wait_with_output().unwrap();
+        for output in [direct, file, stdin] {
+            assert!(output.status.success(), "{dialect}: {output:?}");
+            assert_eq!(output.stdout, b"abc");
+            assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+        }
+        let separate_script = script.with_extension("invalid.rc");
+        std::fs::write(
+            &separate_script,
+            "if (false) { printf wrong }\nelse { printf incorrect }",
+        )
+        .unwrap();
+        let separate = command()
+            .arg("--check")
+            .arg(&separate_script)
+            .output()
+            .unwrap();
+        std::fs::remove_file(separate_script).unwrap();
+        assert!(!separate.status.success(), "{dialect}: {separate:?}");
+    }
+    std::fs::remove_file(script).unwrap();
 }

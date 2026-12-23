@@ -140,6 +140,18 @@ pub fn native_dictionary_prefix(bytes: &[u8]) -> Result<(Vec<NativeEntry>, usize
     native::dictionary_prefix(text).map_err(|error| error.to_string())
 }
 
+/// Recognize the typed scalar spellings shared by executable structured
+/// literals and passive native documents. Other tokens remain strings.
+pub(crate) fn typed_scalar(token: &str) -> Option<Value> {
+    match token {
+        "null" => Some(Value::Null),
+        "true" => Some(Value::Bool(true)),
+        "false" => Some(Value::Bool(false)),
+        _ if is_number(token) => Some(Value::Number(token.to_owned())),
+        _ => None,
+    }
+}
+
 fn is_number(token: &str) -> bool {
     // Whitespace belongs to the reader, not to a token.
     matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))

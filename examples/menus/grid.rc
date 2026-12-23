@@ -7,8 +7,8 @@ fn grid-candidates {
     menu_context=$1
     get matches $1 |> map lam{
         id=$1
-        yield ($id words{get (items $id label) $menu_context}
-            words{get (items $id description) '' $menu_context})
+        yield {{$id, words{get {{items, $id, label}} $menu_context},
+            words{get {{items, $id, description}} '' $menu_context}}}
     } |> grid-records
 }
 
@@ -113,20 +113,20 @@ fn grid-layout {
 }
 
 fn grid-update {
-    kind=words{get (event kind) $1}
-    if (! ~ $kind key command) yield {{action default}}
-    key=words{get (event key) '' $1}
+    kind=words{get {{event, kind}} $1}
+    if (! ~ $kind key command) yield {{action: default}}
+    key=words{get {{event, key}} '' $1}
     if (~ $key '') {
-        if (~ words{get (event name) '' $1} next) key=down
-        if (~ words{get (event name) '' $1} previous) key=up
+        if (~ words{get {{event, name}} '' $1} next) key=down
+        if (~ words{get {{event, name}} '' $1} previous) key=up
     }
     if (~ $key ctrl-u) key=page-up
     if (~ $key ctrl-d) key=page-down
-    if (~ $key tab back-tab && data test get multiple false $1) yield {{action default}}
-    if (! ~ $key up down left right page-up page-down tab back-tab) yield {{action default}}
+    if (~ $key tab back-tab && data test get multiple false $1) yield {{action: default}}
+    if (! ~ $key up down left right page-up page-down tab back-tab) yield {{action: default}}
     id=``$nl{grid-layout $1 $key} || return 1
-    if (~ $#id 1) yield {{action select id $id(1)}}
-    yield {{action stay}}
+    if (~ $#id 1) yield {{action: select, id: $id(1)}}
+    yield {{action: stay}}
 }
 
 fn grid-view {
@@ -134,7 +134,7 @@ fn grid-view {
     parse json $frame
 }
 
-menu define grid {{offer standard update grid-update render grid-view}}
+menu define grid {{offer: standard, update: grid-update, render: grid-view}}
 menu bind grid ctrl-n next
 menu bind grid ctrl-p previous
 menu use completion.command grid

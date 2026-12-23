@@ -3457,7 +3457,7 @@ mod tests {
         let mut fixture = Fixture::new();
         fixture
             .shell
-            .run(b"fn baseline { yield () }; rcrs_picker_provider=baseline")
+            .run(b"fn baseline { yield {{}} }; rcrs_picker_provider=baseline")
             .unwrap();
         let mut prefs = fixture.initialize("config preferences {{ 'picker.provider' 'future' }}\n");
         let row = |fixture: &Fixture, prefs: &Preferences| {
@@ -3471,7 +3471,7 @@ mod tests {
         assert_eq!(initial.effective, string("baseline"));
         assert!(initial.pending.is_some());
         assert!(initial.choices.contains(&string("baseline")));
-        fixture.shell.run(b"fn future { yield () }").unwrap();
+        fixture.shell.run(b"fn future { yield {{}} }").unwrap();
         fixture.refresh(&mut prefs).unwrap();
         let resolved = row(&fixture, &prefs);
         assert_eq!(resolved.effective, string("future"));

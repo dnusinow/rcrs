@@ -1506,16 +1506,6 @@ impl Shell {
     }
 
     fn byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
-        // Delay glob expansion inside a list used as a pattern or caret operand.
-        if let WordKind::List(items) = &word.kind
-            && self.structured_data()
-        {
-            let fields = self.fields(items)?;
-            for field in &fields {
-                field.check_word()?;
-            }
-            return Ok(fields);
-        }
         let mut fields = Vec::new();
         for field in self.expand(word)? {
             if let Some(Value::Vector(items)) = field.value {
@@ -1550,11 +1540,11 @@ impl Shell {
                     .map_or_else(|| b"~".to_vec(), OsStringExt::into_vec);
                 vec![Field::new(prefix, false).concat(Field::new(suffix.clone(), true))]
             }
-            WordKind::List(words) if self.structured_data() => {
+            WordKind::List(words) => self.fields(words)?,
+            WordKind::Vector(words) => {
                 let arguments = self.typed_arguments(words)?;
                 vec![Field::typed(structured::list_value(arguments))]
             }
-            WordKind::List(words) => self.fields(words)?,
             WordKind::Dict(pairs) => vec![Field::typed(self.dictionary(pairs)?)],
             WordKind::Data(value) => vec![Field::typed(value.clone())],
             WordKind::Lambda(body) => vec![Field::typed(self.lambda(body))],
@@ -1810,10 +1800,6 @@ impl Shell {
                 if let Some(slots) = self.lookup_slots(name) {
                     let values = if flatten {
                         structured::flatten_arguments(&slots)?
-                    } else if name == b"*" {
-                        structured::byte_arguments(&[Argument::Value(structured::list_value(
-                            slots,
-                        ))])?
                     } else {
                         structured::byte_arguments(&slots)?
                     };

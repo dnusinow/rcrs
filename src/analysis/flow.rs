@@ -212,7 +212,7 @@ impl Index {
                 }
                 flow.push(Flow::Scope(self.compile(body)));
             }
-            WordKind::List(words) => self.words(words, flow),
+            WordKind::List(words) | WordKind::Vector(words) => self.words(words, flow),
             WordKind::Dict(pairs) => {
                 for (key, value) in pairs {
                     self.words([key, value], flow);

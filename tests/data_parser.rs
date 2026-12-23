@@ -5,12 +5,12 @@ const DIALECTS: [Dialect; 2] = [Dialect::Plan9Port, Dialect::Rakitzis];
 #[test]
 fn accepts_collection_assignments_arguments_and_callable_bodies() {
     let source = br#"
-ports=(80 443)
-server={{host 'localhost' ports $ports}}
+ports={{80, 443}}
+server={{host: 'localhost', ports: $ports}}
 callback=lam{ read json $1 }
-result=words{get (server host) $server}
-data emit rcrs ({{k 'a,''b'}} ('x,#' '$literal'))
-filter lam{ 'has?' (active) $1 } ({{active 'yes'}}) |> emit
+result=words{get {{server, host}} $server}
+data emit rcrs {{ {{k: 'a,''b'}}, {{'x,#', '$literal'}} }}
+filter lam{ 'has?' active $1 } {{ {{active: 'yes'}} }} |> emit
 echo '{{braces}}' [ab]* a,b >[2=1]
 {{echo nested}}
 "#;
@@ -23,8 +23,8 @@ echo '{{braces}}' [ab]* a,b >[2=1]
 fn rejects_malformed_collections() {
     for dialect in DIALECTS {
         for source in [
-            b"cfg={{orphan}}".as_slice(),
-            b"cfg={{one two} }",
+            b"cfg={{orphan:}}".as_slice(),
+            b"cfg={{one, two} }",
             b"cfg=(1 2}",
             b"printf '%s' words{get (key) $cfg && false}",
         ] {
@@ -63,8 +63,8 @@ fn incomplete_collections_can_continue_at_the_prompt() {
     for dialect in DIALECTS {
         for prefix in [
             b"cfg=(1 (2".as_slice(),
-            b"cfg={{key 'partial",
-            b"cfg={{host localhost}",
+            b"cfg={{key: 'partial",
+            b"cfg={{host: localhost}",
             b"cfg=lam{",
             b"target=words{get (key) $cfg",
         ] {
@@ -73,7 +73,7 @@ fn incomplete_collections_can_continue_at_the_prompt() {
         }
 
         check_with_data(
-            b"cfg={{\n host localhost\n ports (80\n443)\n}}",
+            b"cfg={{\n host: localhost,\n ports: {{80,\n443}}\n}}",
             dialect,
             true,
         )

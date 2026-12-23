@@ -1,5 +1,5 @@
 use super::{Bytes, Field, Shell, Values, Word, glob, only_assignments, select};
-use crate::core::syntax::{Command, Op, WordKind};
+use crate::core::syntax::{Command, Op};
 use crate::core::{Dialect, Error};
 use crate::data::{Value, operations};
 use std::collections::{HashMap, HashSet};
@@ -595,24 +595,15 @@ impl Shell {
             .iter()
             .any(|value| matches!(value, Argument::Value(_)))
         {
-            // Retain the shape of an explicit flat list and keep its ordinary
-            // rc representation available to path lookup and environment export.
-            if name != b"*"
-                && let [Argument::Value(Value::Vector(items))] = values.as_slice()
-                && let Ok(words) = flat_words(items)
-            {
-                self.assign(name.clone(), words);
-            } else {
-                self.vars.remove(&name);
-                let pair: &[u8] = match name.as_slice() {
-                    b"path" => b"PATH",
-                    b"PATH" => b"path",
-                    _ => b"",
-                };
-                if !pair.is_empty() {
-                    self.vars.remove(pair);
-                    self.structured.as_mut().unwrap().bindings.remove(pair);
-                }
+            self.vars.remove(&name);
+            let pair: &[u8] = match name.as_slice() {
+                b"path" => b"PATH",
+                b"PATH" => b"path",
+                _ => b"",
+            };
+            if !pair.is_empty() {
+                self.vars.remove(pair);
+                self.structured.as_mut().unwrap().bindings.remove(pair);
             }
             self.structured
                 .as_mut()
@@ -639,16 +630,8 @@ impl Shell {
         value: &Word,
         body: Option<&Command>,
     ) -> Result<(), Error> {
-        let mut slots = self.typed_arguments(std::slice::from_ref(value))?;
-        if slots.len() != 1 || matches!(value.kind, WordKind::Variable(Op::Flatten, ..)) {
-            slots = vec![Argument::Value(list_value(slots))];
-        }
+        let slots = self.typed_arguments(std::slice::from_ref(value))?;
         self.validate_status_slots(&name, &slots)?;
-        if name == b"*"
-            && let [Argument::Value(Value::Vector(items))] = slots.as_slice()
-        {
-            slots = items.iter().cloned().map(value_argument).collect();
-        }
         if let Some(body) = body.filter(|body| !only_assignments(body)) {
             let previous = self.binding(&name);
             let paired = match name.as_slice() {
@@ -715,25 +698,30 @@ impl Shell {
         index: Option<&[Word]>,
         positional_list: bool,
     ) -> Result<Vec<Field>, Error> {
-        let mut list = positional_list || values.len() > 1;
-        if !positional_list && let [Argument::Value(Value::Vector(items))] = values.as_slice() {
-            list = true;
+        if !positional_list
+            && index.is_some()
+            && let [Argument::Value(Value::Vector(items))] = values.as_slice()
+        {
             values = items.iter().cloned().map(value_argument).collect();
         }
         if let Some(indices) = index {
-            let indices = self.arguments(indices)?;
-            list = !matches!(indices.as_slice(), [index] if !index.contains(&b'-'));
             let mut selected = Vec::new();
-            for index in indices {
+            for index in self.arguments(indices)? {
                 select(&index, &values, &mut selected)?;
             }
             values = selected;
         }
         if operator == Op::Count {
-            return Ok(vec![Field::new(
-                values.len().to_string().into_bytes(),
-                false,
-            )]);
+            let count = if !positional_list && index.is_none() {
+                match values.as_slice() {
+                    [Argument::Value(Value::Vector(items))] => items.len(),
+                    [Argument::Value(Value::Dict(entries))] => entries.len(),
+                    _ => values.len(),
+                }
+            } else {
+                values.len()
+            };
+            return Ok(vec![Field::new(count.to_string().into_bytes(), false)]);
         }
         if matches!(operator, Op::Join | Op::Flatten) {
             let mut words = flatten_arguments(&values)?;
@@ -744,9 +732,6 @@ impl Shell {
                 .into_iter()
                 .map(|word| Field::new(word, false))
                 .collect());
-        }
-        if list {
-            return Ok(vec![Field::typed(list_value(values))]);
         }
         Ok(values
             .into_iter()
@@ -781,12 +766,13 @@ impl Shell {
                 ));
             }
             let mut values = self.typed_arguments(std::slice::from_ref(value))?;
-            let value = if values.len() == 1 {
-                into_value(values.pop().unwrap())
-            } else {
-                list_value(values)
-            };
-            entries.push((key_text.to_owned(), value));
+            if values.len() != 1 {
+                return Err(Error::runtime_at(
+                    value.span.clone(),
+                    "dictionary value must produce exactly one argument",
+                ));
+            }
+            entries.push((key_text.to_owned(), into_value(values.pop().unwrap())));
         }
         Ok(Value::Dict(entries))
     }
@@ -838,32 +824,6 @@ impl Shell {
     }
 
     pub(super) fn execute_data(&mut self, arguments: &[Argument], tail: bool) -> Result<(), Error> {
-        let normalized;
-        let arguments = if matches!(arguments.first(), Some(Argument::Value(Value::Vector(_)))) {
-            let mut operands = arguments.iter();
-            let mut command = Vec::new();
-            for first in operands.by_ref() {
-                match first {
-                    Argument::Value(Value::Vector(items)) => {
-                        command.extend(
-                            flat_words(items)?
-                                .into_iter()
-                                .map(|word| Argument::Word(OsString::from_vec(word))),
-                        );
-                        if command.is_empty() {
-                            continue;
-                        }
-                    }
-                    first => command.push(first.clone()),
-                }
-                break;
-            }
-            command.extend(operands.cloned());
-            normalized = command;
-            &normalized
-        } else {
-            arguments
-        };
         let Some((command, args)) = arguments.split_first() else {
             return Ok(());
         };
@@ -871,9 +831,14 @@ impl Shell {
             Argument::Value(Value::Function(id)) => {
                 return self.call_value(*id, None, args.to_vec());
             }
+            Argument::Value(value) if args.is_empty() => {
+                self.set_data_result(value.clone());
+                self.set_status(0);
+                return Ok(());
+            }
             Argument::Value(_) => {
                 return Err(Error::runtime(
-                    "value in command position must be a function",
+                    "a non-callable structured value in command position cannot take arguments",
                 ));
             }
             Argument::Word(word) => word.as_bytes(),
@@ -925,9 +890,7 @@ impl Shell {
                 return Err(Error::eval("data pipe requires simple commands"));
             };
             let mut arguments = self.typed_arguments(words)?;
-            if arguments.iter().all(|argument| {
-                matches!(argument, Argument::Value(Value::Vector(items)) if items.is_empty())
-            }) {
+            if arguments.is_empty() {
                 return Err(Error::runtime("data pipe stage has no command"));
             }
             if let Some(value) = incoming.take() {
@@ -1088,11 +1051,9 @@ fn uses_structured(command: &Command) -> bool {
     fn word_depends_on_data(word: &Word) -> bool {
         use super::WordKind::*;
         match &word.kind {
-            Data(_) | Dict(_) | Lambda(_) | Words(_) | Home(_) => true,
+            Data(_) | Vector(_) | Dict(_) | Lambda(_) | Words(_) | Home(_) => true,
             Literal(..) => false,
-            List(words) => words
-                .iter()
-                .any(|word| matches!(word.kind, List(_)) || word_depends_on_data(word)),
+            List(words) => words.iter().any(word_depends_on_data),
             Concat(left, right) => word_depends_on_data(left) || word_depends_on_data(right),
             Variable(operator, name, indices) => {
                 *operator == Op::Flatten
@@ -1167,7 +1128,7 @@ mod tests {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let mut shell = Shell::new(dialect, "rcrs".into(), Vec::new());
             shell.set_structured_data(true);
-            shell.run(b"fn prompt-value { yield ($1 $2) }; fn final-value { get cwd $1 }; fn no-value { true }").unwrap();
+            shell.run(b"fn prompt-value { yield {{$1, $2}} }; fn final-value { get cwd $1 }; fn no-value { true }").unwrap();
             let path = Value::Bytes(b"/tmp/path \xff".to_vec());
             let context = Value::Dict(vec![("cwd".into(), path.clone())]);
             assert_eq!(

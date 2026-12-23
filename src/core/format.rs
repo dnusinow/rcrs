@@ -87,14 +87,27 @@ impl Formatter {
                 self.words(words);
                 self.append(b")");
             }
+            WordKind::Vector(words) => {
+                self.append(b"{{");
+                for (index, word) in words.iter().enumerate() {
+                    if index != 0 {
+                        self.append(b", ");
+                    }
+                    self.word(word);
+                }
+                self.append(b"}}");
+            }
             WordKind::Dict(entries) => {
                 self.append(b"{{");
+                if entries.is_empty() {
+                    self.append(b":");
+                }
                 for (index, (key, value)) in entries.iter().enumerate() {
                     if index != 0 {
-                        self.append(b" ");
+                        self.append(b", ");
                     }
                     self.word(key);
-                    self.append(b" ");
+                    self.append(b": ");
                     self.word(value);
                 }
                 self.append(b"}}");

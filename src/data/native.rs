@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use super::{MAX_DEPTH, NativeEntry, Value, is_number};
+use super::{MAX_DEPTH, NativeEntry, Value, typed_scalar};
 
 #[derive(Debug)]
 pub(super) struct DocumentError {
@@ -82,13 +82,7 @@ impl Reader<'_> {
             [b'\'', ..] => self.string().map(Value::String),
             [_, ..] => {
                 let token = self.token()?;
-                Ok(match token.as_str() {
-                    "null" => Value::Null,
-                    "true" => Value::Bool(true),
-                    "false" => Value::Bool(false),
-                    _ if is_number(&token) => Value::Number(token),
-                    _ => Value::String(token),
-                })
+                Ok(typed_scalar(&token).unwrap_or(Value::String(token)))
             }
             [] => Err(self.error("expected a data value")),
         }

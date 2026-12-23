@@ -7,22 +7,22 @@ fn finder-lines {
     menu_context=$1
     get matches $1 |> map lam{
         id=$1
-        yield ($id words{get (items $id label) $menu_context}
-            words{get (items $id group) '' $menu_context})
+        yield {{$id, words{get {{items, $id, label}} $menu_context},
+            words{get {{items, $id, group}} '' $menu_context}}}
     } |> finder-records
 }
 
 fn finder-select {
     ids=words{get matches $1}
-    if (~ $#ids 0) yield {{action stay}}
+    if (~ $#ids 0) yield {{action: stay}}
     picked=``$nl{
         finder-lines $1 | fzf --no-multi --delimiter $tab --with-nth 2.. --accept-nth 1
-    } || { yield {{action stay}} }
-    if (! ~ $#picked 1) yield {{action stay}}
+    } || { yield {{action: stay}} }
+    if (! ~ $#picked 1) yield {{action: stay}}
     for (id in $ids)
-        if (~ $picked(1) $id) yield {{action accept id $id}}
-    yield {{action stay}}
+        if (~ $picked(1) $id) yield {{action: accept, id: $id}}
+    yield {{action: stay}}
 }
 
-menu define finder {{offer query}}
+menu define finder {{offer: query}}
 menu bind finder ctrl-t foreground finder-select
