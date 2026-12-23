@@ -1014,19 +1014,25 @@ impl Parser<'_> {
 
     fn take(&mut self, op: Op) -> bool {
         if self.peek() == Some(&TokenKind::Op(op)) {
-            if op == Op::LeftBrace && self.at_collection() {
-                let start = self.span().start;
-                if !self.ordinary_braces.contains(&start)
-                    && self.discovered_group.is_none()
-                    && self.group_has_collection_punctuation()
-                {
-                    self.discovered_group = Some(start);
-                }
+            if op == Op::LeftBrace {
+                self.discover_ordinary_group(false);
             }
             self.index += 1;
             true
         } else {
             false
+        }
+    }
+
+    fn discover_ordinary_group(&mut self, closes_split_separator: bool) {
+        if self.at_collection() {
+            let start = self.span().start;
+            if !self.ordinary_braces.contains(&start)
+                && self.discovered_group.is_none()
+                && (closes_split_separator || self.group_has_collection_punctuation())
+            {
+                self.discovered_group = Some(start);
+            }
         }
     }
 
@@ -1737,6 +1743,12 @@ impl Parser<'_> {
                 } else {
                     None
                 };
+                if op == Op::SplitSubstitute {
+                    // A candidate pair here starts a command body. Even without
+                    // punctuation in the group itself, retokenize so the enclosing
+                    // collection resumes recognizing separators after this body.
+                    self.discover_ordinary_group(true);
+                }
                 let body = if self.take(Op::LeftBrace) {
                     self.list(Some(Op::RightBrace))?
                 } else if !self.structured_data && self.dialect == Dialect::Rakitzis {

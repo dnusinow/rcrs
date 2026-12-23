@@ -864,6 +864,9 @@ emit json {{``,{printf 'a,b'},one}}
 emit json {{``:{printf 'a:b'},one}}
 emit json {{``, {printf 'a,b'}, one}}
 emit json {{``: {printf 'a:b'}, one}}
+emit json {{``,{{printf a}},one}}
+emit json {{``:{{printf a}},one}}
+emit json {{k:``,{{printf a}},other:b}}
 printf '%s\n' else else^where
 if (false) { printf wrong } else { printf '%s\n' else }
 if (false) printf wrong else printf '%s\n' else^where
@@ -873,6 +876,6 @@ if (false) printf wrong else printf '%s\n' else^where
             .unwrap();
         assert!(output.status.success(), "{dialect}: {output:?}");
         assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
-        assert_eq!(output.stdout, b"[\"one\",\"/task3-home\"]\n[\"one\",\"/task3-home\"]\n{\"k\":\"/task3-home\"}\n{\"k\":\"/task3-home\"}\n[\"a\",\"x\"]\n[\"a\",\"x\"]\n{\"k\":\"x\"}\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n{\"k\":\"b\"}\na,b\na:b\na,#\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\nelse\nelsewhere\nelse\nelsewhere\n");
+        assert_eq!(output.stdout, b"[\"one\",\"/task3-home\"]\n[\"one\",\"/task3-home\"]\n{\"k\":\"/task3-home\"}\n{\"k\":\"/task3-home\"}\n[\"a\",\"x\"]\n[\"a\",\"x\"]\n{\"k\":\"x\"}\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n{\"k\":\"b\"}\na,b\na:b\na,#\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"one\"]\n[\"a\",\"one\"]\n{\"k\":\"a\",\"other\":\"b\"}\nelse\nelsewhere\nelse\nelsewhere\n");
     }
 }
