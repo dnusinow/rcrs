@@ -138,7 +138,7 @@ const EXPERIENCED: &[Lesson] = &[
     Lesson {
         title: "Project a value into argv",
         concept: "Use words{...} to pass a structured result as ordinary command arguments.",
-        walkthrough: "A dictionary uses double braces and alternating keys and values. get takes its path first and the value last. When get returns a string, words{...} projects it into one argument, keeping embedded spaces intact.",
+        walkthrough: "A dictionary uses double braces and comma-separated key-value pairs with a colon after each key. get takes its path first and the value last. When get returns a string, words{...} projects it into one argument, keeping embedded spaces intact.",
         example: "cfg={{label: 'north coast'}}\nprintf '<%s>\\n' words{get label $cfg}",
         goal: "Build a dictionary with site set to Pine Grove. Pass the field to printf as a single argument to print <Pine Grove>.",
         hint: "Use cfg={{site: 'Pine Grove'}} and words{get site $cfg}.",

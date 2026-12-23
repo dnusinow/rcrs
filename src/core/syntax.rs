@@ -1,6 +1,6 @@
 use super::{Dialect, Error};
 use crate::data::Value;
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
@@ -82,9 +82,32 @@ pub fn lex_with_data(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Vec<Token>, Error> {
+    if structured_data && source.windows(2).any(|bytes| bytes == b"{{") {
+        let parsed = parse_source(source, dialect, true, SourceMode::Tokens);
+        if let Some(error) = parsed.lex_errors.into_iter().next() {
+            return Err(error);
+        }
+        return Ok(parsed.tokens);
+    }
     let mut tokens = Vec::new();
-    lex_into(source, dialect, structured_data, &mut tokens, None)?;
+    lex_into(
+        source,
+        dialect,
+        structured_data,
+        &mut tokens,
+        None,
+        &HashSet::new(),
+        0,
+    )?;
     Ok(tokens)
+}
+
+/// A double-brace candidate is a collection until the parser establishes
+/// that it starts adjacent ordinary command groups. At a collection's own
+/// depth punctuation separates expressions; embedded rc syntax lexes normally.
+struct CollectionDepth {
+    nesting: usize,
+    split_separators: usize,
 }
 
 fn lex_into(
@@ -92,12 +115,15 @@ fn lex_into(
     dialect: Dialect,
     structured_data: bool,
     tokens: &mut Vec<Token>,
-    mut profile_blocks: Option<&mut Vec<(Range<usize>, Range<usize>)>>,
+    mut profile_blocks: Option<&mut Vec<ProfileDeclaration>>,
+    ordinary_braces: &HashSet<usize>,
+    source_offset: usize,
 ) -> Result<(), Error> {
     let mut here: Vec<usize> = Vec::new();
     let mut i = 0;
     let mut var = false;
     let mut nesting = 0usize;
+    let mut collections: Vec<CollectionDepth> = Vec::new();
     while i < source.len() {
         let start = i;
         let ch = source[i];
@@ -126,6 +152,48 @@ fn lex_into(
                 span: start + 1..i,
             });
             continue;
+        }
+        let collection = collections
+            .last_mut()
+            .filter(|level| level.nesting == nesting);
+        let collection_punctuation = collection
+            .as_ref()
+            .is_some_and(|level| level.split_separators == 0);
+        if structured_data
+            && ch == b'{'
+            && next == Some(b'{')
+            && !ordinary_braces.contains(&(source_offset + start))
+        {
+            tokens.push(Token {
+                kind: TokenKind::Op(Op::LeftBrace),
+                span: start..i,
+            });
+            tokens.push(Token {
+                kind: TokenKind::Op(Op::LeftBrace),
+                span: i..i + 1,
+            });
+            i += 1;
+            nesting += 2;
+            collections.push(CollectionDepth {
+                nesting,
+                split_separators: 0,
+            });
+            continue;
+        }
+        if let Some(level) = collection {
+            if ch == b'`' && next == Some(b'`') {
+                level.split_separators += 1;
+            } else if ch == b'{'
+                && level.split_separators > 0
+                && !tokens.last().is_some_and(|token| {
+                    matches!(
+                        token.kind,
+                        TokenKind::Project | TokenKind::Op(Op::Substitute)
+                    )
+                })
+            {
+                level.split_separators -= 1;
+            }
         }
         if structured_data
             && source[start..].starts_with(b"words{")
@@ -183,6 +251,8 @@ fn lex_into(
                 });
                 continue;
             }
+            b',' if collection_punctuation => Op::Comma,
+            b':' if collection_punctuation => Op::Colon,
             b';' => Op::Semi,
             b'&' if next == Some(b'&') => {
                 i += 1;
@@ -356,6 +426,7 @@ fn lex_into(
                         var_byte(source[i])
                     } else {
                         !word_delimiter(source[i])
+                            && !(collection_punctuation && b",:".contains(&source[i]))
                             && !(source[i] == b'\\' && source.get(i + 1) == Some(&b'\n'))
                     }
                 {
@@ -370,7 +441,15 @@ fn lex_into(
         };
         match op {
             Op::LeftBrace | Op::LeftParen => nesting += 1,
-            Op::RightBrace | Op::RightParen => nesting = nesting.saturating_sub(1),
+            Op::RightBrace | Op::RightParen => {
+                nesting = nesting.saturating_sub(1);
+                if collections
+                    .last()
+                    .is_some_and(|level| level.nesting > nesting)
+                {
+                    collections.pop();
+                }
+            }
             _ => {}
         }
         tokens.push(Token {
@@ -559,26 +638,12 @@ pub fn profile_declaration(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Option<ProfileDeclaration>, Error> {
-    let mut tokens = Vec::new();
-    let mut blocks = Vec::new();
-    lex_into(
-        source,
-        dialect,
-        structured_data,
-        &mut tokens,
-        Some(&mut blocks),
-    )?;
-    let tree = Parser {
-        source,
-        tokens,
-        index: 0,
-        eof: source.len(),
-        dialect,
-        structured_data,
-        recovery: None,
-        depth: 0,
+    let parsed = parse_source(source, dialect, structured_data, SourceMode::Profile);
+    if let Some(error) = parsed.lex_errors.into_iter().next() {
+        return Err(error);
     }
-    .list(None)?;
+    let tree = parsed.tree?;
+    let mut blocks = parsed.profile_blocks;
     let Command::List(commands) = tree else {
         unreachable!()
     };
@@ -725,18 +790,11 @@ pub(super) fn parse_with_data(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Command, Error> {
-    let tokens = lex_with_data(source, dialect, structured_data)?;
-    Parser {
-        source,
-        tokens,
-        index: 0,
-        eof: source.len(),
-        dialect,
-        structured_data,
-        recovery: None,
-        depth: 0,
+    let parsed = parse_source(source, dialect, structured_data, SourceMode::Strict);
+    if let Some(error) = parsed.lex_errors.into_iter().next() {
+        return Err(error);
     }
-    .list(None)
+    parsed.tree
 }
 
 /// Parse for tooling, retaining the syntax tree around recoverable command errors.
@@ -745,23 +803,13 @@ pub(crate) fn parse_for_analysis(
     dialect: Dialect,
     structured_data: bool,
 ) -> (Command, Vec<Error>) {
-    let (tokens, mut errors) = analysis_lex(source, dialect, structured_data);
-    let mut parser_errors = Vec::new();
-    let tree = Parser {
-        source,
-        tokens,
-        index: 0,
-        eof: source.len(),
-        dialect,
-        structured_data,
-        recovery: Some(&mut parser_errors),
-        depth: 0,
-    }
-    .list(None)
-    .unwrap_or(Command::List(Vec::new()));
+    let parsed = parse_source(source, dialect, structured_data, SourceMode::Analysis);
+    let tree = parsed.tree.unwrap_or(Command::List(Vec::new()));
+    let mut errors = parsed.lex_errors;
     let lexer_incomplete = errors.iter().any(Error::is_incomplete);
     errors.extend(
-        parser_errors
+        parsed
+            .parser_errors
             .into_iter()
             .filter(|error| !lexer_incomplete || !error.is_incomplete()),
     );
@@ -775,13 +823,91 @@ pub(crate) fn tokens_for_analysis(
     dialect: Dialect,
     structured_data: bool,
 ) -> Vec<Token> {
-    analysis_lex(source, dialect, structured_data).0
+    if structured_data && source.windows(2).any(|bytes| bytes == b"{{") {
+        parse_source(source, dialect, true, SourceMode::Analysis).tokens
+    } else {
+        analysis_lex(source, dialect, structured_data, &HashSet::new()).0
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceMode {
+    Strict,
+    Profile,
+    Tokens,
+    Analysis,
+}
+
+struct ParsedSource {
+    tokens: Vec<Token>,
+    lex_errors: Vec<Error>,
+    tree: Result<Command, Error>,
+    parser_errors: Vec<Error>,
+    profile_blocks: Vec<ProfileDeclaration>,
+}
+
+fn parse_source(
+    source: &[u8],
+    dialect: Dialect,
+    structured_data: bool,
+    mode: SourceMode,
+) -> ParsedSource {
+    let mut ordinary_braces = HashSet::new();
+    loop {
+        let mut profile_blocks = Vec::new();
+        let (tokens, lex_errors) = if mode == SourceMode::Analysis {
+            analysis_lex(source, dialect, structured_data, &ordinary_braces)
+        } else {
+            let mut tokens = Vec::new();
+            let result = lex_into(
+                source,
+                dialect,
+                structured_data,
+                &mut tokens,
+                (mode == SourceMode::Profile).then_some(&mut profile_blocks),
+                &ordinary_braces,
+                0,
+            );
+            (tokens, result.err().into_iter().collect())
+        };
+        let mut parser_errors = Vec::new();
+        let mut parser = Parser {
+            source,
+            tokens,
+            index: 0,
+            eof: source.len(),
+            dialect,
+            structured_data,
+            recovery: matches!(mode, SourceMode::Tokens | SourceMode::Analysis)
+                .then_some(&mut parser_errors),
+            depth: 0,
+            ordinary_braces: &ordinary_braces,
+            discovered_group: None,
+            else_boundary: false,
+        };
+        let tree = parser.list(None);
+        if let Some(start) = parser.discovered_group {
+            // The parser has seen the actual command context. Re-lex the
+            // ambiguous pair with ordinary shell grammar, including comments,
+            // before accepting its tree or any diagnostics from that passage.
+            ordinary_braces.insert(start);
+            continue;
+        }
+        return ParsedSource {
+            tokens: parser.tokens,
+            lex_errors,
+            tree,
+            parser_errors,
+            profile_blocks,
+        };
+    }
 }
 
 fn analysis_lex(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
+    ordinary_braces: &HashSet<usize>,
 ) -> (Vec<Token>, Vec<Error>) {
     let mut errors = Vec::new();
     let mut tokens = Vec::new();
@@ -794,6 +920,8 @@ fn analysis_lex(
             structured_data,
             &mut segment,
             None,
+            ordinary_braces,
+            offset,
         );
         if let Err(error) = &mut result
             && error.message == "heredoc incomplete"
@@ -843,6 +971,9 @@ struct Parser<'a> {
     structured_data: bool,
     recovery: Option<&'a mut Vec<Error>>,
     depth: usize,
+    ordinary_braces: &'a HashSet<usize>,
+    discovered_group: Option<usize>,
+    else_boundary: bool,
 }
 
 impl Parser<'_> {
@@ -883,11 +1014,36 @@ impl Parser<'_> {
 
     fn take(&mut self, op: Op) -> bool {
         if self.peek() == Some(&TokenKind::Op(op)) {
+            if op == Op::LeftBrace && self.at_collection() {
+                let start = self.span().start;
+                if !self.ordinary_braces.contains(&start)
+                    && self.discovered_group.is_none()
+                    && self.group_has_collection_punctuation()
+                {
+                    self.discovered_group = Some(start);
+                }
+            }
             self.index += 1;
             true
         } else {
             false
         }
+    }
+
+    /// With no collection separators at this candidate's own level, the
+    /// ordinary and collection lexers have made identical token decisions.
+    fn group_has_collection_punctuation(&self) -> bool {
+        let mut nesting = 0usize;
+        for token in &self.tokens[self.index + 2..] {
+            match token.kind {
+                TokenKind::Op(Op::LeftBrace | Op::LeftParen) => nesting += 1,
+                TokenKind::Op(Op::RightBrace | Op::RightParen) if nesting == 0 => break,
+                TokenKind::Op(Op::RightBrace | Op::RightParen) => nesting -= 1,
+                TokenKind::Op(Op::Comma | Op::Colon) if nesting == 0 => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn expect(&mut self, op: Op, message: &'static str) -> Result<(), Error> {
@@ -896,8 +1052,8 @@ impl Parser<'_> {
             .ok_or_else(|| self.error(message))
     }
 
-    fn keyword(&mut self, keyword: &[u8]) -> bool {
-        if matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == keyword)
+    fn at_keyword(&self, keyword: &[u8]) -> bool {
+        matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == keyword)
             && !self.tokens.get(self.index + 1).is_some_and(|next| {
                 next.span.start == self.span().end
                     && matches!(
@@ -913,7 +1069,10 @@ impl Parser<'_> {
                             )
                     )
             })
-        {
+    }
+
+    fn keyword(&mut self, keyword: &[u8]) -> bool {
+        if self.at_keyword(keyword) {
             self.index += 1;
             true
         } else {
@@ -958,7 +1117,21 @@ impl Parser<'_> {
         Ok(())
     }
 
+    fn without_else_boundary<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let previous = std::mem::replace(&mut self.else_boundary, false);
+        let result = parse(self);
+        self.else_boundary = previous;
+        result
+    }
+
     fn list(&mut self, close: Option<Op>) -> Result<Command, Error> {
+        self.without_else_boundary(|parser| parser.list_inner(close))
+    }
+
+    fn list_inner(&mut self, close: Option<Op>) -> Result<Command, Error> {
         let mut commands = Vec::new();
         loop {
             if self.take(Op::Newline) || self.take(Op::Semi) {
@@ -1130,14 +1303,21 @@ impl Parser<'_> {
             }
             let condition = self.condition()?;
             self.newline();
-            let yes = self.command(0)?;
+            let previous = std::mem::replace(&mut self.else_boundary, self.structured_data);
+            let yes = self.command(0);
+            self.else_boundary = previous;
+            let yes = yes?;
             let mut no = None;
             if self.structured_data || self.dialect == Dialect::Rakitzis {
                 let before = self.index;
                 if !self.structured_data {
                     self.newline();
                 }
-                if self.reserved(b"else") {
+                if if self.structured_data {
+                    self.keyword(b"else")
+                } else {
+                    self.reserved(b"else")
+                } {
                     self.newline();
                     no = Some(Box::new(self.command(0)?));
                 } else {
@@ -1158,7 +1338,7 @@ impl Parser<'_> {
             self.expect(Op::LeftParen, "expected for header")?;
             let name = self.word()?;
             let values = if self.reserved(b"in") {
-                Some(self.words()?)
+                Some(self.without_else_boundary(Self::words)?)
             } else {
                 None
             };
@@ -1271,61 +1451,6 @@ impl Parser<'_> {
             )
     }
 
-    /// Punctuation is significant only at a collection's own depth. The
-    /// ordinary lexer retains commas/colons in words; expose separators here
-    /// after the parser has established that these braces introduce a value.
-    fn collection_tokens(&mut self) {
-        let mut depth = 0usize;
-        let mut end = self.index;
-        let mut tokens = Vec::new();
-        while let Some(token) = self.tokens.get(end) {
-            match token.kind {
-                TokenKind::Op(Op::LeftBrace | Op::LeftParen) => depth += 1,
-                TokenKind::Op(Op::RightBrace | Op::RightParen) => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                _ => {}
-            }
-            if depth == 0
-                && let TokenKind::Word(bytes, false) = &token.kind
-                && bytes.iter().any(|byte| matches!(byte, b',' | b':'))
-            {
-                let mut start = 0;
-                for (offset, byte) in bytes.iter().copied().enumerate() {
-                    let op = match byte {
-                        b',' => Op::Comma,
-                        b':' => Op::Colon,
-                        _ => continue,
-                    };
-                    if offset > start {
-                        tokens.push(Token {
-                            kind: TokenKind::Word(bytes[start..offset].to_vec(), false),
-                            span: token.span.start + start..token.span.start + offset,
-                        });
-                    }
-                    tokens.push(Token {
-                        kind: TokenKind::Op(op),
-                        span: token.span.start + offset..token.span.start + offset + 1,
-                    });
-                    start = offset + 1;
-                }
-                if start < bytes.len() {
-                    tokens.push(Token {
-                        kind: TokenKind::Word(bytes[start..].to_vec(), false),
-                        span: token.span.start + start..token.span.end,
-                    });
-                }
-            } else {
-                tokens.push(token.clone());
-            }
-            end += 1;
-        }
-        self.tokens.splice(self.index..end, tokens);
-    }
-
     fn collection_close(&mut self) -> Result<bool, Error> {
         if !self.take(Op::RightBrace) {
             return Ok(false);
@@ -1338,7 +1463,6 @@ impl Parser<'_> {
     }
 
     fn collection(&mut self) -> Result<WordKind, Error> {
-        self.collection_tokens();
         self.newline();
         if self.collection_close()? {
             return Ok(WordKind::Vector(Vec::new()));
@@ -1386,7 +1510,7 @@ impl Parser<'_> {
 
     fn value_call(&mut self) -> Result<Command, Error> {
         let span = self.span();
-        let command = self.prefix()?;
+        let command = self.without_else_boundary(Self::prefix)?;
         if is_simple_call(&command) {
             Ok(command)
         } else {
@@ -1413,8 +1537,10 @@ impl Parser<'_> {
                             | Op::RightParen
                     )
             )
-        ) || (self.structured_data || self.dialect == Dialect::Rakitzis)
-            && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b"else")
+        ) || (self.structured_data && self.else_boundary && self.at_keyword(b"else"))
+            || (!self.structured_data
+                && self.dialect == Dialect::Rakitzis
+                && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b"else"))
     }
 
     fn condition(&mut self) -> Result<Command, Error> {
@@ -1597,7 +1723,7 @@ impl Parser<'_> {
                     }
                 }
                 let subscript = if self.span().start == name.span.end && self.take(Op::LeftParen) {
-                    let items = self.words()?;
+                    let items = self.without_else_boundary(Self::words)?;
                     self.expect(Op::RightParen, "expected ) after subscript")?;
                     Some(items)
                 } else {
@@ -1621,7 +1747,7 @@ impl Parser<'_> {
                 WordKind::Substitute(separator, Box::new(body))
             }
             TokenKind::Redirect(redirect) if can_process => {
-                self.index += 1;
+                self.expect(Op::LeftBrace, "expected process substitution body")?;
                 WordKind::ProcessSubstitute(
                     redirect.kind,
                     Box::new(self.list(Some(Op::RightBrace))?),
@@ -1769,6 +1895,43 @@ mod structured_tests {
                 "{printed:?}"
             );
             check_with_data(&printed, dialect, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn contextual_punctuation_tokens_match_analysis_and_execution() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let source =
+                b"emit json {{key:~}}; {{echo a,b a:b a,#}}; emit json {{a,# ignore '\n b}}";
+            let tokens = lex_with_data(source, dialect, true).unwrap();
+            assert_eq!(tokens_for_analysis(source, dialect, true), tokens);
+            let (_, errors) = parse_for_analysis(source, dialect, true);
+            assert!(errors.is_empty(), "{errors:?}");
+            check_with_data(source, dialect, true).unwrap();
+            let spelling = |token: &Token| &source[token.span.clone()];
+            assert!(
+                tokens
+                    .iter()
+                    .any(|token| token.kind == TokenKind::Op(Op::Colon) && spelling(token) == b":")
+            );
+            assert!(
+                tokens
+                    .iter()
+                    .any(|token| token.kind == TokenKind::Op(Op::Comma) && spelling(token) == b",")
+            );
+            for expected in [b"a,b".as_slice(), b"a:b", b"a,#"] {
+                assert!(tokens.iter().any(
+                    |token| matches!(&token.kind, TokenKind::Word(word, false) if word == expected)
+                        && spelling(token) == expected
+                ));
+            }
+            for source in [
+                b"if (true) echo words{get else {{else: value}}} else echo wrong".as_slice(),
+                b"if (true) for (x in else) echo $x else echo wrong",
+                b"if (true) echo $x(else) else echo wrong",
+            ] {
+                check_with_data(source, dialect, true).unwrap();
+            }
         }
     }
 

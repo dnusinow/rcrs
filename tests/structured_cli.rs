@@ -836,3 +836,43 @@ fn native_conditional_spelling_by_logical_line() {
     }
     std::fs::remove_file(script).unwrap();
 }
+
+#[test]
+fn collection_punctuation_starts_new_rc_expressions() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_remove("RCRS_COMPAT")
+            .env("HOME", "/task3-home")
+            .args(["--structured-data", "--dialect", dialect, "-c"])
+            .arg(
+                r#"
+emit json {{one,~}}
+emit json {{one, ~}}
+emit json {{k:~}}
+emit json {{k: ~}}
+emit json {{a,words{get label {{label:x}}}}}
+emit json {{a, words{get label {{label: x}}}}}
+emit json {{k:words{get label {{label:x}}}}}
+emit json {{a,# ignore ' unmatched quote and }
+ b}}
+emit json {{a, # ignore ' unmatched quote and }
+ b}}
+emit json {{k:# ignore ' unmatched quote and }
+ b}}
+{{printf '%s\n' a,b a:b a,#}}
+emit json {{``,{printf 'a,b'},one}}
+emit json {{``:{printf 'a:b'},one}}
+emit json {{``, {printf 'a,b'}, one}}
+emit json {{``: {printf 'a:b'}, one}}
+printf '%s\n' else else^where
+if (false) { printf wrong } else { printf '%s\n' else }
+if (false) printf wrong else printf '%s\n' else^where
+"#,
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"[\"one\",\"/task3-home\"]\n[\"one\",\"/task3-home\"]\n{\"k\":\"/task3-home\"}\n{\"k\":\"/task3-home\"}\n[\"a\",\"x\"]\n[\"a\",\"x\"]\n{\"k\":\"x\"}\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n{\"k\":\"b\"}\na,b\na:b\na,#\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\nelse\nelsewhere\nelse\nelsewhere\n");
+    }
+}

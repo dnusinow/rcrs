@@ -335,10 +335,10 @@ pub(super) const SYNTAX: &[Topic] = &[
     ),
     syntax(
         "list-splicing",
-        "Use a flattening expansion to splice nested lists into words.",
-        "In rcrs, parenthesized lists preserve nested values. Use $_name at a list element or command argument to splice the string leaves, and $\"name to join those leaves with spaces. A dictionary needs explicit projection or serialization. Classic rc lists use flat word-list semantics.",
+        "Compose ordinary rc argument sequences and explicit structured collections.",
+        "Parentheses concatenate ordinary rc argument sequences. Use $name to expand the sequence and $\"name to join its words with spaces. Double braces construct a structured collection that occupies one argument slot. Use $_name to project the string leaves of a structured list.",
         &[
-            "files=(a (b c)); args=(-v $_files); echo $args",
+            "files=(a (b c)); args=(-v $files); echo $args",
             "files=(a (b c)); echo $\"files",
         ],
         "flatten nested lists spread expand join command arguments underscore argv",
