@@ -95,27 +95,27 @@ fn git-options {
 fn git-refs {
     if (! ~ $#repository 0) return
     groups=(refs/heads refs/remotes)
-    if (~ $1 all) groups=($_groups refs/tags)
-    prefix=words{comp-glob-prefix $comp_prefix}
+    if (~ $1 all) groups=($groups refs/tags)
+    prefix=*_{comp-glob-prefix $comp_prefix}
     patterns=()
     for (group in $groups) {
         if (~ $prefix '' || { ~ $1 all && ~ HEAD $comp_prefix^* }) {
-            patterns=($_patterns $group)
+            patterns=($patterns $group)
         }
         if not {
-            patterns=($_patterns $group^/^$prefix^'*' $group^/^$prefix^'*/**')
+            patterns=($patterns $group^/^$prefix^'*' $group^/^$prefix^'*/**')
         }
     }
-    refs=words{comp-run line git $_repository for-each-ref '--count=512' '--format=%(refname)' $_patterns}
+    refs=*_{comp-run line git $repository for-each-ref '--count=512' '--format=%(refname)' $patterns}
     for (ref in $refs) {
         switch ($ref) {
         case refs/heads/*
-            comp-item words{comp-drop-prefix refs/heads/ $ref} branches '' space
+            comp-item *_{comp-drop-prefix refs/heads/ $ref} branches '' space
         case refs/remotes/*/HEAD
         case refs/remotes/*
-            comp-item words{comp-drop-prefix refs/remotes/ $ref} 'remote branches' '' space
+            comp-item *_{comp-drop-prefix refs/remotes/ $ref} 'remote branches' '' space
         case refs/tags/*
-            comp-item words{comp-drop-prefix refs/tags/ $ref} tags '' space
+            comp-item *_{comp-drop-prefix refs/tags/ $ref} tags '' space
         }
     }
     if (~ $1 all && ! ~ $#refs 0 && ~ HEAD $comp_prefix^*) comp-item HEAD '' '' space
@@ -123,19 +123,19 @@ fn git-refs {
 
 fn git-remotes {
     if (! ~ $#repository 0) return
-    comp-group remotes words{comp-run line git $_repository remote}
+    comp-group remotes *_{comp-run line git $repository remote}
 }
 
 fn git-paths {
     if (! ~ $#repository 0) return
-    prefix=words{comp-drop-prefix ./ $comp_prefix}
+    prefix=*_{comp-drop-prefix ./ $comp_prefix}
     dot=''
     if (~ $comp_prefix ./*) dot=./
-    escaped=words{comp-glob-prefix $prefix}
-    for (path in words{comp-run nul git $_repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
+    escaped=*_{comp-glob-prefix $prefix}
+    for (path in *_{comp-run nul git $repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
         if (~ $path $prefix^*) {
-            tail=words{comp-drop-prefix $prefix $path}
-            parts=words{comp-split-first / $tail}
+            tail=*_{comp-drop-prefix $prefix $path}
+            parts=*_{comp-split-first / $tail}
             candidate=$dot^$prefix^$parts(1)
             if (~ $#parts 1) comp-item $candidate 'repository paths' '' space
             if not comp-item $candidate 'repository paths' '' slash
@@ -154,10 +154,10 @@ while (~ $args(1) -*) {
     switch ($option) {
     case -C -c --git-dir --work-tree --namespace
         if (~ $#args 0) exit 0
-        if (! ~ $option -c) repository=($_repository $option $args(1))
+        if (! ~ $option -c) repository=($repository $option $args(1))
         args=$args(2-)
     case -C?* '--git-dir='* '--work-tree='* '--namespace='*
-        repository=($_repository $option)
+        repository=($repository $option)
     }
 }
 

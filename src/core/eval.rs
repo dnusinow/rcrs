@@ -34,6 +34,7 @@ struct Field {
     bytes: Bytes,
     wild: Vec<bool>,
     value: Option<Value>,
+    explicit_sequence: bool,
 }
 
 impl Field {
@@ -46,6 +47,7 @@ impl Field {
             bytes,
             wild,
             value: None,
+            explicit_sequence: false,
         }
     }
 
@@ -54,6 +56,7 @@ impl Field {
             bytes: Vec::new(),
             wild: Vec::new(),
             value: Some(value),
+            explicit_sequence: false,
         }
     }
 
@@ -1032,7 +1035,7 @@ impl Shell {
             }
             Command::DataPipe(..) => self.eval_data_pipe(command)?,
             Command::Assign(name, value, body) => {
-                if self.expand(name)?.is_empty() {
+                if !self.structured_data() && self.expand(name)?.is_empty() {
                     return Err(Error::runtime("null variable name"));
                 }
                 let name = self.name(name)?;
@@ -1477,12 +1480,14 @@ impl Shell {
     }
 
     fn name(&mut self, word: &Word) -> Result<Bytes, Error> {
-        let mut fields = self.byte_fields(word)?;
+        let mut fields = self.strict_byte_fields(word)?;
         if fields.len() != 1 {
-            return Err(Error::runtime_at(
-                word.span.clone(),
-                "variable name must be one word",
-            ));
+            let message = if fields.is_empty() {
+                "null variable name"
+            } else {
+                "variable name must be one word"
+            };
+            return Err(Error::runtime_at(word.span.clone(), message));
         }
         let field = fields.remove(0);
         field.check_word()?;
@@ -1505,12 +1510,39 @@ impl Shell {
         Ok(fields)
     }
 
-    fn byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
+    // Concatenation and computed names do not acquire automatic recursive
+    // projection merely because their components use the rc word machinery.
+    fn strict_byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
         let mut fields = Vec::new();
         for field in self.expand(word)? {
             if let Some(Value::Vector(items)) = field.value {
+                for item in items {
+                    let bytes = match item {
+                        Value::String(text) => text.into_bytes(),
+                        Value::Bytes(bytes) => bytes,
+                        _ => {
+                            return Err(Error::runtime(
+                                "structured value requires explicit word projection",
+                            ));
+                        }
+                    };
+                    fields.push(Field::new(bytes, false));
+                }
+            } else {
+                field.check_word()?;
+                fields.push(field);
+            }
+        }
+        Ok(fields)
+    }
+
+    fn byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
+        let mut fields = Vec::new();
+        for field in self.expand(word)? {
+            if let Some(value) = field.value {
                 fields.extend(
-                    structured::flat_words(&items)?
+                    crate::data::operations::project(&value)
+                        .map_err(Error::runtime)?
                         .into_iter()
                         .map(|word| Field::new(word, false)),
                 );
@@ -1532,7 +1564,7 @@ impl Shell {
     }
 
     fn expand(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
-        let fields = match &word.kind {
+        let mut fields = match &word.kind {
             WordKind::Literal(text, quoted) => vec![Field::new(text.clone(), !quoted)],
             WordKind::Home(suffix) => {
                 let prefix = self
@@ -1548,10 +1580,10 @@ impl Shell {
             WordKind::Dict(pairs) => vec![Field::typed(self.dictionary(pairs)?)],
             WordKind::Data(value) => vec![Field::typed(value.clone())],
             WordKind::Lambda(body) => vec![Field::typed(self.lambda(body))],
-            WordKind::Words(body) => self.project_command(body)?,
+            WordKind::Unpack(mode, operand) => self.unpack(*mode, operand)?,
             WordKind::Concat(left, right) => {
-                let mut left = self.byte_fields(left)?;
-                let mut right = self.byte_fields(right)?;
+                let mut left = self.strict_byte_fields(left)?;
+                let mut right = self.strict_byte_fields(right)?;
                 if left.is_empty() || right.is_empty() {
                     if self.dialect == Dialect::Plan9Port && left.len() != right.len() {
                         return Err(Error::runtime("null list in concatenation"));
@@ -1583,6 +1615,7 @@ impl Shell {
                         *operator,
                         index.as_deref(),
                         name == b"*",
+                        self.is_explicit_sequence(&name),
                     );
                 }
                 let mut values = self.lookup(&name).unwrap_or_default();
@@ -1607,7 +1640,7 @@ impl Shell {
                 let separator = match separator {
                     Some(word) if self.structured_data() => {
                         let args = self.typed_arguments(std::slice::from_ref(word))?;
-                        structured::byte_arguments(&args)
+                        structured::strict_word_arguments(&args)
                             .map_err(|_| {
                                 Error::substitution_failure(
                                     Outcome::Exit(2),
@@ -1676,6 +1709,11 @@ impl Shell {
                 vec![Field::new(path, false)]
             }
         };
+        if matches!(word.kind, WordKind::List(_) | WordKind::Unpack(..)) {
+            for field in &mut fields {
+                field.explicit_sequence = true;
+            }
+        }
         Ok(fields)
     }
 
@@ -1791,19 +1829,8 @@ impl Shell {
             }
             let name = &bytes[start..i];
             if self.structured_data() {
-                let underscores = name.iter().take_while(|&&byte| byte == b'_').count();
-                let name = &name[underscores.div_ceil(2)..];
-                let flatten = underscores % 2 != 0;
-                if flatten && name.is_empty() {
-                    return Err(Error::eval("expected variable name after $_"));
-                }
                 if let Some(slots) = self.lookup_slots(name) {
-                    let values = if flatten {
-                        structured::flatten_arguments(&slots)?
-                    } else {
-                        structured::byte_arguments(&slots)?
-                    };
-                    result.extend(values.join(&b' '));
+                    result.extend(structured::byte_arguments(&slots)?.join(&b' '));
                 }
             } else if let Some(values) = self.lookup(name) {
                 result.extend(values.join(&b' '));
@@ -2081,6 +2108,11 @@ impl Shell {
             return Err(Error::eval(
                 "external commands are unavailable in this evaluator",
             ));
+        }
+        if self.structured_data()
+            && (command.contains(&0) || args.iter().any(|arg| arg.contains(&0)))
+        {
+            return Err(Error::runtime("NUL in external argument"));
         }
         let paths = self.paths(command);
         for path in paths {
@@ -3040,6 +3072,7 @@ fn glob(field: Field, dotfiles: bool) -> Values {
             bytes: part.to_vec(),
             wild: field.wild[start..end].to_vec(),
             value: None,
+            explicit_sequence: false,
         };
         start = end + 1;
         if pattern.wild.contains(&true) {

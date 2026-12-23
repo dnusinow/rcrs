@@ -7,14 +7,14 @@ structured value. Decide which result the next step needs.
 - **Value** — `read json - |> get files` passes the value as the **last** argument.
 - **JSON bytes** — finish with `|> emit json`. Group the chain in braces
   before a byte pipe.
-- **Arguments** — `words{get files $cfg}` projects a scalar or flat list of scalars.
+- **Arguments** — `*_{get files $cfg}` recursively projects a scalar or collection.
 - **Condition** — `if (data test 'has?' files $cfg) …` tests a boolean via status.
 
 ## Follow a small example
 
 ```rc
 cfg={{files ('read me' 'literal*')}}
-printf '<%s>\n' words{get files $cfg}
+printf '<%s>\n' *_{get files $cfg}
 get files $cfg |> count |> emit json
 ```
 
@@ -51,10 +51,10 @@ A stage with written arguments receives the incoming value after them.
 In [changed.rc](../examples/changed.rc), `deliver $1` receives the caller's
 tool name as its first argument and a single list of paths as its second.
 `selected` checks every path before returning the record's `changed` flag.
-It first requires a string because `words{…}` can also convert numbers.
-Binding `checked_path` with `words{…}` then rejects a NUL byte, which
-Unix arguments cannot contain. This runs even for skipped rows so preview
-and execution reject the same bad records. `filter` checks the boolean.
+It first requires a string because `*_{…}` can also convert numbers.
+The wildcard match against `$nul` rejects paths containing a NUL byte,
+which Unix arguments cannot contain. The check runs even for skipped rows,
+so preview and execution reject the same bad records. `filter` checks the boolean.
 
 Run this example as a script. `exec` replaces its process with the tool.
 An empty selection skips the call. The tool gets exactly the paths, with
@@ -65,7 +65,7 @@ can still be an option.
 ## Common mistakes
 
 - **Unconsumed structured value.** The prompt can display a final value.
-  A script needs a consumer such as `emit json`, `words{…}`, or another
+  A script needs a consumer such as `emit json`, `*_{…}`, or another
   data stage. `data discard COMMAND …` intentionally ignores a result.
   Static checks alone won't catch this. Even `help get` needs a consumer
   when used with `rcrs -c`.
@@ -79,7 +79,7 @@ can still be an option.
   Dots in a string are literal. `get key fallback $cfg` supplies a default
   for an absent key. A present JSON null remains null.
 - **Numbers become strings.** Ordinary shell words such as `80` are strings.
-  Decode JSON or use `to-number` for a numeric value. Use `words{…}` for
+  Decode JSON or use `to-number` for a numeric value. Use `*_{…}` for
   scalar arguments. Select fields or serialize a dictionary before passing
   it to a byte-oriented program.
 - **Lost errors.** A failed data stage stops the chain. A successful stage

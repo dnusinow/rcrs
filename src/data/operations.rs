@@ -102,28 +102,32 @@ fn read_file(format: &str, path: impl AsRef<std::path::Path>) -> Result<Value, S
 }
 
 pub fn project(value: &Value) -> Result<Vec<Vec<u8>>, String> {
-    fn scalar(value: &Value) -> Result<Vec<u8>, String> {
-        let word = match value {
-            Value::String(text) | Value::Number(text) | Value::DateTime(text) => text.as_bytes(),
-            Value::Bytes(bytes) => bytes,
-            Value::Bool(true) => b"true",
-            Value::Bool(false) => b"false",
-            other => {
-                return Err(format!(
-                    "cannot project {} to a shell word",
-                    type_name(other)
-                ));
+    enum Pending<'a> {
+        Value(&'a Value),
+        Key(&'a str),
+    }
+    let mut words = Vec::new();
+    let mut pending = vec![Pending::Value(value)];
+    while let Some(item) = pending.pop() {
+        match item {
+            Pending::Key(key) => words.push(key.as_bytes().to_vec()),
+            Pending::Value(Value::Vector(items)) => {
+                pending.extend(items.iter().rev().map(Pending::Value));
             }
-        };
-        if word.contains(&0) {
-            return Err("cannot project a NUL byte to a shell word".into());
+            Pending::Value(Value::Dict(entries)) => {
+                for (key, value) in entries.iter().rev() {
+                    pending.push(Pending::Value(value));
+                    pending.push(Pending::Key(key));
+                }
+            }
+            Pending::Value(value) => {
+                let scalar = to_string(value)
+                    .map_err(|_| format!("cannot project {} to a shell word", type_name(value)))?;
+                words.push(string_bytes(&scalar)?.to_vec());
+            }
         }
-        Ok(word.to_vec())
     }
-    match value {
-        Value::Vector(items) => items.iter().map(scalar).collect(),
-        value => scalar(value).map(|word| vec![word]),
-    }
+    Ok(words)
 }
 
 fn type_name(value: &Value) -> &'static str {

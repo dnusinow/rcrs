@@ -203,9 +203,11 @@ impl Index {
     fn word(&mut self, word: &Word, flow: &mut Vec<Flow>) {
         match &word.kind {
             WordKind::Lambda(body) => flow.push(Flow::Define(Vec::new(), Some(self.compile(body)))),
-            WordKind::Words(body) | WordKind::ProcessSubstitute(_, body) => {
-                flow.push(Flow::Scope(self.compile(body)))
-            }
+            WordKind::ProcessSubstitute(_, body) => flow.push(Flow::Scope(self.compile(body))),
+            WordKind::Unpack(_, operand) => match operand {
+                crate::core::syntax::UnpackOperand::Value(value) => self.word(value, flow),
+                crate::core::syntax::UnpackOperand::Call(body) => flow.extend(self.compile(body)),
+            },
             WordKind::Substitute(separator, body) => {
                 if let Some(separator) = separator {
                     self.word(separator, flow);

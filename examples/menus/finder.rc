@@ -1,19 +1,19 @@
 fn finder-records {
     if (! data test 'empty?' $1)
-        printf '%s\t%s\t%s\n' $_1
+        printf '%s\t%s\t%s\n' *_{$1}
 }
 
 fn finder-lines {
     menu_context=$1
     get matches $1 |> map lam{
         id=$1
-        yield {{$id, words{get {{items, $id, label}} $menu_context},
-            words{get {{items, $id, group}} '' $menu_context}}}
+        yield {{$id, *_{get {{items, $id, label}} $menu_context},
+            *_{get {{items, $id, group}} '' $menu_context}}}
     } |> finder-records
 }
 
 fn finder-select {
-    ids=words{get matches $1}
+    ids=*_{get matches $1}
     if (~ $#ids 0) yield {{action: stay}}
     picked=``$nl{
         finder-lines $1 | fzf --no-multi --delimiter $tab --with-nth 2.. --accept-nth 1

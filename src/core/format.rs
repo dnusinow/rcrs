@@ -77,10 +77,18 @@ impl Formatter {
                 self.append(b"lam");
                 self.group(command);
             }
-            WordKind::Words(command) => {
-                self.append(b"words{");
-                self.command(command);
-                self.append(b"}");
+            WordKind::Unpack(mode, operand) => {
+                use super::syntax::{UnpackMode, UnpackOperand};
+                self.append(match mode {
+                    UnpackMode::OneLevel => b"*{",
+                    UnpackMode::Recursive => b"*_{",
+                });
+                self.append(b" ");
+                match operand {
+                    UnpackOperand::Value(word) => self.word(word),
+                    UnpackOperand::Call(command) => self.command(command),
+                }
+                self.append(b" }");
             }
             WordKind::List(words) => {
                 self.append(b"(");
@@ -122,7 +130,6 @@ impl Formatter {
                     Op::Count => b"$#",
                     Op::Join if self.dialect == Dialect::Rakitzis => b"$^",
                     Op::Join => b"$\"",
-                    Op::Flatten => b"$_",
                     _ => b"$",
                 });
                 if let WordKind::List(words) = &name.kind

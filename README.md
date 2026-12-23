@@ -370,15 +370,16 @@ and bind it with `menu bind palette ctrl-t foreground finder-select`.
 
 ## Structured data
 
-Use ordinary `=` assignment, parentheses for lists, and double braces for
-dictionaries. Lists can nest. Use `$_name` to splice all string leaves as
-separate shell words or `$"name` to join them into one string.
+Use ordinary `=` assignment, parentheses for rc argument sequences, and double
+braces for structured lists and dictionaries. Collections can nest. Use `*{$name}`
+to unpack one level, `*_{$name}` to recursively project words, or `$"name` to
+join the projected words into one string.
 
 ```rc
-cfg={{server {{host example.test ports (80 443)}}}}
-printf '%s\n' words{get (server host) $cfg}
+cfg={{server: {{host: example.test, ports: {{80, 443}}}}}}
+printf '%s\n' *_{get {{server, host}} $cfg}
 emit $cfg
-read json settings.json |> get (server ports) |> emit json
+read json settings.json |> get {{server, ports}} |> emit json
 ```
 
 `|>` passes a structured result as the last argument of the next command.

@@ -1,5 +1,5 @@
 use super::{Bytes, Field, Shell, Values, Word, glob, only_assignments, select};
-use crate::core::syntax::{Command, Op};
+use crate::core::syntax::{Command, Op, UnpackMode, UnpackOperand};
 use crate::core::{Dialect, Error};
 use crate::data::{Value, operations};
 use std::collections::{HashMap, HashSet};
@@ -44,22 +44,36 @@ fn value_argument(value: Value) -> Argument {
     }
 }
 
-pub(super) fn flat_words(items: &[Value]) -> Result<Values, Error> {
-    items
-        .iter()
-        .map(|value| {
-            word_bytes(value)
-                .map(<[u8]>::to_vec)
-                .ok_or_else(|| Error::runtime("structured value requires explicit word projection"))
-        })
-        .collect()
-}
-
 pub(super) fn byte_arguments(slots: &[Argument]) -> Result<Values, Error> {
     let mut words = Vec::new();
     for slot in slots {
         match slot {
-            Argument::Value(Value::Vector(values)) => words.extend(flat_words(values)?),
+            Argument::Word(word) => words.push(word.as_bytes().to_vec()),
+            Argument::Value(value) => {
+                words.extend(operations::project(value).map_err(Error::runtime)?)
+            }
+        }
+    }
+    Ok(words)
+}
+
+// Separators are an explicitly word-only internal input. Retain their
+// existing scalar string / flat string list contract.
+pub(super) fn strict_word_arguments(slots: &[Argument]) -> Result<Values, Error> {
+    let mut words = Vec::new();
+    for slot in slots {
+        match slot {
+            Argument::Value(Value::Vector(items)) => {
+                for item in items {
+                    words.push(
+                        word_bytes(item)
+                            .ok_or_else(|| {
+                                Error::runtime("structured value requires explicit word projection")
+                            })?
+                            .to_vec(),
+                    );
+                }
+            }
             argument => words.push(argument.bytes()?.to_vec()),
         }
     }
@@ -80,34 +94,38 @@ pub(super) fn list_value(slots: Slots) -> Value {
     Value::Vector(slots.into_iter().map(into_value).collect())
 }
 
-fn flatten_value(value: &Value, words: &mut Values) -> Result<(), Error> {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        if let Value::Vector(items) = value {
-            pending.extend(items.iter().rev());
-        } else if let Some(word) = word_bytes(value) {
-            words.push(word.to_vec());
-        } else {
-            return Err(Error::runtime("list flattening requires string leaves"));
-        }
+fn unpack_collection(value: Value) -> Result<Slots, Error> {
+    match value {
+        Value::Vector(items) => Ok(items.into_iter().map(value_argument).collect()),
+        Value::Dict(entries) => Ok(entries
+            .into_iter()
+            .map(|(key, _)| Argument::Word(key.into()))
+            .collect()),
+        _ => Err(Error::runtime(
+            "one-level unpack requires a structured collection",
+        )),
     }
-    Ok(())
 }
 
-pub(super) fn flatten_arguments(values: &[Argument]) -> Result<Values, Error> {
-    let mut words = Vec::new();
-    for slot in values {
-        match slot {
-            Argument::Word(word) => words.push(word.as_bytes().to_vec()),
-            Argument::Value(value) => flatten_value(value, &mut words)?,
-        }
+fn slot_field(slot: Argument) -> Field {
+    match slot {
+        Argument::Word(word) => Field::new(word.into_vec(), false),
+        Argument::Value(value) => match word_bytes(&value) {
+            Some(bytes) => Field::new(bytes.to_vec(), false),
+            None => Field::typed(value),
+        },
     }
-    Ok(words)
+}
+
+#[derive(Clone)]
+pub(super) struct Binding {
+    slots: Slots,
+    explicit_sequence: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Structured {
-    pub(super) bindings: HashMap<Bytes, Slots>,
+    pub(super) bindings: HashMap<Bytes, Binding>,
     functions: HashMap<u64, Rc<Callable>>,
     next_function: u64,
     command_globals: Vec<HashMap<Bytes, u64>>,
@@ -119,7 +137,7 @@ pub(super) struct Structured {
 #[derive(Clone)]
 struct Snapshot {
     words: HashMap<Bytes, Values>,
-    bindings: HashMap<Bytes, Slots>,
+    bindings: HashMap<Bytes, Binding>,
 }
 
 #[derive(Clone)]
@@ -136,7 +154,7 @@ struct Callable {
 
 impl Structured {
     pub(super) fn callable_name(&self, name: &[u8]) -> Option<u64> {
-        match self.bindings.get(name)?.as_slice() {
+        match self.bindings.get(name)?.slots.as_slice() {
             [Argument::Value(Value::Function(id))] => Some(*id),
             _ => None,
         }
@@ -180,8 +198,8 @@ impl Structured {
                 _ => {}
             }
         }
-        fn add_bindings(bindings: &HashMap<Bytes, Slots>, pending: &mut Vec<u64>) {
-            for slot in bindings.values().flatten() {
+        fn add_bindings(bindings: &HashMap<Bytes, Binding>, pending: &mut Vec<u64>) {
+            for slot in bindings.values().flat_map(|binding| &binding.slots) {
                 if let Argument::Value(value) = slot {
                     add_value(value, pending);
                 }
@@ -211,7 +229,7 @@ impl Structured {
 
     pub(super) fn named_definitions(&self) -> impl Iterator<Item = (&Bytes, &Command)> {
         self.bindings.iter().filter_map(|(name, arguments)| {
-            let [Argument::Value(Value::Function(id))] = arguments.as_slice() else {
+            let [Argument::Value(Value::Function(id))] = arguments.slots.as_slice() else {
                 return None;
             };
             let function = self.functions.get(id)?;
@@ -346,7 +364,10 @@ impl Shell {
         }
         output.write_all(&super::format::quote_word(name))?;
         output.write_all(b"=")?;
-        for (index, argument) in arguments.iter().enumerate() {
+        if arguments.explicit_sequence {
+            output.write_all(b"(")?;
+        }
+        for (index, argument) in arguments.slots.iter().enumerate() {
             if index > 0 {
                 output.write_all(b" ")?;
             }
@@ -360,6 +381,9 @@ impl Shell {
                     output.write_all(rendered.as_bytes())?;
                 }
             }
+        }
+        if arguments.explicit_sequence {
+            output.write_all(b")")?;
         }
         output.write_all(b"\n")?;
         Ok(true)
@@ -472,7 +496,7 @@ impl Shell {
             // while $name continues to read the lambda's captured bindings.
             let globals = bindings
                 .iter()
-                .filter_map(|(name, value)| match value.as_slice() {
+                .filter_map(|(name, value)| match value.slots.as_slice() {
                     [Argument::Value(Value::Function(id))] => Some((name.clone(), *id)),
                     _ => None,
                 })
@@ -526,23 +550,28 @@ impl Shell {
             && let Some(args) = state.bindings.get(b"*".as_slice())
         {
             return Some(
-                args.get(number.saturating_sub(1))
+                args.slots
+                    .get(number.saturating_sub(1))
                     .cloned()
                     .into_iter()
                     .collect(),
             );
         }
-        state.bindings.get(name).cloned().or_else(|| {
-            self.lookup(name).map(|values| {
-                values
-                    .into_iter()
-                    .map(|bytes| Argument::Word(OsString::from_vec(bytes)))
-                    .collect()
+        state
+            .bindings
+            .get(name)
+            .map(|binding| binding.slots.clone())
+            .or_else(|| {
+                self.lookup(name).map(|values| {
+                    values
+                        .into_iter()
+                        .map(|bytes| Argument::Word(OsString::from_vec(bytes)))
+                        .collect()
+                })
             })
-        })
     }
 
-    pub(super) fn binding(&self, name: &[u8]) -> (Option<Values>, Option<Slots>) {
+    pub(super) fn binding(&self, name: &[u8]) -> (Option<Values>, Option<Binding>) {
         (
             self.vars.get(name).cloned(),
             self.structured
@@ -551,7 +580,7 @@ impl Shell {
         )
     }
 
-    pub(super) fn restore_binding(&mut self, name: Bytes, old: (Option<Values>, Option<Slots>)) {
+    pub(super) fn restore_binding(&mut self, name: Bytes, old: (Option<Values>, Option<Binding>)) {
         self.restore(name.clone(), old.0);
         if let Some(state) = &mut self.structured {
             if let Some(values) = old.1 {
@@ -574,7 +603,7 @@ impl Shell {
     }
 
     fn status_slots(&self, values: &[Argument]) -> Result<Values, Error> {
-        let words = byte_arguments(values)?;
+        let words = strict_word_arguments(values)?;
         if self.dialect == Dialect::Rakitzis {
             super::parse_status(words.iter().map(Vec::as_slice), true)
                 .map_err(|error| Error::runtime(error.message))
@@ -584,6 +613,10 @@ impl Shell {
     }
 
     pub(super) fn assign_slots(&mut self, name: Bytes, values: Slots) {
+        self.assign_slots_with_origin(name, values, false);
+    }
+
+    fn assign_slots_with_origin(&mut self, name: Bytes, values: Slots, explicit_sequence: bool) {
         if name == b"status" {
             match self.status_slots(&values) {
                 Ok(words) => self.assign(name, words),
@@ -609,7 +642,13 @@ impl Shell {
                 .as_mut()
                 .expect("structured mode")
                 .bindings
-                .insert(name, values);
+                .insert(
+                    name,
+                    Binding {
+                        slots: values,
+                        explicit_sequence,
+                    },
+                );
         } else {
             self.assign(
                 name,
@@ -630,7 +669,7 @@ impl Shell {
         value: &Word,
         body: Option<&Command>,
     ) -> Result<(), Error> {
-        let slots = self.typed_arguments(std::slice::from_ref(value))?;
+        let (slots, explicit_sequence) = self.arguments_with_origin(std::slice::from_ref(value))?;
         self.validate_status_slots(&name, &slots)?;
         if let Some(body) = body.filter(|body| !only_assignments(body)) {
             let previous = self.binding(&name);
@@ -643,7 +682,7 @@ impl Shell {
                 let old = self.binding(&name);
                 (name, old)
             });
-            self.assign_slots(name.clone(), slots);
+            self.assign_slots_with_origin(name.clone(), slots, explicit_sequence);
             self.temporary_assignment_depth += 1;
             let result = self.eval(body);
             self.temporary_assignment_depth -= 1;
@@ -655,7 +694,7 @@ impl Shell {
             }
             result?;
         } else {
-            self.assign_slots(name, slots);
+            self.assign_slots_with_origin(name, slots, explicit_sequence);
             if let Some(body) = body {
                 self.eval(body)?;
             }
@@ -676,19 +715,38 @@ impl Shell {
         value.ok_or_else(|| Error::runtime("command returned no structured value"))
     }
 
-    pub(super) fn project_command(&mut self, command: &Command) -> Result<Vec<Field>, Error> {
-        self.eval_mode(command, true)?;
-        if let Some(outcome) = self.last_substitution_failure {
-            return Err(Error::substitution_failure(outcome, ""));
+    pub(super) fn unpack(
+        &mut self,
+        mode: UnpackMode,
+        operand: &UnpackOperand,
+    ) -> Result<Vec<Field>, Error> {
+        let value = match operand {
+            UnpackOperand::Value(word) => {
+                let mut slots = self.typed_arguments(std::slice::from_ref(word))?;
+                if slots.len() != 1 {
+                    return Err(Error::runtime("unpack requires exactly one value"));
+                }
+                into_value(slots.pop().unwrap())
+            }
+            UnpackOperand::Call(command) => {
+                self.eval_mode(command, true)?;
+                if let Some(outcome) = self.last_substitution_failure {
+                    return Err(Error::substitution_failure(outcome, ""));
+                }
+                self.require_result()?
+            }
+        };
+        match mode {
+            UnpackMode::OneLevel => Ok(unpack_collection(value)?
+                .into_iter()
+                .map(slot_field)
+                .collect()),
+            UnpackMode::Recursive => Ok(operations::project(&value)
+                .map_err(Error::runtime)?
+                .into_iter()
+                .map(|word| Field::new(word, false))
+                .collect()),
         }
-        operations::project(&self.require_result()?)
-            .map(|words| {
-                words
-                    .into_iter()
-                    .map(|word| Field::new(word, false))
-                    .collect()
-            })
-            .map_err(Error::runtime)
     }
 
     pub(super) fn expand_slots(
@@ -697,8 +755,10 @@ impl Shell {
         operator: Op,
         index: Option<&[Word]>,
         positional_list: bool,
+        explicit_sequence: bool,
     ) -> Result<Vec<Field>, Error> {
         if !positional_list
+            && !explicit_sequence
             && index.is_some()
             && let [Argument::Value(Value::Vector(items))] = values.as_slice()
         {
@@ -712,7 +772,7 @@ impl Shell {
             values = selected;
         }
         if operator == Op::Count {
-            let count = if !positional_list && index.is_none() {
+            let count = if !positional_list && !explicit_sequence && index.is_none() {
                 match values.as_slice() {
                     [Argument::Value(Value::Vector(items))] => items.len(),
                     [Argument::Value(Value::Dict(entries))] => entries.len(),
@@ -723,24 +783,18 @@ impl Shell {
             };
             return Ok(vec![Field::new(count.to_string().into_bytes(), false)]);
         }
-        if matches!(operator, Op::Join | Op::Flatten) {
-            let mut words = flatten_arguments(&values)?;
-            if operator == Op::Join {
-                words = vec![words.join(&b' ')];
-            }
-            return Ok(words
-                .into_iter()
-                .map(|word| Field::new(word, false))
-                .collect());
+        if operator == Op::Join {
+            return Ok(vec![Field::new(
+                byte_arguments(&values)?.join(&b' '),
+                false,
+            )]);
         }
         Ok(values
             .into_iter()
-            .map(|slot| match slot {
-                Argument::Word(word) => Field::new(word.into_vec(), false),
-                Argument::Value(value) => match word_bytes(&value) {
-                    Some(bytes) => Field::new(bytes.to_vec(), false),
-                    None => Field::typed(value),
-                },
+            .map(|slot| {
+                let mut field = slot_field(slot);
+                field.explicit_sequence = explicit_sequence;
+                field
             })
             .collect())
     }
@@ -777,17 +831,26 @@ impl Shell {
         Ok(Value::Dict(entries))
     }
 
+    pub(super) fn is_explicit_sequence(&self, name: &[u8]) -> bool {
+        name == b"*"
+            || self
+                .structured
+                .as_ref()
+                .and_then(|state| state.bindings.get(name))
+                .is_some_and(|binding| binding.explicit_sequence)
+    }
+
     pub(super) fn iteration_arguments(&mut self, words: &[Word]) -> Result<Slots, Error> {
-        let mut args = Vec::new();
-        for argument in self.typed_arguments(words)? {
-            match argument {
-                Argument::Value(Value::Vector(items)) => {
-                    args.extend(items.into_iter().map(value_argument))
-                }
-                other => args.push(other),
-            }
+        let (mut arguments, explicit_sequence) = self.arguments_with_origin(words)?;
+        if !explicit_sequence
+            && matches!(
+                arguments.as_slice(),
+                [Argument::Value(Value::Vector(_) | Value::Dict(_))]
+            )
+        {
+            return unpack_collection(into_value(arguments.pop().unwrap()));
         }
-        Ok(args)
+        Ok(arguments)
     }
 
     pub(super) fn shift_data(&mut self, count: usize) -> Result<bool, Error> {
@@ -798,18 +861,24 @@ impl Shell {
         else {
             return Ok(false);
         };
-        if count > args.len() {
+        if count > args.slots.len() {
             return Err(Error::runtime("cannot shift"));
         }
-        args.drain(..count);
+        args.slots.drain(..count);
         self.set_status(0);
         Ok(true)
     }
 
     pub(super) fn typed_arguments(&mut self, words: &[Word]) -> Result<Slots, Error> {
+        Ok(self.arguments_with_origin(words)?.0)
+    }
+
+    fn arguments_with_origin(&mut self, words: &[Word]) -> Result<(Slots, bool), Error> {
         let dotfiles = self.dialect == Dialect::Plan9Port;
         let mut arguments = Vec::new();
+        let mut explicit_sequence = words.len() != 1;
         for field in self.fields(words)? {
+            explicit_sequence |= field.explicit_sequence;
             if let Some(value) = field.value {
                 arguments.push(Argument::Value(value));
             } else {
@@ -820,7 +889,8 @@ impl Shell {
                 );
             }
         }
-        Ok(arguments)
+        explicit_sequence |= arguments.len() > 1;
+        Ok((arguments, explicit_sequence))
     }
 
     pub(super) fn execute_data(&mut self, arguments: &[Argument], tail: bool) -> Result<(), Error> {
@@ -1051,14 +1121,12 @@ fn uses_structured(command: &Command) -> bool {
     fn word_depends_on_data(word: &Word) -> bool {
         use super::WordKind::*;
         match &word.kind {
-            Data(_) | Vector(_) | Dict(_) | Lambda(_) | Words(_) | Home(_) => true,
+            Data(_) | Vector(_) | Dict(_) | Lambda(_) | Unpack(..) | Home(_) => true,
             Literal(..) => false,
             List(words) => words.iter().any(word_depends_on_data),
             Concat(left, right) => word_depends_on_data(left) || word_depends_on_data(right),
-            Variable(operator, name, indices) => {
-                *operator == Op::Flatten
-                    || word_depends_on_data(name)
-                    || indices.iter().flatten().any(word_depends_on_data)
+            Variable(_, name, indices) => {
+                word_depends_on_data(name) || indices.iter().flatten().any(word_depends_on_data)
             }
             Substitute(separator, body) => {
                 separator.as_deref().is_some_and(word_depends_on_data) || uses_structured(body)

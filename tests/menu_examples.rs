@@ -67,7 +67,7 @@ fn grid_shares_geometry_between_rendering_and_navigation() {
         grid-view $menu |> get {{rows, 2, 3, text}} |> emit json
         assoc columns 20 $menu |> grid-update |> emit json
         assoc {{items, c1, label}} 東京 $menu |> grid-update |> emit json
-        query=words{parse json '"a\nb"'}
+        query=*_{parse json '"a\nb"'}
         assoc query $query $menu |> grid-view |> get {{rows, 1, 1, text}} |> emit json
     "#,
     );

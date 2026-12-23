@@ -35,7 +35,7 @@
     (should (eq 'font-lock-function-name-face (get-text-property (rcrs-test--point "shown") 'face)))))
 
 (ert-deftest rcrs-mode-distinguishes-dialects-and-native-forms ()
-  (let ((source "echo {{x (a b)}}; map lam{echo ok} $___private |> emit
+  (let ((source "echo {{x (a b)}}; map lam{echo ok} *_{get name $_private} |> emit
 cat <<[0]END
 $$cash $expanded
 END
@@ -46,6 +46,8 @@ END
       (font-lock-ensure)
       (should (eq (get-text-property (rcrs-test--point "{{") 'face) 'font-lock-builtin-face))
       (should (eq (get-text-property (rcrs-test--point "lam") 'face) 'font-lock-keyword-face))
+      (should (eq (get-text-property (rcrs-test--point "*_{") 'face) 'font-lock-builtin-face))
+      (should (eq (get-text-property (1+ (rcrs-test--point "$_private")) 'face) 'font-lock-variable-name-face))
       (should (eq (get-text-property (rcrs-test--point "$expanded") 'face) 'font-lock-variable-name-face))
       (should (eq (get-text-property (rcrs-test--point "$$cash") 'face) 'font-lock-string-face)))
     (let ((rcrs-dialect 'rakitzis) (rcrs-rc-compat t))

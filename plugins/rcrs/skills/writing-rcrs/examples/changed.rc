@@ -10,7 +10,11 @@ fn selected {
         echo 'expected a string path on every record' >[1=2]
         return 2
     }
-    checked_path=words{get path $1} {
+    checked_path=*_{get path $1} {
+        if (~ $checked_path *^$nul^*) {
+            echo 'NUL in path' >[1=2]
+            return 2
+        }
         get changed $1
     }
 }

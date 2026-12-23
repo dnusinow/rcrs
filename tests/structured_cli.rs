@@ -28,7 +28,7 @@ emit json $copy"#,
 fn filters_projects_and_emits_native_data() {
     let output = shell(
         r#"fn show {
-    printf '<%s>\n' words{get {{1, name}} $1}
+    printf '<%s>\n' *_{get {{1, name}} $1}
     emit $1
 }
 parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' |> get items |> filter lam{ get active $1 } |> show"#,
@@ -92,7 +92,7 @@ fn both_dialects_keep_ordinary_substitution_and_literal_projection() {
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
             .args(["--structured-data", "--dialect", dialect, "-c"])
-            .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured words{vector '' 'two words' '*'}")
+            .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured *_{vector '' 'two words' '*'}")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -230,10 +230,7 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
 fn structured_data_is_enabled_without_a_flag() {
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .env_remove("RCRS_COMPAT")
-        .args([
-            "-c",
-            "cfg={{files: {{a, b, c}}}}; echo words{get files $cfg}",
-        ])
+        .args(["-c", "cfg={{files: {{a, b, c}}}}; echo *_{get files $cfg}"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -268,7 +265,7 @@ item={{name: sam, nullable: word}}
 fn updated { assoc name lee $item |> update-name }
 fn update-name { update $1 name lam{ yield 'two words' } }
 updated |> dissoc nullable |> emit json
-printf '<%s>\n' words{get name $item} words{get {{2}} $foo}
+printf '<%s>\n' *_{get name $item} *_{get {{2}} $foo}
 get {{2}} $foo |> emit json
 get 2 {{2: 'key, not an index'}} |> emit json"#,
     );
@@ -344,15 +341,15 @@ fn ordinary_sequences_project_at_external_argv_boundary() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"<-v>\n<one>\n<two>\n");
 
-    let output = shell("args=(first {{inside: yes}}); /usr/bin/printf 'unexpected\\n' $_args");
-    assert!(!output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
+    let output = shell("args=(first {{inside: yes}}); /usr/bin/printf '<%s>\\n' $args");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"<first>\n<inside>\n<yes>\n");
 }
 
 #[test]
 fn flat_lists_still_expand_in_here_documents() {
     let output = shell(
-        "names=(alpha beta)\n_hidden=(yes (no))\ncat <<EOF\nnames=$names\nhidden=$___hidden\nEOF",
+        "names=(alpha beta)\n_hidden=(yes (no))\ncat <<EOF\nnames=$names\nhidden=$_hidden\nEOF",
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"names=alpha beta\nhidden=yes no\n");
@@ -369,9 +366,9 @@ fn recursive_splicing_preserves_empty_literal_and_non_utf8_words() {
         .arg(
             r#"files=('two words' $1 ())
 args=(-v $files ('' '*' (last)))
-flat=$_args
+flat=$args
 /usr/bin/printf '<%s>\n' $flat
-placed=(before $_files after)
+placed=(before $files after)
 /usr/bin/printf '[%s]\n' $placed"#,
         )
         .arg(filename)
@@ -385,36 +382,20 @@ placed=(before $_files after)
 }
 
 #[test]
-fn leading_underscore_parity_matches_quoted_variable_names() {
+fn leading_underscores_match_quoted_variable_names() {
     let output = shell(
         r#"_hiddenvar={{a, {{b, c}}}}
 __hiddenvar={{d, {{e, f}}}}
-emit json $__hiddenvar
+emit json $_hiddenvar
 emit json $'_hiddenvar'
-emit json $____hiddenvar
-/usr/bin/printf '<%s>\n' $___hiddenvar
-/usr/bin/printf '<%s>\n' $_'_hiddenvar'
-/usr/bin/printf '<%s>\n' $_____hiddenvar
+emit json $__hiddenvar
+/usr/bin/printf '<%s>\n' *_{$_hiddenvar}
+/usr/bin/printf '<%s>\n' *_{ $'_hiddenvar' }
+/usr/bin/printf '<%s>\n' *_{ $__hiddenvar }
 /usr/bin/printf '<%s>\n' $"_hiddenvar"#,
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        output.stdout,
-        br#"["a",["b","c"]]
-["a",["b","c"]]
-["d",["e","f"]]
-<a>
-<b>
-<c>
-<a>
-<b>
-<c>
-<d>
-<e>
-<f>
-<a b c>
-"#,
-    );
+    assert_eq!(output.stdout, b"[\"a\",[\"b\",\"c\"]]\n[\"a\",[\"b\",\"c\"]]\n[\"d\",[\"e\",\"f\"]]\n<a>\n<b>\n<c>\n<a>\n<b>\n<c>\n<d>\n<e>\n<f>\n<a b c>\n");
 
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -562,7 +543,7 @@ fn checked_backquotes_skip_consumers_and_recover() {
 root=previous
 root=`{echo plausible; exit 7} || echo $bqstatus
 echo $root
-echo words{vector `{exit 7}} || echo $status
+echo *_{vector `{exit 7}} || echo $status
 echo `{exit 7} `{echo unexpected >[1=2]} || echo $status
 vector `{exit 7} |> emit json || echo $status
 echo `{printf 'a\000b'} || echo $status
@@ -641,7 +622,7 @@ fn checked_backquotes_honor_errexit_and_nested_recovery() {
     let source = r#"
 flag e +
 fn lookup_value { vector `{exit 7} }
-echo words{lookup_value} || echo $status
+echo *_{lookup_value} || echo $status
 if (echo `{exit 7}) echo unexpected
 ! echo `{exit 7}
 echo `` ({{invalid: selector}}) {echo unexpected >[1=2]} || echo $status
@@ -852,9 +833,9 @@ emit json {{one,~}}
 emit json {{one, ~}}
 emit json {{k:~}}
 emit json {{k: ~}}
-emit json {{a,words{get label {{label:x}}}}}
-emit json {{a, words{get label {{label: x}}}}}
-emit json {{k:words{get label {{label:x}}}}}
+emit json {{a,*_{get label {{label:x}}}}}
+emit json {{a, *_{get label {{label: x}}}}}
+emit json {{k:*_{get label {{label:x}}}}}
 emit json {{a,# ignore ' unmatched quote and }
  b}}
 emit json {{a, # ignore ' unmatched quote and }
@@ -879,5 +860,218 @@ if (false) printf wrong else printf '%s\n' else^where
         assert!(output.status.success(), "{dialect}: {output:?}");
         assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
         assert_eq!(output.stdout, b"[\"one\",\"/task3-home\"]\n[\"one\",\"/task3-home\"]\n{\"k\":\"/task3-home\"}\n{\"k\":\"/task3-home\"}\n[\"a\",\"x\"]\n[\"a\",\"x\"]\n{\"k\":\"x\"}\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n{\"k\":\"b\"}\na,b\na:b\na,#\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"one\"]\n[\"a\",\"one\"]\n{\"k\":\"a\",\"other\":\"b\"}\nelse\nelsewhere\nelse\nelsewhere\n");
+    }
+}
+
+#[test]
+fn unpack_preserves_nested_slots_and_iteration_depth() {
+    let source = r#"
+fn f { echo $#*; emit json {{$*}} }
+v={{one, {{two, three}}}}
+f $v
+f *{$v}
+f *_{$v}
+fn show { emit json $1 }
+for (i in *{ {{ {{x, y}} }} }) show $i
+for (i in {{ {{x, y}} }}) show $i
+for (i in (*{{{ {{x, y}} }}})) show $i
+items=*{ {{ {{x, y}} }} }
+copy=$items
+for (i in $copy) show $i
+fn walk { for (i in $*) show $i }
+walk *{ {{ {{x, y}} }} }
+for (i in {{}}) echo wrong
+for (i in *{{{:}}}) echo wrong
+d={{z: 1, a: {{nested}}}}
+f *{$d}
+for (i in $d) show $i
+for (i in *{entries $d}) { show $i; d={{:}} }
+for (i in before {{x, y}} after) show $i
+v={{a, b}}
+for (i in $v) { show $i; v={{changed}} }
+"#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--structured-data", "--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            br#"1
+[["one",["two","three"]]]
+2
+["one",["two","three"]]
+3
+["one","two","three"]
+["x","y"]
+["x","y"]
+["x","y"]
+["x","y"]
+["x","y"]
+2
+["z","a"]
+"z"
+"a"
+["z",1]
+["a",["nested"]]
+"before"
+["x","y"]
+"after"
+"a"
+"b"
+"#,
+            "{dialect}"
+        );
+    }
+}
+
+#[test]
+fn unpack_does_not_execute_a_value_expression() {
+    let directory =
+        std::env::temp_dir().join(format!("rcrs-unpack-no-exec-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(directory.clone());
+    let source = r#"
+fn f { echo $#*; emit json {{$*}} }
+argv=(touch marker)
+f *{$argv} || echo rejected
+f *_{$argv} || echo rejected
+fn producer { printf producer; yield {{x, {{y}}}} }
+f *{producer}
+f *_{producer |> vector}
+fn failure { printf failed; return 7 }
+f *{failure} || echo $status
+fn noresult { printf missing }
+f *{noresult} || echo rejected
+s=one
+f *{$s} || echo rejected
+f *_{$s}
+x=old
+x=*{failure} || echo $status
+echo $x
+"#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let run = |source: &str| {
+            Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .current_dir(&directory)
+                .args(["--structured-data", "--dialect", dialect, "-c", source])
+                .output()
+                .unwrap()
+        };
+        let output = run(source);
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"rejected\nrejected\nproducer2\n[\"x\",[\"y\"]]\nproducer2\n[\"x\",\"y\"]\nfailed7\nmissingrejected\nrejected\n1\n[\"one\"]\nfailed7\nold\n", "{dialect}: {output:?}");
+        assert!(!directory.join("marker").exists());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).lines().count(),
+            4,
+            "{output:?}"
+        );
+        for invalid in [
+            "f *{touch marker; vector x}",
+            "f *_{touch marker | cat}",
+            "f *{touch marker && vector x}",
+        ] {
+            let rejected = run(invalid);
+            assert!(!rejected.status.success(), "{dialect}: {rejected:?}");
+            assert!(rejected.stdout.is_empty());
+            assert!(!directory.join("marker").exists());
+        }
+    }
+}
+
+#[test]
+fn recursive_projection_preserves_bytes_and_keys() {
+    use std::os::unix::ffi::OsStringExt;
+    let source = r#"
+d={{a: {{b: 2}}, c: {{}}}}
+emit json {{*_{$d}}}
+v={{null, true, false, 1.234567890123456789e99, '', $1, '*', 'x
+y'}}
+fn inspect { echo $#*; type $1 |> emit json }
+inspect $v
+inspect *{$v}
+/usr/bin/printf '<%s>' $v
+/usr/bin/printf '\n<%s>' *_{$v}
+~ $v true && echo match
+~ 'abc' *_{vector '*'} || echo literal
+for (i in $d) echo $i
+/usr/bin/printf '<%s>\n' $d
+printf '<%s>\n' *_{parse toml 'date = 2000-01-02T03:04:05Z
+nan = nan
+inf = inf
+negative = -inf'}
+empty={{}}
+"#;
+    for (dialect, join) in [("plan9port", "$\""), ("rakitzis", "$^")] {
+        let source = format!(
+            "{source}\n/usr/bin/printf '<%s>\\n' {join}d; /usr/bin/printf '<%s>\\n' {join}empty\n"
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--structured-data", "--dialect", dialect, "-c", &source])
+            .arg(std::ffi::OsString::from_vec(b"byte\xff word".to_vec()))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+        let expected = b"[\"a\",\"b\",\"2\",\"c\"]\n1\n\"vector\"\n8\n\"null\"\n<null><true><false><1.234567890123456789e99><><byte\xff word><*><x\ny>\n<null>\n<true>\n<false>\n<1.234567890123456789e99>\n<>\n<byte\xff word>\n<*>\n<x\ny>match\nliteral\na\nc\n<a>\n<b>\n<2>\n<c>\n<date>\n<2000-01-02T03:04:05Z>\n<nan>\n<nan>\n<inf>\n<inf>\n<negative>\n<-inf>\n<a b 2 c>\n<>\n";
+        assert_eq!(
+            output.stdout,
+            expected,
+            "{dialect}: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
+fn projection_failures_launch_no_process_and_preserve_explicit_nul_words() {
+    let directory =
+        std::env::temp_dir().join(format!("rcrs-projection-no-exec-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(directory.clone());
+    let source = r#"
+fn f { yield callable }
+args={{safe, $f}}
+/usr/bin/touch closure-marker $args || echo rejected
+words=*_{parse json '"a\u0000b"'}
+emit json {{$words}}
+/usr/bin/touch nul-marker $words || echo rejected
+/usr/bin/touch typed-marker {{safe, $words}} || echo rejected
+printf wrong >$words || echo bad-path
+printf okay >{{target}}
+cat target
+parse json '42' |> to-string |> emit json
+to-string {{a, b}} || echo rejected
+"#;
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .current_dir(&directory)
+            .args(["--structured-data", "--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"rejected\n[\"a\\u0000b\"]\nrejected\nrejected\nbad-path\nokay\"42\"\nrejected\n",
+            "{dialect}: {output:?}"
+        );
+        assert!(!directory.join("closure-marker").exists());
+        assert!(!directory.join("nul-marker").exists());
+        assert!(!directory.join("typed-marker").exists());
     }
 }

@@ -11,7 +11,7 @@ pub fn tokens(source: &[u8], tokens: &[Token]) -> String {
             TokenKind::Redirect(redirect) => format!("{:?} (fd {})", redirect.kind, redirect.fd),
             TokenKind::Pipe(from, to) => format!("Pipe ({from} → {to})"),
             TokenKind::DataPipe => "DataPipe".into(),
-            TokenKind::Project => "Project".into(),
+            TokenKind::Unpack(mode) => format!("{mode:?} unpack"),
         };
         let text = String::from_utf8_lossy(&source[token.span.clone()]);
         let spelling = abbreviated(&text);
@@ -117,7 +117,8 @@ fn write_word(output: &mut String, source: &[u8], word: &Word, depth: usize) {
         WordKind::Home(..) => "Home",
         WordKind::Data(..) => "Data",
         WordKind::Lambda(..) => "Lambda",
-        WordKind::Words(..) => "Words",
+        WordKind::Unpack(..) => "Unpack",
+        WordKind::Vector(..) => "Vector",
         WordKind::List(..) => "List",
         WordKind::Dict(..) => "Dict",
         WordKind::Concat(..) => "Concat",

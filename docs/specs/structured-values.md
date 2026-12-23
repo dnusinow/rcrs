@@ -5,113 +5,75 @@ operations on these values.
 
 ## Collections and assignment
 
-Use ordinary rc assignment with `=`. Parentheses construct a list, including
-when nested. Adjacent double braces construct a dictionary in value position.
+Use ordinary rc assignment with `=`. Parentheses concatenate ordinary rc
+argument sequences. Adjacent double braces construct one structured list or
+dictionary in value position.
 
 ```rc
 files=('one file' 'two files')
 args=(-v $files)
-ports=(80 443)
-cfg={{host localhost ports $ports}}
+ports={{80, 443}}
+cfg={{host: localhost, ports: $ports}}
 copy=$cfg
 ```
 
-`args` contains two elements. Its second element is the complete `files`
-list. `copy` holds the same value as `cfg`. The literal `(a (b c) d)` has
-three elements, as does `(a $row d)` when `row=(b c)`. Parenthesized
-singletons retain their list type, so `x=hello` and `x=(hello)` have different
-shapes. `()` is an empty list, `{{}}` is an empty dictionary, and `''` is
-one empty string.
+`args` contains three word arguments. `copy` holds the same dictionary as
+`cfg`. The literal `{{a, {{b, c}}, d}}` is one list with three immediate
+elements. `()` is an empty argument sequence, `{{}}` an empty list,
+`{{:}}` an empty dictionary, and `''` one empty word.
 
-A dictionary has alternating string keys and values. Keys use ordinary rc
-word quoting and must evaluate to one UTF-8 string. Values can be strings, lists,
-dictionaries, or other values the evaluator already holds. A missing value,
-a non-string key, or a duplicate key is an error. Reject duplicate keys after
-expansion and quote decoding. The literal `{{host localhost 'default port' 80}}`
-has two keys, and `{{host $hostname}}` uses the value of the variable.
+A dictionary has comma-separated entries with a colon separating the key
+from the value. Keys use ordinary rc word quoting and must evaluate to one
+UTF-8 string. Values can be any supported value. Reject duplicate keys after
+expansion and quote decoding. The literal `{{host: localhost, 'default port': 80}}`
+has two keys.
 
-Recognize double braces in the parser when it expects a value, including
-the right side of an assignment, a list element, and a command argument.
-At the start of a command, `{{echo hello}}` retains its meaning as two nested
-command groups. The brace pairs must be adjacent. A closing pair belongs
-to the dictionary being parsed. Preserve ordinary single braces for commands
-and substitutions. Ordinary shell word syntax applies inside collection
-expressions, so commas remain part of bare words. The standalone data
-reader has its own comma rule.
+Recognize double braces when the parser expects a value, including the right
+side of an assignment, a collection element, and a command argument. At the
+start of a command, `{{echo hello}}` retains its meaning as two nested command
+groups. The brace pairs must be adjacent. Preserve ordinary single braces for
+commands and substitutions.
 
 The default rcrs language uses this grammar in either dialect. With
-`--rc-compat`, use the selected dialect's flat lists, variable expansion and
-command-group grammar. Preserve inherited `RCRS_COMPAT=1` and the explicit
-`--structured-data` override. Apply the same selection to `--check` and
-execution. Missing closing delimiters and quotes request continuation.
-Malformed expressions report source spans. A failed assignment leaves
-an earlier binding intact.
+`--rc-compat`, use the selected dialect's ordinary rc grammar. Apply the same
+selection to `--check` and execution. Missing closing delimiters and quotes
+request continuation. A failed assignment leaves an earlier binding intact.
 
 ## Expansion and the Unix boundary
 
-Ordinary expansion preserves a value's shape when storing it or passing
-it to a data-aware builtin or rc function. A one-based subscript selecting
-one element returns that element, including a nested list. A range or
-multiple subscripts return a list of the selected elements in order.
-Counts on lists count immediate elements. An ordinary `for (row in $rows)`
-iterates over the immediate elements of `rows`, binding each row whole.
-Globs and stdout substitutions still produce sequences of shell words.
-For example, `files=(*.rc)` collects the matching filenames, and
-`args=(-v $files)` then includes that list as a single element. Classic
-caret concatenation still operates on strings and flat lists of strings.
+Ordinary expansion preserves collection values as single argument slots when
+storing them or passing them to data-aware builtins and native functions.
+Ordinary word sequences expand their existing slots. A loop over one structured
+list iterates its immediate elements, and a dictionary iterates its keys in
+insertion order. A loop over an explicit argument sequence iterates its existing
+slots, including a singleton sequence containing a nested collection.
 
-The flattening operators both visit list leaves from left to right. Each
-empty list contributes zero words and each empty string contributes one.
-Encountering a dictionary, function or other non-string leaf is a type
-error. Use an explicit operation to choose dictionary keys, values, or pairs
-and to convert typed scalars to text.
-
-- `$_name` recursively flattens and splices the words at the expansion site.
-  In a list expression, these become sibling elements. In a call, each
-  becomes a separate argument. A standalone assignment such as
-  `flat=$_args` stores the resulting flat list.
-- `$"name` uses the same traversal and joins the words with single spaces
-  to produce one string. An empty traversal produces an empty string.
-  The Rakitzis spelling `$^name` has the same recursive behavior in rcrs mode.
-- At an external command or other byte-argv boundary, a flat list can
-  supply its immediate string elements, so `ls $files` works as usual.
-  A nested list, dictionary, function, or typed scalar at that boundary
-  produces a diagnostic before launch. Use `$_` for string trees,
-  conversion for typed scalars, or `emit` for a document.
+- `*{$name}` unpacks one structured list into its immediate elements, or a
+  dictionary into its keys. An empty collection contributes no arguments.
+- `*_{$name}` recursively projects one structured value into ordinary words.
+  Lists contribute their elements, dictionaries contribute each key followed by
+  the words projected from its value, and scalars contribute one word. Shell-local
+  callables cannot be projected.
+- Both operators can obtain the value from one producing call or a data-pipe chain.
+  A lone variable expansion reads its value without dispatching it as a command.
+- `$"name` joins the recursively projected words with single spaces to produce
+  one string. The Rakitzis spelling `$^name` behaves the same way.
+- External programs and byte-oriented builtins automatically use recursive
+  projection. Projected words retain their exact boundaries and byte content.
+  Empty strings contribute one word and wildcard bytes are literal. External
+  argv and redirection pathnames cannot contain NUL.
 
 ```rc
-args=(-v $files)
-ls $_args
-flatargs=(-v $_files)
+args={{-v, {{$files}}}}
+ls $args
+flatargs=*_{$args}
 ls $flatargs
 label=$"args
 ```
 
-Both `ls` calls receive three arguments. The two filenames keep their
-spaces. `label` is one string. Flattened words keep their byte boundaries
-and are passed literally, including wildcard characters. One-level splicing
-of a list of rows is a separate operation to consider.
-
-### Leading underscores
-
-In unquoted variable names immediately after `$`, double every literal
-leading underscore. An additional underscore marks flatten-and-splice.
-An even run reads the variable normally; an odd run flattens it. In both
-cases, each pair contributes one leading underscore to the name.
-
-| Variable | Ordinary read | Flatten and splice |
-| --- | --- | --- |
-| `files` | `$files` | `$_files` |
-| `_hiddenvar` | `$__hiddenvar` | `$___hiddenvar` |
-| `__hiddenvar` | `$____hiddenvar` | `$_____hiddenvar` |
-
-Quoting the name gives an equivalent spelling, such as `$'_hiddenvar'`
-or `$_'_hiddenvar'`. Assignment names and quoted names retain their
-literal spelling. The rule applies only to underscores directly after
-`$`, so `$"_hiddenvar` joins the value of `_hiddenvar`. Apply a subscript
-before flattening or joining. A bare `$_` reports a missing operand, while
-`$__` reads the variable `_`.
-Both compatibility dialects retain their classic spellings in `--rc-compat`.
+Both `ls` calls receive three arguments. The two filenames keep their spaces.
+`label` is one ordinary string. Underscores remain ordinary variable-name
+characters, so `$_hidden` reads the variable `_hidden`.
 
 ## Value types
 

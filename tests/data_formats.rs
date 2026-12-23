@@ -359,3 +359,50 @@ fn native_documents_do_not_parse_executable_expressions() {
         ])
     );
 }
+
+#[test]
+fn recursive_projection_preserves_all_scalar_byte_representations() {
+    use rcrs::data::NonFinite;
+    use rcrs::data::operations::project;
+    let value = Value::Dict(vec![
+        ("empty".into(), Value::Vector(vec![])),
+        (
+            "nested".into(),
+            Value::Dict(vec![(
+                "key".into(),
+                Value::Vector(vec![
+                    Value::Null,
+                    Value::Bool(true),
+                    Value::Bool(false),
+                    Value::Number("1.234567890123456789e99".into()),
+                    Value::DateTime("2000-01-02T03:04:05Z".into()),
+                    Value::NonFinite(NonFinite::NaN),
+                    Value::NonFinite(NonFinite::PositiveInfinity),
+                    Value::NonFinite(NonFinite::NegativeInfinity),
+                    Value::String(String::new()),
+                    Value::Bytes(b"x\xff\0\ny".to_vec()),
+                ]),
+            )]),
+        ),
+    ]);
+    assert_eq!(
+        project(&value).unwrap(),
+        [
+            b"empty".as_slice(),
+            b"nested",
+            b"key",
+            b"null",
+            b"true",
+            b"false",
+            b"1.234567890123456789e99",
+            b"2000-01-02T03:04:05Z",
+            b"nan",
+            b"inf",
+            b"-inf",
+            b"",
+            b"x\xff\0\ny"
+        ]
+        .map(<[u8]>::to_vec)
+    );
+    assert!(project(&Value::Vector(vec![Value::Null, Value::Function(0)])).is_err());
+}

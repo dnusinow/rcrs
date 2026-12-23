@@ -1,13 +1,13 @@
 fn details-view {
-    selected=words{get selected $1}
+    selected=*_{get selected $1}
     if (~ $selected '') {
         label='No matches'
         if (data test get loading false $1) label='Searching…'
         yield {{rows: {{{{{{text: $label, role: completion_description}}}}}}}}
     }
-    detail=words{get {{items, $selected, annotation}} '' $1}
-    if (~ $detail '') detail=words{get {{items, $selected, description}} '' $1}
-    budget=words{get rows $1}
+    detail=*_{get {{items, $selected, annotation}} '' $1}
+    if (~ $detail '') detail=*_{get {{items, $selected, description}} '' $1}
+    budget=*_{get rows $1}
     if (~ $budget 1) details-page $1 '' {{$selected}}
     if not details-expanded $1 $detail $budget
 }
@@ -17,7 +17,7 @@ fn details-expanded {
     budget=$3
     if (~ $detail '') get visible $1 |> details-page $1 ''
     if not {
-        visible=words{get visible $1}
+        visible=*_{get visible $1}
         if (~ $#visible $budget) {
             if (~ $visible(1) $selected) get visible $1 |> reverse |> drop 1 |> reverse |> details-page $1 $detail
             if not get visible $1 |> drop 1 |> details-page $1 $detail
@@ -30,9 +30,9 @@ fn details-page {
     menu_context=$1
     map lam{
         id=$1
-        label=words{get {{items, $id, label}} $menu_context}
-        if (! ~ $id words{get selected $menu_context}) yield {{{{text: '  '^$label}}}}
-        query=words{get query '' $menu_context}
+        label=*_{get {{items, $id, label}} $menu_context}
+        if (! ~ $id *_{get selected $menu_context}) yield {{{{text: '  '^$label}}}}
+        query=*_{get query '' $menu_context}
         if (! ~ $query '') yield {{
             {{text: $query^'  ›  ', role: completion_query}},
             {{text: $label, role: completion_selected}}

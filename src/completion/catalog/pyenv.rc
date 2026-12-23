@@ -6,7 +6,7 @@ fn pyenv-options {
 }
 
 fn pyenv-versions {
-    for (version in words{comp-run line pyenv versions --bare})
+    for (version in *_{comp-run line pyenv versions --bare})
         comp-item $version versions 'Installed Python version' space
 }
 

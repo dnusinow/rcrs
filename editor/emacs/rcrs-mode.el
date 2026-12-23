@@ -90,9 +90,6 @@
     (cond
      ((or (memq (char-after) '(?# ?\"))
           (and (eq rcrs-dialect 'rakitzis) (eq (char-after) ?^)))
-      (forward-char))
-     ((and (not rcrs-rc-compat) (looking-at "_+")
-           (cl-oddp (- (match-end 0) (point))))
       (forward-char)))
     (rcrs--face start (point) 'font-lock-builtin-face)
     (let ((name-start (point)))
@@ -181,7 +178,7 @@
                   (rcrs--face start end 'font-lock-keyword-face)
                   (setq state 'block-value))
                  ((and (not quote-word) (not rcrs-rc-compat)
-                       (equal word "words") (eq (char-after) ?{))
+                       (member word '("*" "*_")) (eq (char-after) ?{))
                   (rcrs--face start end 'font-lock-builtin-face)
                   (setq state 'block-value))
                  ((and (eq state 'command) (looking-at "[ \t\r]*="))

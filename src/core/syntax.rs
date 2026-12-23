@@ -11,11 +11,17 @@ pub struct Token {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     Word(Vec<u8>, bool),
-    Project,
+    Unpack(UnpackMode),
     Op(Op),
     Redirect(Redirect),
     Pipe(i32, i32),
     DataPipe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnpackMode {
+    OneLevel,
+    Recursive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +42,6 @@ pub enum Op {
     Var,
     Count,
     Join,
-    Flatten,
     Substitute,
     SplitSubstitute,
     Not,
@@ -191,23 +196,50 @@ fn lex_into(
                 && !tokens.last().is_some_and(|token| {
                     matches!(
                         token.kind,
-                        TokenKind::Project | TokenKind::Op(Op::Substitute)
+                        TokenKind::Unpack(_) | TokenKind::Op(Op::Substitute)
                     )
                 })
             {
                 level.split_separators -= 1;
             }
         }
-        if structured_data
+        // The passive profile migration parser must classify executable v1
+        // source without changing that source or admitting it in native mode.
+        if legacy_collections
             && source[start..].starts_with(b"words{")
             && starts_shell_word(tokens, start)
         {
             i = start + b"words".len();
             tokens.push(Token {
-                kind: TokenKind::Project,
+                kind: TokenKind::Unpack(UnpackMode::Recursive),
                 span: start..i,
             });
             continue;
+        }
+        if structured_data && !legacy_collections && starts_shell_word(tokens, start) {
+            let unpack = if source[start..].starts_with(b"*_{") {
+                Some((UnpackMode::Recursive, 2))
+            } else if source[start..].starts_with(b"*{") {
+                Some((UnpackMode::OneLevel, 1))
+            } else {
+                None
+            };
+            if let Some((mode, length)) = unpack {
+                i = start + length;
+                tokens.push(Token {
+                    kind: TokenKind::Unpack(mode),
+                    span: start..i,
+                });
+                // The opening brace belongs to unpack even when the operand
+                // starts immediately with its own double-brace collection.
+                tokens.push(Token {
+                    kind: TokenKind::Op(Op::LeftBrace),
+                    span: i..i + 1,
+                });
+                i += 1;
+                nesting += 1;
+                continue;
+            }
         }
         let op = match ch {
             0 => return Err(Error::new(start..i, "NUL in source")),
@@ -308,10 +340,6 @@ fn lex_into(
                     Some(b'^') if dialect == Dialect::Rakitzis => {
                         i += 1;
                         Op::Join
-                    }
-                    Some(b'_') if structured_data && leading_underscores(&source[i..]) % 2 == 1 => {
-                        i += 1;
-                        Op::Flatten
                     }
                     _ => Op::Var,
                 }
@@ -493,7 +521,7 @@ fn starts_shell_word(tokens: &[Token], start: usize) -> bool {
             || !matches!(
                 previous.kind,
                 TokenKind::Word(..)
-                    | TokenKind::Op(Op::Var | Op::Count | Op::Join | Op::Flatten | Op::RightBrace)
+                    | TokenKind::Op(Op::Var | Op::Count | Op::Join | Op::RightBrace)
             )
     })
 }
@@ -548,12 +576,7 @@ fn here_marker(tokens: &[Token], redirect: usize) -> Result<(Vec<u8>, bool), Err
                     next.kind,
                     TokenKind::Word(..)
                         | TokenKind::Op(
-                            Op::Var
-                                | Op::Count
-                                | Op::Join
-                                | Op::Flatten
-                                | Op::Concat
-                                | Op::Substitute
+                            Op::Var | Op::Count | Op::Join | Op::Concat | Op::Substitute
                         )
                 )
         })
@@ -572,10 +595,6 @@ fn word_delimiter(ch: u8) -> bool {
     b" \t\r\n;{}()&|^=<>`$'".contains(&ch)
 }
 
-fn leading_underscores(word: &[u8]) -> usize {
-    word.iter().take_while(|&&byte| byte == b'_').count()
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct Word {
     pub span: Range<usize>,
@@ -588,7 +607,7 @@ pub(crate) enum WordKind {
     Home(Vec<u8>),
     Data(Value),
     Lambda(Box<Command>),
-    Words(Box<Command>),
+    Unpack(UnpackMode, UnpackOperand),
     List(Vec<Word>),
     Vector(Vec<Word>),
     Dict(Vec<(Word, Word)>),
@@ -596,6 +615,12 @@ pub(crate) enum WordKind {
     Variable(Op, Box<Word>, Option<Vec<Word>>),
     Substitute(Option<Box<Word>>, Box<Command>),
     ProcessSubstitute(RedirectKind, Box<Command>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum UnpackOperand {
+    Value(Box<Word>),
+    Call(Box<Command>),
 }
 
 #[derive(Clone, Debug)]
@@ -1117,12 +1142,7 @@ impl Parser<'_> {
                         next.kind,
                         TokenKind::Word(..)
                             | TokenKind::Op(
-                                Op::Var
-                                    | Op::Count
-                                    | Op::Join
-                                    | Op::Flatten
-                                    | Op::Concat
-                                    | Op::Substitute
+                                Op::Var | Op::Count | Op::Join | Op::Concat | Op::Substitute
                             )
                     )
             })
@@ -1578,17 +1598,39 @@ impl Parser<'_> {
         })
     }
 
-    fn value_call(&mut self) -> Result<Command, Error> {
-        let span = self.span();
-        let command = self.without_else_boundary(Self::prefix)?;
-        if is_simple_call(&command) {
-            Ok(command)
-        } else {
-            Err(Error::new(
-                span,
-                "expected a simple command producing a value",
-            ))
-        }
+    fn unpack_operand(&mut self) -> Result<UnpackOperand, Error> {
+        self.without_else_boundary(|parser| {
+            parser.newline();
+            let start = parser.index;
+            // A single expression reading a value must not dispatch its words.
+            if parser.at_collection()
+                || parser.at_lambda()
+                || matches!(
+                    parser.peek(),
+                    Some(
+                        TokenKind::Op(Op::Var | Op::Count | Op::Join | Op::LeftParen)
+                            | TokenKind::Unpack(_)
+                            | TokenKind::Word(_, true)
+                    )
+                )
+            {
+                let word = parser.word()?;
+                parser.newline();
+                if parser.peek() == Some(&TokenKind::Op(Op::RightBrace)) {
+                    return Ok(UnpackOperand::Value(Box::new(word)));
+                }
+                parser.index = start;
+            }
+            let span = parser.span();
+            let command = parser.command(3)?;
+            if !is_simple_call(&command) {
+                return Err(Error::new(
+                    span,
+                    "expected a value or a simple producing command",
+                ));
+            }
+            Ok(UnpackOperand::Call(Box::new(command)))
+        })
     }
 
     fn at_end(&self) -> bool {
@@ -1657,13 +1699,12 @@ impl Parser<'_> {
             self.peek(),
             Some(
                 TokenKind::Word(..)
-                    | TokenKind::Project
+                    | TokenKind::Unpack(_)
                     | TokenKind::Op(
                         Op::LeftParen
                             | Op::Var
                             | Op::Count
                             | Op::Join
-                            | Op::Flatten
                             | Op::Substitute
                             | Op::SplitSubstitute
                             | Op::Not
@@ -1750,13 +1791,12 @@ impl Parser<'_> {
                 self.index += 1;
                 self.collection()?
             }
-            TokenKind::Project => {
-                self.expect(Op::LeftBrace, "expected words projection body")?;
+            TokenKind::Unpack(mode) if value_position => {
+                self.expect(Op::LeftBrace, "expected unpack operand")?;
+                let operand = self.unpack_operand()?;
                 self.newline();
-                let body = self.value_call()?;
-                self.newline();
-                self.expect(Op::RightBrace, "expected } after words projection")?;
-                WordKind::Words(Box::new(body))
+                self.expect(Op::RightBrace, "expected } after unpack operand")?;
+                WordKind::Unpack(mode, operand)
             }
             TokenKind::Word(text, quoted) => WordKind::Literal(text, quoted),
             TokenKind::Op(Op::Match) => WordKind::Literal(b"~".to_vec(), true),
@@ -1773,25 +1813,8 @@ impl Parser<'_> {
                 }
                 WordKind::List(items)
             }
-            TokenKind::Op(op @ (Op::Var | Op::Count | Op::Join | Op::Flatten)) => {
-                if op == Op::Flatten
-                    && (self.peek().is_none() || self.span().start != token.span.end)
-                {
-                    return Err(self.error("expected variable name after $_"));
-                }
-                let mut name = self.atom(false)?;
-                if self.structured_data
-                    && matches!(op, Op::Var | Op::Flatten)
-                    && name.span.start == token.span.end
-                    && let WordKind::Literal(bytes, quoted @ false) = &mut name.kind
-                {
-                    let leading = leading_underscores(bytes);
-                    if leading > 0 {
-                        bytes.drain(..leading / 2);
-                        // Store the decoded literal spelling so formatting it quotes the name.
-                        *quoted = true;
-                    }
-                }
+            TokenKind::Op(op @ (Op::Var | Op::Count | Op::Join)) => {
+                let name = self.atom(false)?;
                 let subscript = if self.span().start == name.span.end && self.take(Op::LeftParen) {
                     let items = self.without_else_boundary(Self::words)?;
                     self.expect(Op::RightParen, "expected ) after subscript")?;
@@ -1842,6 +1865,7 @@ fn is_simple_call(command: &Command) -> bool {
     match command {
         Command::Simple(..) => true,
         Command::Redirect(body, _) => is_simple_call(body),
+        Command::DataPipe(left, right) => is_simple_call(left) && is_simple_call(right),
         _ => false,
     }
 }
@@ -2002,7 +2026,7 @@ mod structured_tests {
                 ));
             }
             for source in [
-                b"if (true) echo words{get else {{else: value}}} else echo wrong".as_slice(),
+                b"if (true) echo *_{get else {{else: value}}} else echo wrong".as_slice(),
                 b"if (true) for (x in else) echo $x else echo wrong",
                 b"if (true) echo $x(else) else echo wrong",
             ] {
@@ -2012,52 +2036,29 @@ mod structured_tests {
     }
 
     #[test]
-    fn underscores_decode_only_in_adjacent_variable_operands() {
+    fn underscores_are_ordinary_variable_names() {
         let Command::List(commands) = parse_with_data(
-            b"echo $files $_files $__hiddenvar $___hiddenvar $____hiddenvar $_____hiddenvar $'_hiddenvar' $_'__hiddenvar' $\"_hiddenvar",
+            b"echo $files $_files $__hiddenvar $___hiddenvar $'_hiddenvar'",
             Dialect::Plan9Port,
             true,
         )
         .unwrap() else {
-            panic!("expected top-level list");
+            panic!("expected top-level list")
         };
         let [Command::Simple(words, _)] = commands.as_slice() else {
-            panic!("expected a simple command");
+            panic!("expected simple command")
         };
-        let expected = [
+        for (word, expected) in words[1..].iter().zip([
             b"files".as_slice(),
-            b"files",
-            b"_hiddenvar",
-            b"_hiddenvar",
+            b"_files",
             b"__hiddenvar",
-            b"__hiddenvar",
+            b"___hiddenvar",
             b"_hiddenvar",
-            b"__hiddenvar",
-            b"_hiddenvar",
-        ];
-        let operators = [
-            Op::Var,
-            Op::Flatten,
-            Op::Var,
-            Op::Flatten,
-            Op::Var,
-            Op::Flatten,
-            Op::Var,
-            Op::Flatten,
-            Op::Join,
-        ];
-        assert_eq!(words.len(), 1 + expected.len());
-        for ((word, expected), operator) in words[1..].iter().zip(expected).zip(operators) {
+        ]) {
             assert!(
-                matches!(&word.kind, WordKind::Variable(op, name, _)
-                    if *op == operator
-                        && matches!(&name.kind, WordKind::Literal(name, _) if name == expected)),
-                "{word:?}"
+                matches!(&word.kind, WordKind::Variable(Op::Var, name, _) if matches!(&name.kind, WordKind::Literal(name, _) if name==expected))
             );
         }
-        assert!(check_with_data(b"echo $_", Dialect::Plan9Port, true).is_err());
-        assert!(check_with_data(b"echo $_ files", Dialect::Plan9Port, true).is_err());
-        check_with_data(b"echo $__", Dialect::Plan9Port, true).unwrap();
     }
 
     #[test]

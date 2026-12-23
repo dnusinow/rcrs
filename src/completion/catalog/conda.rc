@@ -20,8 +20,8 @@ fn conda-options {
 }
 
 fn conda-environments {
-    for (line in words{comp-run line $comp_command env list}) {
-        environment=words{comp-first-field $line}
+    for (line in *_{comp-run line $comp_command env list}) {
+        environment=*_{comp-first-field $line}
         if (! ~ $environment '' && ! ~ $environment '#')
             comp-item $environment environments 'Conda environment' space
     }

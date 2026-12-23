@@ -21,7 +21,7 @@ fn finds_pipeline_redirect_and_variable_contexts() {
 }
 
 #[test]
-fn completes_after_data_pipes_and_escaped_variable_prefixes() {
+fn completes_after_data_pipes_and_underscore_variable_prefixes() {
     let env = Environment {
         variables: vec!["files".into(), "_hidden".into()],
         ..Default::default()
@@ -32,9 +32,8 @@ fn completes_after_data_pipes_and_escaped_variable_prefixes() {
 
     let registry = Registry::default();
     for (line, completed) in [
-        ("echo $_fi", "echo $_files "),
-        ("echo $__hi", "echo $'_hidden' "),
-        ("echo $___hi", "echo $_'_hidden' "),
+        ("echo $fi", "echo $files "),
+        ("echo $_hi", "echo $_hidden "),
     ] {
         let result = registry.complete(line, line.len(), &env).unwrap();
         let mut source = line.to_owned();

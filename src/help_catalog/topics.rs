@@ -336,7 +336,7 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "list-splicing",
         "Compose ordinary rc argument sequences and explicit structured collections.",
-        "Parentheses concatenate ordinary rc argument sequences. Use $name to expand the sequence and $\"name to join its words with spaces. Double braces construct a structured collection that occupies one argument slot. Use $_name to project the string leaves of a structured list.",
+        "Parentheses concatenate ordinary rc argument sequences. Use $name to expand the sequence and $\"name to join its words with spaces. Double braces construct a structured collection that occupies one argument slot. Use *{$name} to unpack a collection one level or *_{$name} to recursively project words.",
         &[
             "files=(a (b c)); args=(-v $files); echo $args",
             "files=(a (b c)); echo $\"files",

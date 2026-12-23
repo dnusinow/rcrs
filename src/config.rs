@@ -1063,7 +1063,7 @@ mod tests {
     fn migration_alone_accepts_old_executable_literals_and_legacy_else_scope() {
         let before = b"v={{name old}}\nfn old { echo {{x old}} |> get x }\n";
         let preferences = b"config preferences {{ version 1 history.private true }}\n";
-        let after = b"fn later { echo {{other ($v {{}})}} }\n";
+        let after = b"fn later { x=words{get name $v}; echo $_x {{other ($v {{}})}} }\n";
         let source = [before.as_slice(), preferences, after].concat();
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             assert!(parse_profile(&source, dialect).is_err());

@@ -310,7 +310,7 @@ fn syntax_topic(source: &str, cursor: usize, options: Options) -> Option<(Entry,
         TokenKind::DataPipe => "data-pipe",
         TokenKind::Pipe(..) => "byte-pipe",
         TokenKind::Redirect(_) => "redirection",
-        TokenKind::Op(Op::Flatten | Op::Join) => "list-splicing",
+        TokenKind::Unpack(_) | TokenKind::Op(Op::Join) => "list-splicing",
         TokenKind::Op(Op::Substitute | Op::SplitSubstitute) => "command-substitution",
         TokenKind::Word(ref text, false)
             if text == b"fn"

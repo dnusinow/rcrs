@@ -9,32 +9,32 @@ fn docker-options {
 }
 
 fn docker-contexts {
-    for (context in words{comp-run line docker context ls --format '{{.Name}}'})
+    for (context in *_{comp-run line docker context ls --format '{{.Name}}'})
         comp-item $context contexts 'Docker context' space
 }
 
 fn docker-containers {
-    for (container in words{comp-run line docker ps -a --format '{{.Names}}'})
+    for (container in *_{comp-run line docker ps -a --format '{{.Names}}'})
         comp-item $container containers 'Docker container' space
 }
 
 fn docker-images {
-    for (image in words{comp-run line docker images --format '{{.Repository}}:{{.Tag}}'})
+    for (image in *_{comp-run line docker images --format '{{.Repository}}:{{.Tag}}'})
         comp-item $image images 'Docker image' space
 }
 
 fn docker-volumes {
-    for (volume in words{comp-run line docker volume ls --format '{{.Name}}'})
+    for (volume in *_{comp-run line docker volume ls --format '{{.Name}}'})
         comp-item $volume volumes 'Docker volume' space
 }
 
 fn docker-networks {
-    for (network in words{comp-run line docker network ls --format '{{.Name}}'})
+    for (network in *_{comp-run line docker network ls --format '{{.Name}}'})
         comp-item $network networks 'Docker network' space
 }
 
 fn docker-services {
-    for (service in words{comp-run line docker compose config --services})
+    for (service in *_{comp-run line docker compose config --services})
         comp-item $service services 'Compose service' space
 }
 

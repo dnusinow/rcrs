@@ -14,7 +14,7 @@ Call functions as in rc. Define them with `fn name { ... }`, invoke them
 with `name ARG ...`, and access arguments through `$1`, `$2`, and `$*`.
 In the default rcrs mode, a function can take structured arguments
 and return one value, including a function. A written list or dictionary is
-one positional argument. `$_` can supply several positional arguments.
+one positional argument. `*{...}` unpacks a collection into several positional arguments. `*_{...}` recursively projects its words.
 A successful call can produce a value independently of stdout and exit
 status. A function forwards the result of
 its final command, including the result of a final group or the selected
@@ -137,11 +137,12 @@ The last stage can write its output to stdout, as `emit` does. When it returns
 a value, the ordinary rules for interactive display and unconsumed results
 apply.
 
-`words{COMMAND ARG ...}` runs a value-producing call in the current shell
-and explicitly projects the result to ordinary rc words. Use `(...)` and
-`{{...}}` for list and dictionary arguments. Data builtins may convert an
-ordinary UTF-8 word to a data string where they accept a value. Formats and filenames are
-conventional string arguments.
+`*{COMMAND ARG ...}` runs a producing call in the current shell and unpacks
+the immediate elements of its list result or the keys of its dictionary result.
+`*_{COMMAND ARG ...}` recursively projects the result to ordinary rc words.
+Both operators accept a lone collection literal or variable expansion as a
+value operand and accept a data-pipe chain as a producing operand.
+Use `{{...}}` for structured lists and dictionaries.
 
 `read`, `parse`, `get`, and the other functions below are data-capable
 builtins registered when the extension is enabled. They use the normal rc
@@ -167,7 +168,7 @@ with a nonzero status and an operation-specific diagnostic. Ordinary
 pipelines and redirections carry bytes. Use `emit $cfg | cat` to serialize
 a collection into a byte pipe, or specify a format with `emit FORMAT VALUE`.
 A flat list of words in command position supplies the command and its arguments,
-including in byte pipes. Use `$_name` to flatten a nested string list explicitly
+including in byte pipes. Use `*_{$name}` to flatten a structured command list explicitly
 when it represents command words. A callable in command position runs as usual.
 
 ## First release
@@ -202,13 +203,12 @@ is a type or range error. A key whose value is null is present.
 | `merge DICT ...` | Merge left to right. Later values overwrite an existing key in place. New keys append in input order. This is a shallow merge. |
 | `encode FORMAT VALUE` | Return one UTF-8 string containing the serialized document. |
 
-`words{...}` projects a string, boolean, finite number, or date/time to one
-ordinary word. A vector projects each scalar in order, with an empty vector
-yielding no words. Preserve a string containing spaces or an empty string as
-one argument. A nested vector, dictionary, null or non-finite number causes
-a projection error. Treat projected words as literal arguments and skip
-globbing. Scripts can explicitly serialize any supported structure before
-passing it to external tools.
+`*_{...}` recursively projects lists and dictionaries and converts scalar
+values to their rc word representations. Dictionaries contribute each key followed
+by its projected value. Empty collections contribute no words, and empty strings
+contribute one word. Projected arguments retain literal bytes without globbing or
+splitting. Callable values fail projection. Explicit document serialization
+preserves structure and types.
 
 `data test OP OPERAND ...` runs a boolean operation and maps true to status
 0, false to 1, and an operation error to 2. This works in ordinary rc

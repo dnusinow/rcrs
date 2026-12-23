@@ -303,7 +303,7 @@ fn programmable_preview_returns_styled_slots_with_context_and_arguments() {
         "
             fn preview-demo {
                 echo output-must-not-leak
-                place=words{get cwd $3}
+                place=*_{get cwd $3}
                 yield {{
                     primary: {{ {{text: $1, style: {{fg: green}}}}, {{kind: line_break}}, {{text: $place}} }},
                     right: {{ {{text: right-marker}} }},
