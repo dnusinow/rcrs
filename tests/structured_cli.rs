@@ -1285,3 +1285,65 @@ echo unexpected
         assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
     }
 }
+
+#[test]
+fn chained_structured_subscripts_do_not_reinterpret_scalars_as_slots() {
+    let source = r#"
+d={{num: 42, str: text, 'null': null}}
+vec={{42, text, null}}
+v=old
+v=$d(num)(1) || echo failed-number
+emit json $v
+v=$d(str)(1) || echo failed-string
+emit json $v
+v=$d('null')(1) || echo failed-null
+emit json $v
+v=$vec(1)(2) || echo failed-vector
+emit json $v
+echo $#d(num)(2) || echo failed-count
+v=$d(num, 1) || echo failed-path-number
+v=$d({{str, 1}}) || echo failed-path-string
+v=$d({{'null', 1}}) || echo failed-path-null
+v={get {{num, 1}} $d} || echo failed-get-number
+v={get {{str, 1}} $d} || echo failed-get-string
+v={get {{'null', 1}} $d} || echo failed-get-null
+emit json $v
+emit json $d(num)({{}})
+emit json $d(str)({{}})
+emit json $d('null')({{}})
+emit json $d(num str)(2)
+x=(a b)
+echo $x(1)(1)
+echo $#x(1)(2)
+fn inspect { emit json $*(1)(2) }
+inspect {{a, b}}
+"#;
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            concat!(
+                "failed-number\n\"old\"\nfailed-string\n\"old\"\nfailed-null\n\"old\"\nfailed-vector\n\"old\"\nfailed-count\n",
+                "failed-path-number\nfailed-path-string\nfailed-path-null\nfailed-get-number\nfailed-get-string\nfailed-get-null\n\"old\"\n",
+                "42\n\"text\"\nnull\n\"text\"\na\n0\n\"b\"\n"
+            ),
+            "{dialect}: {output:?}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.matches("cannot traverse number").count(),
+            5,
+            "{dialect}: {output:?}"
+        );
+        assert_eq!(
+            stderr.matches("cannot traverse string").count(),
+            3,
+            "{dialect}: {output:?}"
+        );
+        assert_eq!(
+            stderr.matches("cannot traverse null").count(),
+            3,
+            "{dialect}: {output:?}"
+        );
+    }
+}

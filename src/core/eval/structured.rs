@@ -773,6 +773,7 @@ impl Shell {
     ) -> Result<Vec<Field>, Error> {
         let mut selected_count = None;
         let mut select_positional_slots = positional_list || explicit_sequence;
+        let mut structured_traversal = false;
         for group in indices.into_iter().flatten() {
             let args = match group {
                 Subscript::Path(words) => {
@@ -785,13 +786,16 @@ impl Shell {
                 .any(|arg| matches!(arg, Argument::Value(Value::Vector(_))));
             // A true rc sequence uses classic positional subscripts even
             // when a single slot happens to contain a structured value.
+            // Once a structured lookup has begun, subsequent groups must
+            // traverse its result as data, including a selected scalar.
             let select_collection = !select_positional_slots
-                && matches!(values.as_slice(), [slot] if has_path || matches!(slot, Argument::Value(Value::Vector(_) | Value::Dict(_))));
+                && matches!(values.as_slice(), [slot] if structured_traversal || has_path || matches!(slot, Argument::Value(Value::Vector(_) | Value::Dict(_))));
             if select_collection {
                 let collection = into_value(values.pop().unwrap());
                 let (value, count) = Self::select_collection(&collection, args)?;
                 values = vec![value_argument(value)];
                 explicit_sequence = false;
+                structured_traversal = true;
                 selected_count = Some(count);
             } else {
                 if matches!(group, Subscript::Path(_)) {
