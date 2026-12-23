@@ -101,13 +101,64 @@ pub fn parse(format: &str, bytes: &[u8]) -> Result<Value, String> {
     }
     let text = std::str::from_utf8(bytes).map_err(|error| format!("{format}: {error}"))?;
     let value = match format {
-        "rcrs" => native::document(text).map_err(|error| error.to_string()),
+        "rcrs" | "rcrs-v1" => {
+            let legacy = format == "rcrs-v1";
+            if let Some(version) = native_version(bytes)
+                && version != if legacy { b"1" } else { b"2" }
+            {
+                return Err(format!("{format}: incompatible native data format version"));
+            }
+            native::document(text, legacy).map_err(|error| error.to_string())
+        }
         "json" => adapters::json(text),
         "yaml" => adapters::yaml(text),
         "toml" => adapters::toml(text),
         _ => return Err(format!("unknown data format {format:?}")),
     };
     value.map_err(|error| format!("{format}: {error}"))
+}
+
+const NATIVE_HEADER_PREFIX: &[u8] = b"# rcrs-data-format:";
+const NATIVE_HEADER: &str = "# rcrs-data-format: 2\n";
+
+fn native_version(bytes: &[u8]) -> Option<&[u8]> {
+    bytes
+        .split(|&byte| byte == b'\n')
+        .next()?
+        .strip_prefix(NATIVE_HEADER_PREFIX)
+        .map(<[u8]>::trim_ascii)
+}
+
+/// Parse a standalone input stream. An explicit text parse selects the named
+/// grammar, while an unversioned file that is ambiguous between the old and
+/// current native grammars requires the caller to identify its format.
+pub fn parse_document(format: &str, bytes: &[u8]) -> Result<Value, String> {
+    let current = parse(format, bytes);
+    if format == "rcrs" && native_version(bytes).is_none() {
+        if let Ok(previous) = parse("rcrs-v1", bytes) {
+            match &current {
+                Ok(value) if value != &previous => return Err("rcrs: ambiguous unversioned document; specify rcrs-v1 for legacy data or add the rcrs-data-format: 2 header for current data".into()),
+                Err(_) => return Err("rcrs: legacy native document; specify rcrs-v1 to read it".into()),
+                _ => {}
+            }
+        }
+    }
+    current
+}
+
+/// Encode a complete native document with its version marker. Other formats
+/// already identify their syntax through their explicitly selected format.
+pub fn encode_document(format: &str, value: &Value) -> Result<String, String> {
+    let data = encode(format, value)?;
+    Ok(if format == "rcrs" {
+        format!("{NATIVE_HEADER}{data}")
+    } else {
+        data
+    })
+}
+
+pub fn encode_pretty_document(value: &Value) -> Result<String, String> {
+    Ok(format!("{NATIVE_HEADER}{}", encode_pretty(value)?))
 }
 
 pub fn encode(format: &str, value: &Value) -> Result<String, String> {
@@ -126,18 +177,59 @@ pub struct NativeEntry {
     pub value: Value,
     pub key_span: Range<usize>,
     pub value_span: Range<usize>,
+    pub colon_span: Option<Range<usize>>,
+    pub comma_span: Option<Range<usize>>,
 }
 
 /// Read a native dictionary starting at byte zero, allowing subsequent bytes.
 /// The returned length includes the closing braces. Spans are byte offsets.
 pub fn native_dictionary_prefix(bytes: &[u8]) -> Result<(Vec<NativeEntry>, usize), String> {
+    native_dictionary_prefix_versioned(bytes).map(|(entries, length, _)| (entries, length))
+}
+
+/// Read a profile dictionary and identify whether it used the legacy grammar.
+pub fn native_dictionary_prefix_versioned(
+    bytes: &[u8],
+) -> Result<(Vec<NativeEntry>, usize, bool), String> {
     let bytes = &bytes[..bytes.len().min(MAX_INPUT_BYTES)];
     // Executable shell source following the dictionary need not be UTF-8.
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap(),
     };
-    native::dictionary_prefix(text).map_err(|error| error.to_string())
+    native::dictionary_prefix(text, false)
+        .map(|(entries, length)| (entries, length, false))
+        .or_else(|current| {
+            let Ok((entries, length)) = native::dictionary_prefix(text, true) else {
+                return Err(current);
+            };
+            // A malformed current declaration can accidentally parse as
+            // legacy pairs. Only an explicit legacy version disambiguates
+            // punctuation at the start of such an unquoted dictionary.
+            let legacy_version = entries
+                .iter()
+                .any(|entry| entry.key == "version" && entry.value == Value::Number("1".into()));
+            let current_version = entries.iter().any(|entry| {
+                entry.key == "version:" && &text[entry.key_span.clone()] == "version:"
+            });
+            if current_version || !legacy_version && native::starts_current_dictionary(text) {
+                return Err(current);
+            }
+            Ok((entries, length, true))
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// Convert a validated legacy profile dictionary to current grammar, keeping
+/// comments and whitespace, including inside nested values.
+pub fn migrate_legacy_dictionary(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(format!(
+            "data input exceeds the {MAX_INPUT_BYTES}-byte limit"
+        ));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+    native::migrate_dictionary(text).map_err(|error| error.to_string())
 }
 
 /// Recognize the typed scalar spellings shared by executable structured

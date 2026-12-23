@@ -59,6 +59,60 @@ fn initializes_an_rc_file_and_preserves_user_edits() {
 }
 
 #[test]
+fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
+    let root = std::env::temp_dir().join(format!("rcrs-migrate-test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let original = root.join("rc");
+    let before = b"# keep invalid UTF-8: \xff\r\necho executed >marker\r\n";
+    let after = b"\r\necho finish # keep\xff\r\n";
+    let legacy = b"config preferences {{ version 1 unknown ({{}} () '`{touch marker}') }}";
+    let bytes = [before.as_slice(), legacy, after].concat();
+    std::fs::write(&original, &bytes).unwrap();
+    for dialect in ["plan9port", "rakitzis"] {
+        let run = |path: &std::path::Path| {
+            Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .current_dir(&root)
+                .args(["--dialect", dialect, "--migrate-profile"])
+                .arg(path)
+                .output()
+                .unwrap()
+        };
+        let migrated = run(&original);
+        assert!(migrated.status.success(), "{dialect}: {migrated:?}");
+        assert!(migrated.stderr.is_empty(), "{migrated:?}");
+        assert_eq!(migrated.stdout, [before.as_slice(), b"config preferences {{ version: 2, unknown: {{{{:}}, {{}}, '`{touch marker}',}}, }}", after].concat());
+        assert_eq!(std::fs::read(&original).unwrap(), bytes);
+        assert!(!root.join("marker").exists());
+        let copy = root.join("copy");
+        std::fs::write(&copy, &migrated.stdout).unwrap();
+        let repeated = run(&copy);
+        assert!(repeated.status.success(), "{repeated:?}");
+        assert_eq!(repeated.stdout, migrated.stdout);
+        let invalid = root.join("invalid");
+        for declaration in [
+            b"config preferences {{ version: 2, value: `{touch marker} }}".as_slice(),
+            b"config preferences {{ version 1 value `{touch marker} }}",
+            b"config preferences {{ version: 2 unknown true }}",
+            b"config preferences {{ version 8 }}",
+        ] {
+            std::fs::write(&invalid, [before.as_slice(), declaration, after].concat()).unwrap();
+            let failed = run(&invalid);
+            assert!(!failed.status.success(), "{failed:?}");
+            assert!(failed.stdout.is_empty(), "{failed:?}");
+            assert!(!failed.stderr.is_empty(), "{failed:?}");
+            assert!(!root.join("marker").exists());
+        }
+    }
+}
+
+#[test]
 fn clean_invocation_ignores_environment_functions_in_both_dialects() {
     for (dialect, function) in [("plan9port", "fn#sigexit"), ("rakitzis", "fn_sigexit")] {
         let run = |clean: bool| {

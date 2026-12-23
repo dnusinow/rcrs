@@ -1,4 +1,7 @@
-use super::{MAX_INPUT_BYTES, NonFinite, Value, decimal_parts, encode, is_number, parse};
+use super::{
+    MAX_INPUT_BYTES, NonFinite, Value, decimal_parts, encode_document, is_number, parse,
+    parse_document,
+};
 use crate::core::Argument;
 use num_bigint::BigInt;
 use std::cmp::Ordering;
@@ -95,7 +98,7 @@ fn read_file(format: &str, path: impl AsRef<std::path::Path>) -> Result<Value, S
         })
     }
     .map_err(|error| format!("{}: {error}", path.display()))?;
-    parse(format, &input).map_err(|error| format!("{}: {error}", path.display()))
+    parse_document(format, &input).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub fn project(value: &Value) -> Result<Vec<Vec<u8>>, String> {
@@ -334,7 +337,7 @@ pub fn operate(
             std::ffi::OsStr::from_bytes(string_bytes(path)?),
         ),
         (b"parse", [format, text]) => parse(string(format)?, string_bytes(text)?),
-        (b"encode", [format, value]) => encode(string(format)?, value).map(Value::String),
+        (b"encode", [format, value]) => encode_document(string(format)?, value).map(Value::String),
         (b"get", [path, default @ .., value]) if default.len() <= 1 => {
             lookup(value, path_steps(path))?
                 .or(default.first())

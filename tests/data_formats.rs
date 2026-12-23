@@ -2,11 +2,12 @@ use rcrs::data::{NonFinite, Value, encode, parse};
 
 #[test]
 fn native_documents_keep_nested_lists_commas_and_quote_boundaries() {
-    let text = b"{{name 'Bob''s, place', ports (, 80, 443,,), flags (true null '' 'false'),}}";
+    let text =
+        b"{{name: 'Bob''s, place', ports: {{80, 443,}}, flags: {{true, null, '', 'false',}},}}";
     let value = parse("rcrs", text).expect("valid native document");
     assert_eq!(
         encode("rcrs", &value).unwrap(),
-        "{{'name' 'Bob''s, place' 'ports' (80 443) 'flags' (true null '' 'false')}}"
+        "{{'name': 'Bob''s, place', 'ports': {{80, 443}}, 'flags': {{true, null, '', 'false'}}}}"
     );
     let Value::Dict(fields) = &value else {
         panic!("expected dictionary");
@@ -37,12 +38,12 @@ fn native_documents_keep_nested_lists_commas_and_quote_boundaries() {
 #[test]
 fn native_reader_reports_malformed_collections_and_trailing_values() {
     for (input, message) in [
-        ("(a {{b 'missing", "unterminated quoted string"),
-        ("(a }} b)", "unexpected closing delimiter"),
-        ("{{a 1 'a' 2}}", "duplicate"),
-        ("{{a,}}", "missing value"),
-        ("{{a 1}", "adjacent closing braces"),
-        ("(a) (b)", "trailing content"),
+        ("{{a, {{b: 'missing", "unterminated quoted string"),
+        ("{{a, } b}}", "adjacent closing braces"),
+        ("{{a: 1, 'a': 2}}", "duplicate"),
+        ("{{a:}}", "missing value"),
+        ("{{a: 1}", "adjacent closing braces"),
+        ("{{a}} {{b}}", "trailing content"),
     ] {
         let error = parse("rcrs", input.as_bytes()).unwrap_err();
         assert!(error.contains("byte") && error.contains(message), "{error}");
@@ -115,10 +116,10 @@ fn toml_preserves_order_exact_decimals_and_date_time_kinds() {
 
 #[test]
 fn equality_is_exact_and_order_independent_only_for_dictionaries() {
-    let left = parse("rcrs", b"{{a 1.00, b (2 3)}}").unwrap();
-    let right = parse("rcrs", b"{{b (2 3), a 100e-2}}").unwrap();
+    let left = parse("rcrs", b"{{a: 1.00, b: {{2, 3}}}}").unwrap();
+    let right = parse("rcrs", b"{{b: {{2, 3}}, a: 100e-2}}").unwrap();
     assert_eq!(left, right);
-    assert_ne!(left, parse("rcrs", b"{{b (3 2), a 1}}").unwrap());
+    assert_ne!(left, parse("rcrs", b"{{b: {{3, 2}}, a: 1}}").unwrap());
     assert_ne!(
         parse("rcrs", b"9007199254740992").unwrap(),
         parse("rcrs", b"9007199254740993").unwrap()
@@ -186,8 +187,8 @@ fn shell_strings_preserve_non_utf8_bytes_until_serialization() {
 fn decimal_string_selectors_use_the_container_type() {
     use rcrs::data::operations::operate;
 
-    let document = parse("rcrs", b"{{items ({{2 selected}}) 2 root}}").unwrap();
-    let path = parse("rcrs", b"(items '1' '2')").unwrap();
+    let document = parse("rcrs", b"{{items: {{ {{2: selected}} }}, 2: root}}").unwrap();
+    let path = parse("rcrs", b"{{items, '1', '2'}}").unwrap();
     let get = |selector, document| {
         operate(b"get", vec![selector, document], |_, _| unreachable!()).unwrap()
     };
@@ -273,4 +274,59 @@ fn converted_date_times_round_trip_with_toml_readers_and_writers() {
             document
         );
     }
+}
+
+#[test]
+fn legacy_empty_dictionary_and_versioned_documents_are_distinct() {
+    use rcrs::data::{encode_document, encode_pretty_document, parse_document};
+    let dictionary = Value::Dict(Vec::new());
+    let vector = Value::Vector(Vec::new());
+    assert_eq!(parse("rcrs-v1", b"{{}}").unwrap(), dictionary);
+    assert_eq!(parse("rcrs", b"{{:}}").unwrap(), dictionary);
+    assert_eq!(parse("rcrs", b"{{}}").unwrap(), vector);
+    assert!(
+        parse_document("rcrs", b"{{}}")
+            .unwrap_err()
+            .contains("ambiguous")
+    );
+    assert_eq!(parse_document("rcrs-v1", b"{{}}").unwrap(), dictionary);
+    assert_eq!(
+        parse_document("rcrs", b"# rcrs-data-format: 2\n{{}}").unwrap(),
+        vector
+    );
+    let legacy = parse("rcrs-v1", b"{{name demo children ({{}} (1 2))}}").unwrap();
+    for doc in [
+        encode_document("rcrs", &legacy).unwrap(),
+        encode_pretty_document(&legacy).unwrap(),
+    ] {
+        assert!(doc.starts_with("# rcrs-data-format: 2\n"));
+        assert_eq!(parse_document("rcrs", doc.as_bytes()).unwrap(), legacy);
+    }
+    assert_eq!(encode("rcrs", &dictionary).unwrap(), "{{:}}");
+    assert_eq!(encode("rcrs", &vector).unwrap(), "{{}}");
+    assert!(parse("rcrs", b"# rcrs-data-format: 1\n{{}}").is_err());
+    assert!(encode("rcrs-v1", &legacy).is_err());
+}
+
+#[test]
+fn native_documents_do_not_parse_executable_expressions() {
+    for bad in [
+        "{{,one}}",
+        "{{one,,two}}",
+        "{{one, key: value}}",
+        "{{key: value, orphan}}",
+        "{{`{touch marker}}}",
+        "{{$variable}}",
+        "{{*{command}}}",
+    ] {
+        assert!(parse("rcrs", bad.as_bytes()).is_err(), "{bad}");
+    }
+    assert_eq!(
+        parse("rcrs", b"{{'$variable', '`{touch marker}', '*{command}'}}").unwrap(),
+        Value::Vector(vec![
+            Value::String("$variable".into()),
+            Value::String("`{touch marker}".into()),
+            Value::String("*{command}".into())
+        ])
+    );
 }

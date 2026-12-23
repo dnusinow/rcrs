@@ -21,6 +21,7 @@ const USAGE: &str =
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
        rcrs --tutorial [beginner | experienced]
        rcrs --init
+       rcrs [--dialect=plan9port|rakitzis] --migrate-profile FILE
        rcrs --import-zsh-history FILE
        rcrs --help | --version";
 
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
 struct Options {
     dialect: Option<OsString>,
     check: bool,
+    migrate_profile: bool,
     analyze: bool,
     lsp: bool,
     structured_data: Option<bool>,
@@ -97,6 +99,12 @@ fn options<'a>(
                 return Err("--analyze requires one file".into());
             };
             opts.analyze = true;
+            return Ok((opts, std::slice::from_ref(file)));
+        } else if arg == "--migrate-profile" {
+            let [file] = rest else {
+                return Err("--migrate-profile requires one file".into());
+            };
+            opts.migrate_profile = true;
             return Ok((opts, std::slice::from_ref(file)));
         } else if arg == "--check" {
             let [name] = rest else {
@@ -197,6 +205,34 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         Some(name) if name == "rakitzis" => Dialect::Rakitzis,
         Some(name) => return Err((2, format!("unknown dialect {}", name.to_string_lossy()))),
     };
+
+    if opts.migrate_profile {
+        if opts.check
+            || opts.analyze
+            || opts.lsp
+            || opts.clean
+            || opts.structured_data.is_some()
+            || opts.interactive.is_some()
+            || opts.command.is_some()
+            || !opts.flags.is_empty()
+        {
+            return Err((
+                2,
+                "--migrate-profile accepts only the dialect option".into(),
+            ));
+        }
+        let path = Path::new(&operands[0]);
+        let source = config::read_source(path)
+            .map_err(|error| (1, format!("{}: {error}", path.display())))?
+            .ok_or_else(|| (1, format!("{}: profile does not exist", path.display())))?;
+        let converted = config::migrate_profile(&source, dialect)
+            .map_err(|error| (1, format!("{}: {error}", path.display())))?;
+        io::stdout()
+            .lock()
+            .write_all(&converted)
+            .map_err(|error| (1, error.to_string()))?;
+        return Ok(0);
+    }
 
     let structured_data = opts
         .structured_data

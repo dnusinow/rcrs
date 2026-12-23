@@ -106,16 +106,20 @@ fn write_value(
         }),
         Value::Vector(values) => {
             let (open, close, separator) = if format.native() {
-                ('(', ')', ' ')
+                ("{{", "}}", ',')
             } else {
-                ('[', ']', ',')
+                ("[", "]", ',')
             };
-            output.push(open);
+            output.push_str(open);
             for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    output.push(separator);
+                    if format == Format::Native {
+                        output.push(' ');
+                    }
+                }
                 if format == Format::NativePretty {
                     indent(output, depth + 1);
-                } else if index != 0 {
-                    output.push(separator);
                 }
                 let path = format!("{path}[{}]", index + 1);
                 write_value(output, value, format, &path, depth + 1)?;
@@ -123,27 +127,34 @@ fn write_value(
             if format == Format::NativePretty && !values.is_empty() {
                 indent(output, depth);
             }
-            output.push(close);
+            output.push_str(close);
         }
         Value::Dict(entries) => {
             let (open, close, separator) = if format.native() {
-                ("{{", "}}", ' ')
+                ("{{", "}}", ',')
             } else {
                 ("{", "}", ',')
             };
             output.push_str(open);
+            if format.native() && entries.is_empty() {
+                output.push(':');
+            }
             for (index, (key, value)) in entries.iter().enumerate() {
+                if index != 0 {
+                    output.push(separator);
+                    if format == Format::Native {
+                        output.push(' ');
+                    }
+                }
                 if format == Format::NativePretty {
                     indent(output, depth + 1);
-                } else if index != 0 {
-                    output.push(separator);
                 }
                 match format {
                     Format::Toml => output.push_str(&toml_edit::Key::new(key).display_repr()),
                     _ => write_string(output, key, format)?,
                 }
                 output.push_str(match format {
-                    Format::Native | Format::NativePretty => " ",
+                    Format::Native | Format::NativePretty => ": ",
                     Format::Toml => " = ",
                     Format::Json => ":",
                     Format::Yaml => ": ",

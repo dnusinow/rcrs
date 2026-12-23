@@ -980,8 +980,8 @@ impl Shell {
     fn emit_document(&mut self, format: Option<&str>, argument: &Argument) -> Result<(), Error> {
         let value = operations::as_value(argument).map_err(Error::runtime)?;
         let document = match format {
-            Some(format) => crate::data::encode(format, &value),
-            None => crate::data::encode_pretty(&value),
+            Some(format) => crate::data::encode_document(format, &value),
+            None => crate::data::encode_pretty_document(&value),
         }
         .map_err(Error::runtime)?;
         let mut stdout = io::stdout().lock();

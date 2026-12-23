@@ -82,7 +82,7 @@ fn emit_defaults_to_native_format_and_supports_stdout_capture() {
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(
             output.stdout,
-            b"<('a'>\n<'b'>\n<'c')>\n[\"a\",\"b\",\"c\"]\n<('two words')\n>\n"
+            b"<#>\n<rcrs-data-format:>\n<2>\n<{{'a',>\n<'b',>\n<'c'}}>\n[\"a\",\"b\",\"c\"]\n<# rcrs-data-format: 2\n{{'two words'}}\n>\n"
         );
     }
 }
@@ -121,7 +121,7 @@ emit $doc | cat"#,
         assert!(output.stderr.is_empty(), "{output:?}");
         assert_eq!(
             output.stdout,
-            b"hello\nthere\ninline\ncallable\n{{'answer' '42'}}\n"
+            b"hello\nthere\ninline\ncallable\n# rcrs-data-format: 2\n{{'answer': '42'}}\n"
         );
     }
 }
@@ -293,7 +293,7 @@ cfg |> get absent 'backup' |> emit
 cfg |> get cert 'backup' |> emit"#,
     );
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"443\n'backup'\nnull\n");
+    assert_eq!(output.stdout, b"# rcrs-data-format: 2\n443\n# rcrs-data-format: 2\n'backup'\n# rcrs-data-format: 2\nnull\n");
 }
 
 #[test]
@@ -436,12 +436,13 @@ emit json $____hiddenvar
 fn native_output_uses_new_delimiters_and_keeps_scalar_types() {
     let output = shell(
         r#"parse json '[{"name":"80","value":80,"active":true,"none":null}]' |> emit
-parse rcrs '({{name "a" value 80 active true none null}},)' |> emit json"#,
+parse rcrs '{{{{name: "a", value: 80, active: true, none: null}},}}' |> emit json"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        br#"({{'name' '80' 'value' 80 'active' true 'none' null}})
+        br#"# rcrs-data-format: 2
+{{{{'name': '80', 'value': 80, 'active': true, 'none': null}}}}
 [{"name":"\"a\"","value":80,"active":true,"none":null}]
 "#,
     );
@@ -692,16 +693,17 @@ fn prompt_runs_automatically_only_in_classic_rakitzis() {
 
 #[test]
 fn emit_pretty_formats_native_data_and_can_be_read_back() {
-    let output = shell("parse rcrs '{{list (1, true, ''a''''b'') empty {{}}}}' |> emit --pretty");
+    let output =
+        shell("parse rcrs '{{list: {{1, true, ''a''''b''}}, empty: {{:}}}}' |> emit --pretty");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
-        b"{{\n  'list' (\n    1\n    true\n    'a''b'\n  )\n  'empty' {{}}\n}}\n"
+        b"# rcrs-data-format: 2\n{{\n  'list': {{\n    1,\n    true,\n    'a''b'\n  }},\n  'empty': {{:}}\n}}\n"
     );
     let data = rcrs::data::parse("rcrs", &output.stdout).unwrap();
     assert_eq!(
         rcrs::data::encode("rcrs", &data).unwrap(),
-        "{{'list' (1 true 'a''b') 'empty' {{}}}}"
+        "{{'list': {{1, true, 'a''b'}}, 'empty': {{:}}}}"
     );
 }
 

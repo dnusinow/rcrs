@@ -2895,7 +2895,7 @@ mod tests {
     fn nonregular_profile_and_failed_save_retain_accepted_preferences() {
         let mut fixture = Fixture::new();
         let mut prefs =
-            fixture.initialize("config preferences {{ version 1 'appearance.color' ansi16 }}\n");
+            fixture.initialize("config preferences {{ version: 2, 'appearance.color': ansi16 }}\n");
         let mut independent = Fixture::new();
         let mut independent_prefs = independent.initialize("");
         let original = fs::read(fixture.path()).unwrap();
@@ -2936,7 +2936,7 @@ mod tests {
         assert!(!prefs.valid_revision());
 
         fs::remove_file(fixture.path()).unwrap();
-        fixture.write("config preferences {{ version 1 'appearance.color' truecolor }}\n");
+        fixture.write("config preferences {{ version: 2, 'appearance.color': truecolor }}\n");
         fixture.refresh(&mut prefs).unwrap();
         independent.refresh(&mut independent_prefs).unwrap();
         assert_eq!(prefs.color_policy(), "truecolor");
@@ -3459,7 +3459,8 @@ mod tests {
             .shell
             .run(b"fn baseline { yield {{}} }; rcrs_picker_provider=baseline")
             .unwrap();
-        let mut prefs = fixture.initialize("config preferences {{ 'picker.provider' 'future' }}\n");
+        let mut prefs = fixture
+            .initialize("config preferences {{ version: 2, 'picker.provider': 'future' }}\n");
         let row = |fixture: &Fixture, prefs: &Preferences| {
             prefs
                 .rows(&fixture.shell, &fixture.themes, &fixture.completions)
@@ -3513,7 +3514,7 @@ mod tests {
         let editor = fixture.directory.join("future-editor");
         let command = words_value(&[editor.clone().into_os_string(), "{file}".into()]);
         let profile = format!(
-            "config preferences {{{{ 'editor.external-command' {} }}}}\n",
+            "config preferences {{{{ version: 2, 'editor.external-command': {} }}}}\n",
             rcrs::data::encode("rcrs", &command).unwrap()
         );
         let mut prefs = fixture.initialize(&profile);
@@ -3672,12 +3673,12 @@ mod tests {
             .shell
             .set_variable_arguments(b"rcrs_keymap", Some(Vec::new()));
         let mut prefs = fixture.initialize(
-            "config preferences {{\n 'editor.keymap' 'vi'\n 'completion.matching' 'smart'\n}}\n",
+            "config preferences {{\n version: 2,\n 'editor.keymap': 'vi',\n 'completion.matching': 'smart'\n}}\n",
         );
         assert_eq!(fixture.shell.variable(b"rcrs_keymap").unwrap(), ["vi"]);
         assert!(fixture.completions.smart_matching());
         fixture.shell.run(b"rcrs_keymap=emacs").unwrap();
-        fixture.write("config preferences {{\n 'editor.keymap' 'vi'\n}}\n");
+        fixture.write("config preferences {{\n version: 2,\n 'editor.keymap': 'vi'\n}}\n");
         fixture.refresh(&mut prefs).unwrap();
         assert_eq!(prefs.states["editor.keymap"].local, Some(string("emacs")));
         assert!(!fixture.completions.smart_matching());
@@ -3694,14 +3695,14 @@ mod tests {
     fn invalid_revision_retains_previous_values_and_pending_theme_recovers() {
         let mut fixture = Fixture::new();
         let mut prefs = fixture.initialize(
-            "config preferences {{\n 'appearance.theme' 'custom'\n 'history.private' true\n}}\n",
+            "config preferences {{\n version: 2,\n 'appearance.theme': 'custom',\n 'history.private': true\n}}\n",
         );
         assert_eq!(fixture.themes.active_name(), "workbench");
         assert_eq!(
             fixture.shell.variable(b"rcrs_history_private").unwrap(),
             ["1"]
         );
-        fixture.write("config preferences {{\n 'appearance.theme' 'starship'\n 'history.private' 'invalid'\n}}\n");
+        fixture.write("config preferences {{\n version: 2,\n 'appearance.theme': 'starship',\n 'history.private': 'invalid'\n}}\n");
         assert!(fixture.refresh(&mut prefs).is_err());
         assert_eq!(fixture.themes.active_name(), "workbench");
         assert_eq!(
@@ -3709,7 +3710,7 @@ mod tests {
             ["1"]
         );
         fixture.write(
-            "config preferences {{\n 'appearance.theme' 'custom'\n 'history.private' false\n}}\n",
+            "config preferences {{\n version: 2,\n 'appearance.theme': 'custom',\n 'history.private': false\n}}\n",
         );
         fixture
             .themes
@@ -3734,7 +3735,7 @@ mod tests {
             )
             .unwrap();
         assert!(fixture.shell.autocd_enabled());
-        fixture.write("# comment without final newline\nconfig preferences {{\n 'navigation.autocd' false\n}}\n");
+        fixture.write("# comment without final newline\nconfig preferences {{\n version: 2,\n 'navigation.autocd': false\n}}\n");
         assert!(
             fixture
                 .edit(
@@ -3849,8 +3850,9 @@ mod tests {
     #[test]
     fn custom_routes_discover_direct_overrides_and_pending_frontends() {
         let mut fixture = Fixture::new();
-        let mut prefs = fixture
-            .initialize("config preferences {{ 'menu.route.picker.custom.context' 'future' }}\n");
+        let mut prefs = fixture.initialize(
+            "config preferences {{ version: 2, 'menu.route.picker.custom.context': 'future' }}\n",
+        );
         assert!(prefs.route_ids().any(|id| id == CUSTOM_ROUTE));
         assert_eq!(
             fixture.menus.borrow().resolve("picker.custom.context").name,
@@ -3880,7 +3882,9 @@ mod tests {
         assert_ne!(fixture.menus.borrow().route_generation(), generation);
         fixture.refresh(&mut prefs).unwrap();
         assert_eq!(prefs.states[CUSTOM_ROUTE].local, Some(inherit()));
-        fixture.write("config preferences {{ 'menu.route.picker.custom.context' 'stock' }}\n");
+        fixture.write(
+            "config preferences {{ version: 2, 'menu.route.picker.custom.context': 'stock' }}\n",
+        );
         fixture.refresh(&mut prefs).unwrap();
         assert_eq!(
             fixture
@@ -3987,7 +3991,9 @@ mod tests {
     fn route_and_scalar_batch_conflict_preserves_every_runtime_value() {
         let mut fixture = Fixture::new();
         let mut prefs = fixture.initialize("");
-        fixture.write("config preferences {{ 'menu.route.completion.argument' 'stock' }}\n");
+        fixture.write(
+            "config preferences {{ version: 2, 'menu.route.completion.argument': 'stock' }}\n",
+        );
         let result = fixture.edit(
             &mut prefs,
             PreferenceEdit::Batch(vec![
