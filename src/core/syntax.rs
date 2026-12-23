@@ -667,6 +667,7 @@ pub(crate) enum Command {
     While(Box<Command>, Box<Command>),
     Switch(Word, Vec<Command>),
     Function(Vec<Word>, Option<Box<Command>>, Range<usize>),
+    NameFunction(Word, Word, Range<usize>),
     Match(Word, Vec<Word>),
     And(Box<Command>, Box<Command>),
     Or(Box<Command>, Box<Command>),
@@ -793,6 +794,13 @@ pub fn last_argument(source: &str, dialect: Dialect, structured_data: bool) -> O
                     None
                 }
             }),
+            Command::NameFunction(_, value, _) => {
+                if let WordKind::ResultGroup(producer) = &value.kind {
+                    argument(producer)
+                } else {
+                    None
+                }
+            }
             Command::Redirect(body, _)
             | Command::Not(body)
             | Command::Subshell(body)
@@ -884,6 +892,13 @@ fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>)
                 None
             };
             producer.or_else(|| body.as_deref().and_then(visit))
+        }
+        Command::NameFunction(_, value, _) => {
+            if let WordKind::ResultGroup(producer) = &value.kind {
+                visit(producer)
+            } else {
+                None
+            }
         }
         Command::Redirect(body, _)
         | Command::IfNot(body)
@@ -1519,6 +1534,18 @@ impl Parser<'_> {
             {
                 names.push(self.word()?);
             }
+            if self.structured_data && !self.legacy_collections && self.take(Op::Eq) {
+                if names.len() != 1 {
+                    return Err(self.error("fn assignment requires one name"));
+                }
+                let name = names.pop().unwrap();
+                let value = self.assignment_value()?;
+                return Ok(Command::NameFunction(
+                    name,
+                    value,
+                    start..self.tokens[self.index - 1].span.end,
+                ));
+            }
             let body = if self.take(Op::LeftBrace) {
                 Some(Box::new(self.list(Some(Op::RightBrace))?))
             } else {
@@ -1550,21 +1577,7 @@ impl Parser<'_> {
 
     fn simple_prefix(&mut self, first: Word) -> Result<Command, Error> {
         if self.take(Op::Eq) {
-            let value = if self.structured_data
-                && !self.legacy_collections
-                && !self.at_collection()
-                && self.peek() == Some(&TokenKind::Op(Op::LeftBrace))
-            {
-                let start = self.span().start;
-                self.take(Op::LeftBrace);
-                let command = self.list(Some(Op::RightBrace))?;
-                Word {
-                    span: start..self.tokens[self.index - 1].span.end,
-                    kind: WordKind::ResultGroup(Box::new(command)),
-                }
-            } else {
-                self.word()?
-            };
+            let value = self.assignment_value()?;
             let body = if self.at_end() {
                 None
             } else {
@@ -1600,6 +1613,24 @@ impl Parser<'_> {
             }
         }
         Ok(Command::Simple(words, redirects))
+    }
+
+    fn assignment_value(&mut self) -> Result<Word, Error> {
+        if self.structured_data
+            && !self.legacy_collections
+            && !self.at_collection()
+            && self.peek() == Some(&TokenKind::Op(Op::LeftBrace))
+        {
+            let start = self.span().start;
+            self.take(Op::LeftBrace);
+            let command = self.list(Some(Op::RightBrace))?;
+            Ok(Word {
+                span: start..self.tokens[self.index - 1].span.end,
+                kind: WordKind::ResultGroup(Box::new(command)),
+            })
+        } else {
+            self.word()
+        }
     }
 
     fn at_lambda(&self) -> bool {

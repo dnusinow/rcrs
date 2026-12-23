@@ -101,3 +101,18 @@ fn analysis_walks_result_groups_and_chained_path_components() {
     assert!(names.contains(&"inner"), "{result:?}");
     assert!(names.contains(&"nested"), "{result:?}");
 }
+
+#[test]
+fn analysis_indexes_callable_conversion_as_a_named_function() {
+    let source = b"callback=lam{ echo body }; fn callback=$callback; callback";
+    for dialect in ["--dialect=plan9port", "--dialect=rakitzis"] {
+        let (status, result) = analyze(&[dialect], source);
+        assert_eq!(status, 0, "{result:?}");
+        let symbols = result["symbols"].as_array().unwrap();
+        assert_eq!(symbols.len(), 2, "{result:?}");
+        assert_eq!(symbols[0]["name"], "callback");
+        assert_eq!(symbols[0]["kind"], "variable");
+        assert_eq!(symbols[1]["name"], "callback");
+        assert_eq!(symbols[1]["kind"], "function");
+    }
+}

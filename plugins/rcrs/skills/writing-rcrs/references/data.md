@@ -37,7 +37,9 @@ Use `read json settings.json` directly when a file is the source.
 ```rc
 fn active { get enabled $1 }
 fn display_name { get name $1 }
-read json - |> filter $active |> map $display_name |> emit json
+active_ref={ref active}
+name_ref={ref display_name}
+read json - |> filter $active_ref |> map $name_ref |> emit json
 ```
 
 For input `[{"enabled":true,"name":"North Coast"}]` this prints

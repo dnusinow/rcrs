@@ -111,7 +111,7 @@ fn flat_word_lists_and_callables_run_as_commands_in_byte_pipes() {
 $command there | cat
 (printf '%s\n' inline) | cat
 fn say { echo callable }
-$say | cat
+say | cat
 doc={{answer: '42'}}
 emit $doc | cat"#,
             )
@@ -179,14 +179,15 @@ theme preview nested
 fn higher_order_operations_use_named_and_anonymous_callables() {
     let output = shell(
         r#"fn score { get score $1 }
-fn scores { map $score $1 |> emit json }
+score_ref={ref score}
+fn scores { map $score_ref $1 |> emit json }
 fn group { group-by lam{ get team $1 } $1 |> keys |> emit json }
 fn copies { reduce lam{ conj $1 $2 } {{}} $1 |> emit json }
 fn revise { update $1 {{1, team}} lam{ yield z } |> get {{1, team}} |> emit json }
 fn items { parse json '[{"team":"b","score":1e27},{"team":"a","score":-2},{"team":"a","score":1.25}]' }
-items |> sort-by $score |> group
-items |> sort-by $score |> scores
-items |> sort-by $score |> copies
+items |> sort-by $score_ref |> group
+items |> sort-by $score_ref |> scores
+items |> sort-by $score_ref |> copies
 items |> revise"#,
     );
     assert!(output.status.success(), "{output:?}");
@@ -599,12 +600,19 @@ fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() 
             .unwrap();
         assert!(native.status.success(), "{dialect}: {native:?}");
         assert_eq!(native.stdout, b"<a b><c><a><b:c>");
-        for source in [
-            "nl=x",
-            "for (cr in x) true",
-            "fn tab { true }",
-            "printf %s $nul",
-        ] {
+        let independent = Command::new(binary)
+            .args([
+                "--structured-data",
+                "--dialect",
+                dialect,
+                "-c",
+                "fn tab { printf name }; tab; printf %s $tab",
+            ])
+            .output()
+            .unwrap();
+        assert!(independent.status.success(), "{dialect}: {independent:?}");
+        assert_eq!(independent.stdout, b"name\t");
+        for source in ["nl=x", "for (cr in x) true", "tab=x", "printf %s $nul"] {
             let rejected = Command::new(binary)
                 .args(["--structured-data", "--dialect", dialect, "-c", source])
                 .output()
@@ -1046,7 +1054,8 @@ fn projection_failures_launch_no_process_and_preserve_explicit_nul_words() {
     let _cleanup = Cleanup(directory.clone());
     let source = r#"
 fn f { yield callable }
-args={{safe, $f}}
+f_ref={ref f}
+args={{safe, $f_ref}}
 /usr/bin/touch closure-marker $args || echo rejected
 words=*_{parse json '"a\u0000b"'}
 emit json {{$words}}
@@ -1344,6 +1353,121 @@ inspect {{a, b}}
             stderr.matches("cannot traverse null").count(),
             3,
             "{dialect}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn function_and_variable_names_coexist() {
+    let source = r#"fn greet { printf 'Hello %s\n' $1 }
+greet=Alice
+greet Bob
+printf '%s\n' $greet
+greet=temporary greet Carol
+fn greet
+printf '%s\n' $greet
+greet=lam{ printf 'lambda %s\n' $1 }
+$greet Dave
+greet nobody || printf 'missing named function\n'
+fn greet { printf 'named %s\n' $1 }
+greet Erin
+$greet Frank"#;
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"Hello Bob\nAlice\nHello Carol\nAlice\nlambda Dave\nmissing named function\nnamed Erin\nlambda Frank\n", "{dialect}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn closure_scope_and_reference_lifetime() {
+    let source = r#"name=Alice
+callback=lam{ printf '%s\n' $name; name=local }
+name=Bob
+fn greet=$callback
+$callback
+greet
+name=Carol
+$callback
+r={ref greet}
+fn greet { printf 'new %s\n' $name }
+name=David
+$r
+greet
+fn greet
+name=Eve
+$r
+fn greet=$r
+greet
+fn greet=(one two) || printf 'invalid\n'
+greet
+fn greet={ref missing} || printf 'missing\n'
+greet
+name=outside
+fn read-name { printf 'original %s\n' $name }
+caller=lam{ read-name; name=inside; read-name }
+fn read-name { printf 'updated %s\n' $name }
+name=later
+$caller
+$caller
+printf '%s\n' $name
+factory=lam{ local=$1; yield lam{ printf '%s %s\n' $local $1 } }
+nested={$factory captured}
+$nested argument
+fn positional {
+    local=$1; $callback inner
+    printf 'restored %s %s\n' $local $1
+}
+positional outer
+"#;
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"Alice\nBob\nAlice\nDavid\nnew local\nEve\nlocal\ninvalid\nlocal\nmissing\nlocal\nupdated outside\nupdated inside\nupdated outside\nupdated inside\nlater\ncaptured argument\nAlice\nrestored outer outer\n", "{dialect}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn callable_naming_exports_ordinary_body_with_dynamic_scope() {
+    for (dialect, output) in native_dialects(
+        r#"name=Alice
+callback=lam{ printf '%s\n' $name }
+name=Bob
+fn greet=$callback
+$callback
+greet
+name=Carol
+$0 -c greet"#,
+    ) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout, b"Alice\nBob\nCarol\n",
+            "{dialect}: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn lambda_process_effects_reach_current_shell() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let directory = std::env::temp_dir().canonicalize().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args([
+                "--structured-data",
+                "--dialect",
+                dialect,
+                "-c",
+                "changer=lam{ cd $1 }; $changer $1; /bin/pwd",
+            ])
+            .arg(&directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        let path = directory.canonicalize().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            path.to_str().unwrap()
         );
     }
 }

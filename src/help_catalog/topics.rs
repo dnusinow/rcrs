@@ -362,8 +362,11 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "functions",
         "Define a shell function and call it by name.",
-        "fn binds a function under a command name. Inside the body, $1 and subsequent numbers read positional arguments and $* reads them all. In rcrs, lam{...} constructs an anonymous function value.",
-        &["fn greet {echo 'hello, '^$1}; greet world"],
+        "fn binds a function under a command name independent of variable bindings. Inside the body, $1 and subsequent numbers read positional arguments and $* reads them all. In rcrs, lam{...} captures variable values and is called through a variable expansion. ref NAME returns a reference to a named function. fn NAME=VALUE creates a dynamically scoped named function from a callable body.",
+        &[
+            "fn greet {echo 'hello, '^$1}; greet world",
+            "name=Alice; callback=lam{ echo $name }; name=Bob; fn greet=$callback; $callback; greet",
+        ],
         "fn lambda lam user definition call positional arguments",
         &[("syntax", "command-substitution"), ("command", "return")],
         false,

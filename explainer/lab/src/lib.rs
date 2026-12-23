@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use serde_json::{Value, json};
 
-// The parser names this type in its AST. It does not construct it. The native
-// evaluator introduces actual values, and this crate stops at syntax.
+// Preserve typed-scalar recognition in the shared parser without bringing
+// the evaluator's data representation into the syntax-only lab.
 mod data {
     #[derive(Clone, Debug)]
     pub struct Value;
@@ -13,6 +13,25 @@ mod data {
     // preferences profile. The browser only analyzes ordinary shell source.
     pub fn native_dictionary_prefix(_bytes: &[u8]) -> Result<(Vec<()>, usize), String> {
         Err("configuration profiles are unavailable in the browser lab".into())
+    }
+
+    pub fn native_dictionary_prefix_versioned(
+        _bytes: &[u8],
+    ) -> Result<(Vec<()>, usize, bool), String> {
+        Err("configuration profiles are unavailable in the browser lab".into())
+    }
+
+    pub fn typed_scalar(token: &str) -> Option<Value> {
+        match token {
+            "null" | "true" | "false" => Some(Value),
+            _ if matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+                && !token.bytes().any(|byte| byte.is_ascii_whitespace())
+                && serde_json::from_str::<serde_json::Number>(token).is_ok() =>
+            {
+                Some(Value)
+            }
+            _ => None,
+        }
     }
 }
 

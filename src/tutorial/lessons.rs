@@ -158,8 +158,8 @@ const EXPERIENCED: &[Lesson] = &[
     Lesson {
         title: "Return a value from a function",
         concept: "A function can return structured data through yield.",
-        walkthrough: "A function can print through stdout and can also supply a typed result with yield. A data pipe forwards that result. count accepts a list and reports how many items it contains. An ordinary external byte pipeline reads stdout.",
-        example: "fn choices { yield {{oak, pine, elm}} }\nchoices |> count |> emit json",
+        walkthrough: "A function can print through stdout and can also supply a typed result with yield. A data pipe forwards that result. count accepts a list and reports how many items it contains. An ordinary external byte pipeline reads stdout. In native mode, lam{...} captures visible variable values. Invoke a lambda through its variable expansion, or use fn NAME=VALUE to install its body as a dynamically scoped named function. ref NAME obtains a first-class reference to a named function.",
+        example: "fn choices { yield {{oak, pine, elm}} }\nchoices |> count |> emit json\nname=Alice; callback=lam{ echo $name }; name=Bob; fn greet=$callback; $callback; greet",
         goal: "Define a function that yields a list of two colors. Call it and use a data pipe to print the count as JSON.",
         hint: "Put yield {{red, blue}} in the function body. Pipe the function call to count and then emit json.",
         solution: "fn colors { yield {{red, blue}} }; colors |> count |> emit json",

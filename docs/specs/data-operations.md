@@ -45,33 +45,50 @@ formatter=lam{
 }
 
 greet Sam
-formatter Sam
 $formatter Sam
-alias=$greet
+alias={ref greet}
 $alias Sam
 ```
 
-`fn NAME { ... }` keeps rc's definition syntax, positional parameters, and
-ordinary call behavior. With structured data enabled, it places a callable
-in the same global namespace as other bindings. For an unshadowed global
-binding, `$greet` yields the function object from `fn greet { ... }`.
-Redefining a global name replaces its value. An alias that already holds the
-original function keeps it. `fn NAME` removes a callable binding. In classic mode, use the selected rc dialect's existing namespace rules.
+Named functions and variables have separate namespaces. `fn NAME { ... }`
+defines a dynamically scoped function. `fn NAME` removes only the named
+function. The variables available to a named function are those active
+when it is called. `ref NAME` obtains a first-class reference to the current
+named definition, which remains callable after that name is redefined or
+removed.
 
 `lam{ ... }` constructs an anonymous function without running its body.
 Recognize unquoted `lam` in a value position when the opening brace is
 adjacent. With a space, `f=lam { ... }` continues to be a scoped assignment.
 In `--rc-compat`, both spacings use classic rc rules. Bind a callable with
 ordinary `=`, pass it as one argument, or return it with `yield`. Call a
-bound function by its name or by expansion. Ordinary builtin and path
-lookup still apply to names bound to other values.
+variable-held callable through its expansion, for example `$formatter Sam`.
+A bare command name follows ordinary named-function, builtin, and executable
+lookup.
 
 Lambdas capture the variable bindings visible at construction by value.
 Each invocation has fresh local bindings and gets its own
 `$1`, `$2`, and `$*`. Nested lambdas can capture those local bindings.
-Named `fn` functions retain their ordinary rc scope behavior. Lambda bodies
-run in the current evaluator when called directly, so process effects such
+Bare named commands resolve at invocation time, and a named function called
+by a lambda sees the lambda's active variable bindings.
+Lambda bodies run in the current evaluator when called directly, so process effects such
 as stdout or a directory change follow the ordinary call context.
+
+Use `fn NAME=VALUE` to install a fresh named definition from exactly one
+callable, with dynamic variable scope.
+
+```rc
+name=Alice
+callback=lam{ printf '%s\n' $name }
+name=Bob
+fn greet=$callback
+$callback   # Alice
+greet       # Bob
+$0 -c greet # Bob
+```
+
+The original lambda retains its captured bindings. An invalid conversion
+leaves the previous named definition in place.
 
 A callable is an evaluator value. It can cross a function boundary and
 be carried in a vector or dictionary. Explicit serialization or Unix argv
@@ -120,8 +137,10 @@ spelling `producer |>out cat` also means a byte pipe and a redirect.
 ```rc
 read json settings.json |> decode-settings
 read json settings.json |> get (server port) |> emit json
-load-documents |> map $decode-settings
-load-servers |> filter $enabled
+decoder={ref decode-settings}
+predicate={ref enabled}
+load-documents |> map $decoder
+load-servers |> filter $predicate
 ```
 
 Stage stdout and stderr follow ordinary shell rules, including explicit
@@ -263,8 +282,9 @@ as lookup and editing.
 | `sort-by FUNCTION VECTOR` | Compute one key per item, in input order. Sort stably on homogeneous string or finite number keys. |
 | `group-by FUNCTION VECTOR` | Require a string key per item and return a dictionary of vectors in first-seen order. |
 
-The collection operations take a callable value. Pass a named function as
-`$name`, a bound lambda as `$variable`, or an inline `lam{ ... }`.
+The collection operations take a callable value. Bind a named reference
+using `callback={ref name}` and pass `$callback`. You can also pass a bound
+lambda as `$variable` or an inline `lam{ ... }`.
 All three use the same invocation and result rules. Each callback must
 succeed and return one value. An error stops the operation. Earlier callback
 side effects still take place.

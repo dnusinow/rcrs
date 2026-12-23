@@ -473,12 +473,10 @@ impl Shell {
 
     pub fn functions(&self) -> impl Iterator<Item = &[u8]> {
         let legacy = self.functions.keys().filter(|_| !self.structured_data());
-        let typed = self.structured.iter().flat_map(|state| {
-            state
-                .bindings
-                .keys()
-                .filter(|name| state.callable_name(name).is_some())
-        });
+        let typed = self
+            .structured
+            .iter()
+            .flat_map(|state| state.named_functions.keys());
         legacy.chain(typed).map(Vec::as_slice)
     }
 
@@ -1184,9 +1182,6 @@ impl Shell {
                 if names.is_empty() || names.iter().any(Vec::is_empty) {
                     return Err(Error::runtime("null function name"));
                 }
-                for name in &names {
-                    self.check_writable(name)?;
-                }
                 for name in names {
                     self.invalid_functions.remove(&name);
                     if let Some(body) = body {
@@ -1205,6 +1200,13 @@ impl Shell {
                 if self.dialect == Dialect::Rakitzis {
                     self.set_status(0);
                 }
+            }
+            Command::NameFunction(name, value, _) => {
+                let name = self.name(name)?;
+                if name.is_empty() {
+                    return Err(Error::runtime("null function name"));
+                }
+                self.name_callable(name, value)?;
             }
             Command::Match(subject, patterns) => {
                 let values = self.arguments(std::slice::from_ref(subject))?;
@@ -2301,7 +2303,14 @@ impl Shell {
                     || self.structured_data()
                         && (matches!(
                             name.as_slice(),
-                            b"data" | b"emit" | b"yield" | b"pushd" | b"popd" | b"dirs" | b"set"
+                            b"data"
+                                | b"emit"
+                                | b"yield"
+                                | b"ref"
+                                | b"pushd"
+                                | b"popd"
+                                | b"dirs"
+                                | b"set"
                         ) || crate::data::operations::is_operation(name))
                     || matches!(
                         name.as_slice(),

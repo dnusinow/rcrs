@@ -86,6 +86,12 @@ fn write_command(output: &mut String, source: &[u8], command: &Command, depth: u
         Command::Function(names, body, _) => {
             ("Function", names, body.as_deref().into_iter().collect())
         }
+        Command::NameFunction(name, value, _) => {
+            let _ = writeln!(output, "{indent}NameFunction");
+            write_word(output, source, name, nested);
+            write_word(output, source, value, nested);
+            return;
+        }
         Command::Match(word, patterns) => {
             let _ = writeln!(output, "{indent}Match");
             write_word(output, source, word, nested);
@@ -125,6 +131,7 @@ fn write_word(output: &mut String, source: &[u8], word: &Word, depth: usize) {
         WordKind::Variable(..) => "Variable",
         WordKind::Substitute(..) => "Substitute",
         WordKind::ProcessSubstitute(..) => "ProcessSubstitute",
+        WordKind::ResultGroup(..) => "ResultGroup",
     };
     let text = String::from_utf8_lossy(&source[word.span.clone()]);
     let spelling = abbreviated(&text);

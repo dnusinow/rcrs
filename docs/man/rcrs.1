@@ -207,6 +207,21 @@ fn greet { echo hello $1 }
 greet world
 .fi
 .PP
+In native mode, function names and variable names occupy separate
+namespaces. A lambda captures variable values. A named function reads
+the bindings active when called. Use ref NAME to obtain a callable
+reference, or fn NAME=VALUE to name a fresh dynamically scoped callable.
+.PP
+.nf
+name=Alice
+callback=lam{ echo $name }
+name=Bob
+fn greet=$callback
+$callback       # Alice
+greet           # Bob
+$0 -c greet     # Bob
+.fi
+.PP
 Read a structured document and select a field:
 .PP
 .nf

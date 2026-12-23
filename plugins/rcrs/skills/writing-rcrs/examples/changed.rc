@@ -30,4 +30,5 @@ fn deliver {
     exec $1 $2
 }
 
-read json - |> filter $selected |> map lam{ get path $1 } |> deliver $1
+selected_ref={ref selected}
+read json - |> filter $selected_ref |> map lam{ get path $1 } |> deliver $1

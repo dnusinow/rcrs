@@ -384,8 +384,11 @@ read json settings.json |> get {{server, ports}} |> emit json
 
 `|>` passes a structured result as the last argument of the next command.
 Use `producer | >out cat` for a byte pipe followed by an output redirect.
-Use `lam{ ... }` for an anonymous function with ordinary rc positional
-parameters.
+Use `lam{ ... }` for an anonymous function that captures variable values.
+Call a lambda stored in a variable as `$callback ARG`. Named functions
+use dynamic scope and have their own namespace. Obtain a reference with
+`callback={ref name}`, or define a dynamically scoped named function from
+a callable body with `fn name=$callback`.
 Use `emit` to write a value to stdout. It defaults to the native `rcrs`
 format, and `read`, `parse`, and `emit` also support JSON, YAML, and TOML.
 Use `emit --pretty $cfg` for indented native data, or

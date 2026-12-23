@@ -344,6 +344,12 @@ impl Formatter {
                     self.group(body);
                 }
             }
+            Command::NameFunction(name, value, _) => {
+                self.append(b"fn ");
+                self.word(name);
+                self.append(b"=");
+                self.word(value);
+            }
             Command::Match(value, patterns) => {
                 self.append(b"~ ");
                 self.word(value);

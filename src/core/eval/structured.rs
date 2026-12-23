@@ -128,7 +128,7 @@ pub(super) struct Structured {
     pub(super) bindings: HashMap<Bytes, Binding>,
     functions: HashMap<u64, Rc<Callable>>,
     next_function: u64,
-    command_globals: Vec<HashMap<Bytes, u64>>,
+    pub(super) named_functions: HashMap<Bytes, u64>,
     interactive: bool,
     result: Option<(Value, Option<String>)>,
     hook: Option<TypedHandler>,
@@ -154,13 +154,10 @@ struct Callable {
 
 impl Structured {
     pub(super) fn callable_name(&self, name: &[u8]) -> Option<u64> {
-        match self.bindings.get(name)?.slots.as_slice() {
-            [Argument::Value(Value::Function(id))] => Some(*id),
-            _ => None,
-        }
+        self.named_functions.get(name).copied()
     }
 
-    fn store(&mut self, body: Command, captured: Option<Snapshot>, name: Option<Bytes>) -> Value {
+    fn store(&mut self, body: Command, captured: Option<Snapshot>, name: Option<Bytes>) -> u64 {
         let id = self.next_function;
         self.next_function += 1;
         self.functions.insert(
@@ -171,7 +168,7 @@ impl Structured {
                 name,
             }),
         );
-        Value::Function(id)
+        id
     }
 
     fn function(&self, id: u64) -> Result<Rc<Callable>, Error> {
@@ -208,6 +205,7 @@ impl Structured {
 
         let mut pending = Vec::new();
         add_bindings(&self.bindings, &mut pending);
+        pending.extend(self.named_functions.values().copied());
         pending.extend(
             self.functions
                 .iter()
@@ -228,15 +226,9 @@ impl Structured {
     }
 
     pub(super) fn named_definitions(&self) -> impl Iterator<Item = (&Bytes, &Command)> {
-        self.bindings.iter().filter_map(|(name, arguments)| {
-            let [Argument::Value(Value::Function(id))] = arguments.slots.as_slice() else {
-                return None;
-            };
+        self.named_functions.iter().filter_map(|(name, id)| {
             let function = self.functions.get(id)?;
-            (function.captured.is_none()
-                && function.name.as_ref() == Some(name)
-                && !uses_structured(&function.body))
-            .then_some((name, &function.body))
+            (!uses_structured(&function.body)).then_some((name, &function.body))
         })
     }
 }
@@ -264,9 +256,7 @@ impl Shell {
                 self.vars.insert(name.to_vec(), vec![value.to_vec()]);
             }
             for (name, body) in functions {
-                if self.check_writable(&name).is_ok() {
-                    self.define_callable(name, body);
-                }
+                self.define_callable(name, body);
             }
         } else if !enabled {
             self.structured = None;
@@ -359,9 +349,6 @@ impl Shell {
         let Some(arguments) = state.bindings.get(name) else {
             return Ok(false);
         };
-        if state.callable_name(name).is_some() {
-            return Ok(false);
-        }
         output.write_all(&super::format::quote_word(name))?;
         output.write_all(b"=")?;
         if arguments.explicit_sequence {
@@ -391,37 +378,58 @@ impl Shell {
 
     pub(super) fn define_callable(&mut self, name: Bytes, body: Command) {
         let state = self.structured.as_mut().expect("structured mode");
-        let function = state.store(body, None, Some(name.clone()));
-        self.assign_slots(name, vec![Argument::Value(function)]);
+        let id = state.store(body, None, Some(name.clone()));
+        state.named_functions.insert(name, id);
     }
 
     pub(super) fn remove_callable(&mut self, name: &[u8]) {
-        if let Some(state) = &mut self.structured
-            && state.callable_name(name).is_some()
-        {
-            state.bindings.remove(name);
+        if let Some(state) = &mut self.structured {
+            state.named_functions.remove(name);
         }
+    }
+
+    pub(super) fn name_callable(&mut self, name: Bytes, value: &Word) -> Result<(), Error> {
+        let Some((slots, _)) = self.assignment_slots(value)? else {
+            return Ok(());
+        };
+        let [Argument::Value(Value::Function(id))] = slots.as_slice() else {
+            return Err(Error::runtime(
+                "fn assignment requires exactly one callable",
+            ));
+        };
+        let function = self.structured.as_ref().unwrap().function(*id)?;
+        self.set_signal_handler(&name, true)?;
+        self.invalid_functions.remove(&name);
+        self.define_callable(name, function.body.clone());
+        if self.dialect == Dialect::Rakitzis {
+            self.set_status(0);
+        }
+        Ok(())
     }
 
     pub(super) fn lambda(&mut self, body: &Command) -> Value {
         let state = self.structured.as_mut().expect("structured mode");
-        let captured = Snapshot {
+        let mut captured = Snapshot {
             words: self.vars.clone(),
             bindings: state.bindings.clone(),
         };
-        state.store(body.clone(), Some(captured), None)
+        for name in [
+            b"*".as_slice(),
+            b"0",
+            b"status",
+            b"bqstatus",
+            b"pid",
+            b"apid",
+            b"apids",
+        ] {
+            captured.words.remove(name);
+            captured.bindings.remove(name);
+        }
+        Value::Function(state.store(body.clone(), Some(captured), None))
     }
 
     fn selected_callable(&self, name: &[u8]) -> Option<u64> {
-        let state = self.structured.as_ref()?;
-        if state.bindings.contains_key(name) || self.vars.contains_key(name) {
-            return state.callable_name(name);
-        }
-        state
-            .command_globals
-            .iter()
-            .rev()
-            .find_map(|frame| frame.get(name).copied())
+        self.structured.as_ref()?.callable_name(name)
     }
 
     pub(super) fn call_data_name(&mut self, name: &[u8], args: Slots) -> Result<bool, Error> {
@@ -458,8 +466,11 @@ impl Shell {
                 shell.take_data_result();
                 return Err(error);
             }
-            shell.require_result()
-        })
+            let value = shell.require_result()?;
+            shell.set_data_result(value);
+            Ok(())
+        })?;
+        Ok(self.take_data_result().expect("successful function result"))
     }
 
     /// Invoke a named shell callable with typed arguments and take its result.
@@ -468,7 +479,11 @@ impl Shell {
             shell.take_data_result();
             let called = shell.call_data_name(name, args);
             match called {
-                Ok(true) => shell.require_result(),
+                Ok(true) => {
+                    let value = shell.require_result()?;
+                    shell.set_data_result(value);
+                    Ok(())
+                }
                 Ok(false) => Err(Error::eval(format!(
                     "unknown function {:?}",
                     OsStr::from_bytes(name)
@@ -478,7 +493,8 @@ impl Shell {
                     Err(error)
                 }
             }
-        })
+        })?;
+        Ok(self.take_data_result().expect("successful function result"))
     }
 
     fn call_value(&mut self, id: u64, name: Option<&[u8]>, args: Slots) -> Result<(), Error> {
@@ -492,17 +508,21 @@ impl Shell {
             let words = std::mem::replace(&mut self.vars, captured.words);
             let state = self.structured.as_mut().expect("structured mode");
             let bindings = std::mem::replace(&mut state.bindings, captured.bindings);
-            // Bare command lookup can reach newly introduced global callables,
-            // while $name continues to read the lambda's captured bindings.
-            let globals = bindings
-                .iter()
-                .filter_map(|(name, value)| match value.slots.as_slice() {
-                    [Argument::Value(Value::Function(id))] => Some((name.clone(), *id)),
-                    _ => None,
-                })
-                .collect();
-            state.command_globals.push(globals);
-            self.restore(b"status".to_vec(), words.get(b"status".as_slice()).cloned());
+            // Invocation bindings are supplied by the active evaluator,
+            // including the status before the call.
+            for name in [
+                b"0".as_slice(),
+                b"status",
+                b"bqstatus",
+                b"pid",
+                b"apid",
+                b"apids",
+            ] {
+                self.restore_binding(
+                    name.to_vec(),
+                    (words.get(name).cloned(), bindings.get(name).cloned()),
+                );
+            }
             Snapshot { words, bindings }
         });
         let old_args = self.binding(b"*");
@@ -522,12 +542,13 @@ impl Shell {
             self.restore_binding(b"0".to_vec(), old);
         }
         if let Some(snapshot) = snapshot {
-            let status = self.vars.get(b"status".as_slice()).cloned();
+            let runtime_bindings = [b"status".as_slice(), b"bqstatus", b"apid", b"apids"]
+                .map(|name| (name, self.binding(name)));
             self.vars = snapshot.words;
-            let state = self.structured.as_mut().expect("structured mode");
-            state.bindings = snapshot.bindings;
-            state.command_globals.pop();
-            self.restore(b"status".to_vec(), status);
+            self.structured.as_mut().expect("structured mode").bindings = snapshot.bindings;
+            for (name, binding) in runtime_bindings {
+                self.restore_binding(name.to_vec(), binding);
+            }
         }
         if matches!(self.flow, super::Flow::Return) {
             self.flow = super::Flow::Normal;
@@ -669,20 +690,8 @@ impl Shell {
         value: &Word,
         body: Option<&Command>,
     ) -> Result<(), Error> {
-        let (slots, explicit_sequence) = if let super::WordKind::ResultGroup(command) = &value.kind
-        {
-            self.eval_mode(command, true)?;
-            // A direct return, yield, break, continue, or exit belongs to
-            // the surrounding scope. It is not a producer returning here.
-            if !matches!(self.flow, super::Flow::Normal) {
-                return Ok(());
-            }
-            if let Some(outcome) = self.last_substitution_failure {
-                return Err(Error::substitution_failure(outcome, ""));
-            }
-            (vec![value_argument(self.require_result()?)], false)
-        } else {
-            self.arguments_with_origin(std::slice::from_ref(value))?
+        let Some((slots, explicit_sequence)) = self.assignment_slots(value)? else {
+            return Ok(());
         };
         self.validate_status_slots(&name, &slots)?;
         if let Some(body) = body.filter(|body| !only_assignments(body)) {
@@ -715,6 +724,24 @@ impl Shell {
             self.errexit();
         }
         Ok(())
+    }
+
+    fn assignment_slots(&mut self, value: &Word) -> Result<Option<(Slots, bool)>, Error> {
+        let expanded = if let super::WordKind::ResultGroup(command) = &value.kind {
+            self.eval_mode(command, true)?;
+            // A direct return, yield, break, continue, or exit belongs to
+            // the surrounding scope. It is not a producer returning here.
+            if !matches!(self.flow, super::Flow::Normal) {
+                return Ok(None);
+            }
+            if let Some(outcome) = self.last_substitution_failure {
+                return Err(Error::substitution_failure(outcome, ""));
+            }
+            (vec![value_argument(self.require_result()?)], false)
+        } else {
+            self.arguments_with_origin(std::slice::from_ref(value))?
+        };
+        Ok(Some(expanded))
     }
 
     fn require_result(&mut self) -> Result<Value, Error> {
@@ -1088,6 +1115,16 @@ impl Shell {
                 self.set_status(0);
                 self.flow = super::Flow::Return;
             }
+            b"ref" => {
+                let [Argument::Word(name)] = args else {
+                    return Err(Error::runtime("usage: ref NAME"));
+                };
+                let id = self
+                    .selected_callable(name.as_bytes())
+                    .ok_or_else(|| Error::runtime(format!("unknown function {:?}", name)))?;
+                self.set_data_result(Value::Function(id));
+                self.set_status(0);
+            }
             b"data" => self.data_command(args)?,
             b"emit" => match args {
                 [value] => self.emit_document(Some("rcrs"), value)?,
@@ -1239,7 +1276,7 @@ fn uses_structured(command: &Command) -> bool {
         Command::Simple(args, redirs) => {
             let typed_builtin = |word: &Word| {
                 matches!(&word.kind, super::WordKind::Literal(name, _) if
-                    matches!(name.as_slice(), b"data" | b"emit" | b"yield") || operations::is_operation(name))
+                    matches!(name.as_slice(), b"data" | b"emit" | b"yield" | b"ref") || operations::is_operation(name))
             };
             args.first().is_some_and(typed_builtin)
                 || matches!(args.as_slice(), [first, second, ..] if
@@ -1265,6 +1302,7 @@ fn uses_structured(command: &Command) -> bool {
             word_depends_on_data(subject) || cases.iter().any(uses_structured)
         }
         Command::Function(names, body, _) => words(names) || optional_command(body),
+        Command::NameFunction(..) => true,
         Command::Match(subject, patterns) => word_depends_on_data(subject) || words(patterns),
         Command::And(left, right)
         | Command::Or(left, right)
@@ -1314,10 +1352,10 @@ mod tests {
         let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
         shell.set_structured_data(true);
         shell
-            .run(b"f=lam{ yield kept }; outer=lam{ yield lam{ value=$f; yield $value } }; fn keep { alias=$1 }; outer |> keep")
+            .run(b"f=lam{ yield kept }; outer=lam{ yield lam{ value=$f; yield $value } }; fn keep { alias=$1 }; $outer |> keep")
             .unwrap();
         assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 4);
-        shell.run(b"outer=(); f=(); keep=()").unwrap();
+        shell.run(b"outer=(); f=(); fn keep").unwrap();
         assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 2);
         shell.run(b"alias=()").unwrap();
         assert!(shell.structured.as_ref().unwrap().functions.is_empty());

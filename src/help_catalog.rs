@@ -286,6 +286,11 @@ const NATIVE: &[Doc] = &[
         &["help theme context |> emit json"],
     ),
     doc(
+        "ref",
+        "ref NAME",
+        "Obtain a callable reference to the current named function.",
+    ),
+    doc(
         "yield",
         "yield VALUE",
         "Return a structured value from the current function.",

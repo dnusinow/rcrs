@@ -113,6 +113,26 @@ impl Index {
                 let body = body.as_deref().map(|body| self.compile(body));
                 flow.push(Flow::Define(names, body));
             }
+            Command::NameFunction(name, value, extent) => {
+                self.word(name, flow);
+                let mut names = Vec::new();
+                if let Some(bytes) = literal(name) {
+                    self.symbols.push(Symbol {
+                        name: display_text(bytes),
+                        kind: "function",
+                        definition: name.span.clone(),
+                        extent: extent.clone(),
+                    });
+                    names.push((bytes.to_vec(), name.span.clone()));
+                }
+                let body = if let WordKind::Lambda(body) = &value.kind {
+                    self.compile(body)
+                } else {
+                    self.word(value, flow);
+                    Vec::new()
+                };
+                flow.push(Flow::Define(names, Some(body)));
+            }
             Command::Assign(name, value, body) => {
                 self.words([name, value], flow);
                 if let Some(body) = body {

@@ -118,14 +118,16 @@ fn read_treats_non_utf8_filenames_as_unix_paths() {
 }
 
 #[test]
-fn whatis_finds_callable_bindings_in_structured_mode() {
+fn whatis_distinguishes_named_and_variable_callables() {
     let output = rakitzis_command(
-        "fn named { echo original }; alias=$named; named=other; whatis named alias get",
+        "fn named { echo original }; alias={ref named}; named=other; whatis named alias get",
     );
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("named=other"), "{stdout:?}");
-    assert!(stdout.contains("fn alias {echo original}"), "{stdout:?}");
+    assert!(stdout.contains("fn named {echo original}"), "{stdout:?}");
+    assert!(stdout.contains("alias=Function("), "{stdout:?}");
+    assert!(!stdout.contains("fn alias"), "{stdout:?}");
     assert!(stdout.contains("builtin get"), "{stdout:?}");
 }
 
@@ -380,5 +382,28 @@ fn result_groups_consume_successful_data_once_and_preserve_failed_destinations()
             sh.variable_arguments(b"v").unwrap().as_slice(),
             [Argument::Value(Value::Bool(false))]
         ));
+    }
+}
+
+#[test]
+fn callable_conversion_formats_and_reparses_inside_named_definition() {
+    for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+        let mut original = shell(dialect);
+        original
+            .run(b"fn install { fn selected=lam{ yield $1 }; fn copy={ref selected} }")
+            .unwrap();
+        let printed = original.function_definition(b"install").unwrap();
+        use std::os::unix::ffi::OsStrExt;
+        let mut restored = shell(dialect);
+        restored.run(printed.as_bytes()).unwrap();
+        restored.run(b"install").unwrap();
+        use rcrs::core::Argument;
+        use rcrs::data::Value;
+        assert_eq!(
+            restored
+                .run_function_value(b"copy", vec![Argument::Word("word".into())])
+                .unwrap(),
+            Value::String("word".into())
+        );
     }
 }
