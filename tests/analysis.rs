@@ -85,3 +85,19 @@ fn batch_analysis_exposes_the_complete_function_extent() {
     );
     assert_eq!(spelling(inner), "fn inner { echo ok }");
 }
+
+#[test]
+fn analysis_walks_result_groups_and_chained_path_components() {
+    let source = b"v={fn inner { echo okay }; inner; parse json null}; fn another { echo $v(`{fn nested { echo hidden }; nested}, ports)(2) }";
+    let (status, result) = analyze(&[], source);
+    assert_eq!(status, 0, "{result:?}");
+    let names: Vec<_> = result["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"v"), "{result:?}");
+    assert!(names.contains(&"inner"), "{result:?}");
+    assert!(names.contains(&"nested"), "{result:?}");
+}

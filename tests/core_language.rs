@@ -437,3 +437,21 @@ fn native_rakitzis_status_preserves_full_numeric_value() {
         .unwrap();
     assert!(output.status.success(), "{output:?}"); // ABI low byte is zero.
 }
+
+#[test]
+fn adjacent_argument_groups_are_native_chains_only() {
+    for dialect in ["plan9port", "rakitzis"] {
+        for mode in ["--structured-data", "--rc-compat"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args(["--dialect", dialect, mode, "-c", "x=(a b); /bin/echo $x(1)(1); /bin/echo $x(2) (1); /bin/echo ordinary,word (1,2)"])
+                .output().unwrap();
+            assert!(output.status.success(), "{dialect} {mode}: {output:?}");
+            let expected = if mode == "--rc-compat" {
+                b"a 1\nb 1\nordinary,word 1,2\n".as_slice()
+            } else {
+                b"a\nb 1\nordinary,word 1,2\n".as_slice()
+            };
+            assert_eq!(output.stdout, expected, "{dialect} {mode}: {output:?}");
+        }
+    }
+}

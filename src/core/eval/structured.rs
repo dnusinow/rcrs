@@ -1,5 +1,5 @@
 use super::{Bytes, Field, Shell, Values, Word, glob, only_assignments, select};
-use crate::core::syntax::{Command, Op, UnpackMode, UnpackOperand};
+use crate::core::syntax::{Command, Op, Subscript, UnpackMode, UnpackOperand};
 use crate::core::{Dialect, Error};
 use crate::data::{Value, operations};
 use std::collections::{HashMap, HashSet};
@@ -669,7 +669,21 @@ impl Shell {
         value: &Word,
         body: Option<&Command>,
     ) -> Result<(), Error> {
-        let (slots, explicit_sequence) = self.arguments_with_origin(std::slice::from_ref(value))?;
+        let (slots, explicit_sequence) = if let super::WordKind::ResultGroup(command) = &value.kind
+        {
+            self.eval_mode(command, true)?;
+            // A direct return, yield, break, continue, or exit belongs to
+            // the surrounding scope. It is not a producer returning here.
+            if !matches!(self.flow, super::Flow::Normal) {
+                return Ok(());
+            }
+            if let Some(outcome) = self.last_substitution_failure {
+                return Err(Error::substitution_failure(outcome, ""));
+            }
+            (vec![value_argument(self.require_result()?)], false)
+        } else {
+            self.arguments_with_origin(std::slice::from_ref(value))?
+        };
         self.validate_status_slots(&name, &slots)?;
         if let Some(body) = body.filter(|body| !only_assignments(body)) {
             let previous = self.binding(&name);
@@ -753,34 +767,63 @@ impl Shell {
         &mut self,
         mut values: Slots,
         operator: Op,
-        index: Option<&[Word]>,
+        indices: Option<&[Subscript]>,
         positional_list: bool,
-        explicit_sequence: bool,
+        mut explicit_sequence: bool,
     ) -> Result<Vec<Field>, Error> {
-        if !positional_list
-            && !explicit_sequence
-            && index.is_some()
-            && let [Argument::Value(Value::Vector(items))] = values.as_slice()
-        {
-            values = items.iter().cloned().map(value_argument).collect();
-        }
-        if let Some(indices) = index {
-            let mut selected = Vec::new();
-            for index in self.arguments(indices)? {
-                select(&index, &values, &mut selected)?;
+        let mut selected_count = None;
+        let mut select_positional_slots = positional_list || explicit_sequence;
+        for group in indices.into_iter().flatten() {
+            let args = match group {
+                Subscript::Path(words) => {
+                    vec![Argument::Value(list_value(self.typed_arguments(words)?))]
+                }
+                Subscript::Positions(words) => self.typed_arguments(words)?,
+            };
+            let has_path = args
+                .iter()
+                .any(|arg| matches!(arg, Argument::Value(Value::Vector(_))));
+            // A true rc sequence uses classic positional subscripts even
+            // when a single slot happens to contain a structured value.
+            let select_collection = !select_positional_slots
+                && matches!(values.as_slice(), [slot] if has_path || matches!(slot, Argument::Value(Value::Vector(_) | Value::Dict(_))));
+            if select_collection {
+                let collection = into_value(values.pop().unwrap());
+                let (value, count) = Self::select_collection(&collection, args)?;
+                values = vec![value_argument(value)];
+                explicit_sequence = false;
+                selected_count = Some(count);
+            } else {
+                if matches!(group, Subscript::Path(_)) {
+                    return Err(Error::runtime("structured lookup requires a collection"));
+                }
+                let mut selected = Vec::new();
+                let positions = byte_arguments(&args)?;
+                let single_position = positions.len() == 1 && !positions[0].contains(&b'-');
+                for index in &positions {
+                    select(index, &values, &mut selected)
+                        .map_err(|error| Error::runtime(error.message))?;
+                }
+                selected_count = Some(selected.len());
+                // Keep the rc sequence provenance for iteration. Chaining a
+                // single positional lookup still traverses the intact slot.
+                explicit_sequence = true;
+                select_positional_slots = !single_position || selected.len() != 1;
+                values = selected;
             }
-            values = selected;
         }
         if operator == Op::Count {
-            let count = if !positional_list && !explicit_sequence && index.is_none() {
-                match values.as_slice() {
-                    [Argument::Value(Value::Vector(items))] => items.len(),
-                    [Argument::Value(Value::Dict(entries))] => entries.len(),
-                    _ => values.len(),
+            let count = selected_count.unwrap_or_else(|| {
+                if !positional_list && !explicit_sequence {
+                    match values.as_slice() {
+                        [Argument::Value(Value::Vector(items))] => items.len(),
+                        [Argument::Value(Value::Dict(entries))] => entries.len(),
+                        _ => values.len(),
+                    }
+                } else {
+                    values.len()
                 }
-            } else {
-                values.len()
-            };
+            });
             return Ok(vec![Field::new(count.to_string().into_bytes(), false)]);
         }
         if operator == Op::Join {
@@ -797,6 +840,40 @@ impl Shell {
                 field
             })
             .collect())
+    }
+
+    fn select_collection(value: &Value, args: Slots) -> Result<(Value, usize), Error> {
+        let mut multiple = args.len() != 1;
+        let mut selected = Vec::new();
+        for arg in args {
+            let selector = into_value(arg);
+            if let Value::Vector(items) = value
+                && let Some(bytes) = word_bytes(&selector)
+                && bytes.contains(&b'-')
+            {
+                select(bytes, items, &mut selected)
+                    .map_err(|error| Error::runtime(error.message))?;
+                multiple = true;
+                continue;
+            }
+            let result = operations::select_path(value, &selector, None).map_err(Error::runtime)?;
+            if operations::multiple_paths(&selector) {
+                let Value::Vector(items) = result else {
+                    unreachable!()
+                };
+                selected.extend(items);
+                multiple = true;
+            } else {
+                selected.push(result);
+            }
+        }
+        let count = selected.len();
+        let result = if multiple {
+            Value::Vector(selected)
+        } else {
+            selected.pop().unwrap()
+        };
+        Ok((result, count))
     }
 
     pub(super) fn dictionary(&mut self, pairs: &[(Word, Word)]) -> Result<Value, Error> {
@@ -1121,12 +1198,21 @@ fn uses_structured(command: &Command) -> bool {
     fn word_depends_on_data(word: &Word) -> bool {
         use super::WordKind::*;
         match &word.kind {
-            Data(_) | Vector(_) | Dict(_) | Lambda(_) | Unpack(..) | Home(_) => true,
+            Data(_) | Vector(_) | Dict(_) | Lambda(_) | Unpack(..) | Home(_) | ResultGroup(_) => {
+                true
+            }
             Literal(..) => false,
             List(words) => words.iter().any(word_depends_on_data),
             Concat(left, right) => word_depends_on_data(left) || word_depends_on_data(right),
             Variable(_, name, indices) => {
-                word_depends_on_data(name) || indices.iter().flatten().any(word_depends_on_data)
+                word_depends_on_data(name)
+                    || indices.as_ref().is_some_and(|groups| {
+                        groups.len() > 1
+                            || groups.iter().any(|group| {
+                                matches!(group, Subscript::Path(_))
+                                    || group.words().iter().any(word_depends_on_data)
+                            })
+                    })
             }
             Substitute(separator, body) => {
                 separator.as_deref().is_some_and(word_depends_on_data) || uses_structured(body)

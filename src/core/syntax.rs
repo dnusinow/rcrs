@@ -87,7 +87,8 @@ pub fn lex_with_data(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Vec<Token>, Error> {
-    if structured_data && source.windows(2).any(|bytes| bytes == b"{{") {
+    if structured_data && (source.contains(&b',') || source.windows(2).any(|bytes| bytes == b"{{"))
+    {
         let parsed = parse_source(source, dialect, true, SourceMode::Tokens);
         if let Some(error) = parsed.lex_errors.into_iter().next() {
             return Err(error);
@@ -103,6 +104,7 @@ pub fn lex_with_data(
         &mut tokens,
         None,
         &HashSet::new(),
+        &HashSet::new(),
         0,
     )?;
     Ok(tokens)
@@ -114,6 +116,7 @@ pub fn lex_with_data(
 struct CollectionDepth {
     nesting: usize,
     split_separators: usize,
+    path: bool,
 }
 
 fn lex_into(
@@ -124,6 +127,7 @@ fn lex_into(
     tokens: &mut Vec<Token>,
     mut profile_blocks: Option<&mut Vec<ProfileDeclaration>>,
     ordinary_braces: &HashSet<usize>,
+    path_parens: &HashSet<usize>,
     source_offset: usize,
 ) -> Result<(), Error> {
     let mut here: Vec<usize> = Vec::new();
@@ -166,6 +170,8 @@ fn lex_into(
         let collection_punctuation = collection
             .as_ref()
             .is_some_and(|level| level.split_separators == 0);
+        let collection_colon =
+            collection_punctuation && collection.as_ref().is_some_and(|level| !level.path);
         if structured_data
             && !legacy_collections
             && ch == b'{'
@@ -185,6 +191,7 @@ fn lex_into(
             collections.push(CollectionDepth {
                 nesting,
                 split_separators: 0,
+                path: false,
             });
             continue;
         }
@@ -287,7 +294,7 @@ fn lex_into(
                 continue;
             }
             b',' if collection_punctuation => Op::Comma,
-            b':' if collection_punctuation => Op::Colon,
+            b':' if collection_colon => Op::Colon,
             b';' => Op::Semi,
             b'&' if next == Some(b'&') => {
                 i += 1;
@@ -457,7 +464,8 @@ fn lex_into(
                         var_byte(source[i])
                     } else {
                         !word_delimiter(source[i])
-                            && !(collection_punctuation && b",:".contains(&source[i]))
+                            && !(collection_punctuation && source[i] == b',')
+                            && !(collection_colon && source[i] == b':')
                             && !(source[i] == b'\\' && source.get(i + 1) == Some(&b'\n'))
                     }
                 {
@@ -471,7 +479,16 @@ fn lex_into(
             }
         };
         match op {
-            Op::LeftBrace | Op::LeftParen => nesting += 1,
+            Op::LeftBrace | Op::LeftParen => {
+                nesting += 1;
+                if op == Op::LeftParen && path_parens.contains(&(source_offset + start)) {
+                    collections.push(CollectionDepth {
+                        nesting,
+                        split_separators: 0,
+                        path: true,
+                    });
+                }
+            }
             Op::RightBrace | Op::RightParen => {
                 nesting = nesting.saturating_sub(1);
                 if collections
@@ -612,9 +629,24 @@ pub(crate) enum WordKind {
     Vector(Vec<Word>),
     Dict(Vec<(Word, Word)>),
     Concat(Box<Word>, Box<Word>),
-    Variable(Op, Box<Word>, Option<Vec<Word>>),
+    Variable(Op, Box<Word>, Option<Vec<Subscript>>),
+    ResultGroup(Box<Command>),
     Substitute(Option<Box<Word>>, Box<Command>),
     ProcessSubstitute(RedirectKind, Box<Command>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Subscript {
+    Positions(Vec<Word>),
+    Path(Vec<Word>),
+}
+
+impl Subscript {
+    pub(crate) fn words(&self) -> &[Word] {
+        match self {
+            Self::Positions(words) | Self::Path(words) => words,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -754,8 +786,14 @@ pub fn last_argument(source: &str, dialect: Dialect, structured_data: bool) -> O
             | Command::Or(left, right)
             | Command::Pipe(left, _, _, right)
             | Command::DataPipe(left, right) => argument(right).or_else(|| argument(left)),
-            Command::Assign(_, _, Some(body))
-            | Command::Redirect(body, _)
+            Command::Assign(_, value, body) => body.as_deref().and_then(argument).or_else(|| {
+                if let WordKind::ResultGroup(producer) = &value.kind {
+                    argument(producer)
+                } else {
+                    None
+                }
+            }),
+            Command::Redirect(body, _)
             | Command::Not(body)
             | Command::Subshell(body)
             | Command::Background(body) => argument(body),
@@ -839,8 +877,15 @@ fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>)
         Command::If(condition, yes, no) => visit(condition)
             .or_else(|| visit(yes))
             .or_else(|| no.as_deref().and_then(visit)),
-        Command::Assign(_, _, Some(body))
-        | Command::Redirect(body, _)
+        Command::Assign(_, value, body) => {
+            let producer = if let WordKind::ResultGroup(producer) = &value.kind {
+                visit(producer)
+            } else {
+                None
+            };
+            producer.or_else(|| body.as_deref().and_then(visit))
+        }
+        Command::Redirect(body, _)
         | Command::IfNot(body)
         | Command::For(_, _, body)
         | Command::Function(_, Some(body), _)
@@ -893,10 +938,18 @@ pub(crate) fn tokens_for_analysis(
     dialect: Dialect,
     structured_data: bool,
 ) -> Vec<Token> {
-    if structured_data && source.windows(2).any(|bytes| bytes == b"{{") {
+    if structured_data && (source.contains(&b',') || source.windows(2).any(|bytes| bytes == b"{{"))
+    {
         parse_source(source, dialect, true, SourceMode::Analysis).tokens
     } else {
-        analysis_lex(source, dialect, structured_data, &HashSet::new()).0
+        analysis_lex(
+            source,
+            dialect,
+            structured_data,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .0
     }
 }
 
@@ -924,10 +977,17 @@ fn parse_source(
     mode: SourceMode,
 ) -> ParsedSource {
     let mut ordinary_braces = HashSet::new();
+    let mut path_parens = HashSet::new();
     loop {
         let mut profile_blocks = Vec::new();
         let (tokens, lex_errors) = if mode == SourceMode::Analysis {
-            analysis_lex(source, dialect, structured_data, &ordinary_braces)
+            analysis_lex(
+                source,
+                dialect,
+                structured_data,
+                &ordinary_braces,
+                &path_parens,
+            )
         } else {
             let mut tokens = Vec::new();
             let result = lex_into(
@@ -939,6 +999,7 @@ fn parse_source(
                 matches!(mode, SourceMode::Profile | SourceMode::LegacyProfile)
                     .then_some(&mut profile_blocks),
                 &ordinary_braces,
+                &path_parens,
                 0,
             );
             (tokens, result.err().into_iter().collect())
@@ -957,6 +1018,8 @@ fn parse_source(
             depth: 0,
             ordinary_braces: &ordinary_braces,
             discovered_group: None,
+            path_parens: &path_parens,
+            discovered_paths: HashSet::new(),
             else_boundary: false,
         };
         let tree = parser.list(None);
@@ -965,6 +1028,10 @@ fn parse_source(
             // ambiguous pair with ordinary shell grammar, including comments,
             // before accepting its tree or any diagnostics from that passage.
             ordinary_braces.insert(start);
+            continue;
+        }
+        if !parser.discovered_paths.is_empty() {
+            path_parens.extend(parser.discovered_paths);
             continue;
         }
         return ParsedSource {
@@ -982,6 +1049,7 @@ fn analysis_lex(
     dialect: Dialect,
     structured_data: bool,
     ordinary_braces: &HashSet<usize>,
+    path_parens: &HashSet<usize>,
 ) -> (Vec<Token>, Vec<Error>) {
     let mut errors = Vec::new();
     let mut tokens = Vec::new();
@@ -996,6 +1064,7 @@ fn analysis_lex(
             &mut segment,
             None,
             ordinary_braces,
+            path_parens,
             offset,
         );
         if let Err(error) = &mut result
@@ -1049,6 +1118,8 @@ struct Parser<'a> {
     depth: usize,
     ordinary_braces: &'a HashSet<usize>,
     discovered_group: Option<usize>,
+    path_parens: &'a HashSet<usize>,
+    discovered_paths: HashSet<usize>,
     else_boundary: bool,
 }
 
@@ -1479,7 +1550,21 @@ impl Parser<'_> {
 
     fn simple_prefix(&mut self, first: Word) -> Result<Command, Error> {
         if self.take(Op::Eq) {
-            let value = self.word()?;
+            let value = if self.structured_data
+                && !self.legacy_collections
+                && !self.at_collection()
+                && self.peek() == Some(&TokenKind::Op(Op::LeftBrace))
+            {
+                let start = self.span().start;
+                self.take(Op::LeftBrace);
+                let command = self.list(Some(Op::RightBrace))?;
+                Word {
+                    span: start..self.tokens[self.index - 1].span.end,
+                    kind: WordKind::ResultGroup(Box::new(command)),
+                }
+            } else {
+                self.word()?
+            };
             let body = if self.at_end() {
                 None
             } else {
@@ -1790,6 +1875,54 @@ impl Parser<'_> {
         Ok(word)
     }
 
+    // The ordinary lexer initially preserves comma bytes in words. Only
+    // the parser knows which parentheses belong to a variable subscript.
+    // Discover candidate groups once, then lex them with path separators.
+    fn subscript_has_comma(&self) -> bool {
+        let mut nesting = 0usize;
+        for token in &self.tokens[self.index..] {
+            match &token.kind {
+                TokenKind::Op(Op::LeftBrace | Op::LeftParen) => nesting += 1,
+                TokenKind::Op(Op::RightBrace | Op::RightParen) if nesting == 0 => break,
+                TokenKind::Op(Op::RightBrace | Op::RightParen) => nesting -= 1,
+                TokenKind::Word(bytes, false) if nesting == 0 && bytes.contains(&b',') => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn subscript(&mut self, native: bool) -> Result<Subscript, Error> {
+        if !native {
+            return self.words().map(Subscript::Positions);
+        }
+        let mut items = Vec::new();
+        let mut path = false;
+        self.newline();
+        while self.can_word() && !self.at_end() {
+            items.push(self.word()?);
+            self.newline();
+            if self.take(Op::Comma) {
+                if !path && items.len() != 1 {
+                    return Err(self.error("expected comma-separated path components"));
+                }
+                path = true;
+                self.newline();
+            } else if path || !self.can_word() {
+                break;
+            }
+        }
+        if path {
+            Ok(Subscript::Path(
+                items.into_iter().map(typed_scalar).collect(),
+            ))
+        } else {
+            Ok(Subscript::Positions(items))
+        }
+    }
+
     fn atom(&mut self, value_position: bool) -> Result<Word, Error> {
         self.bounded_depth(|parser| parser.atom_inner(value_position))
     }
@@ -1836,13 +1969,24 @@ impl Parser<'_> {
             }
             TokenKind::Op(op @ (Op::Var | Op::Count | Op::Join)) => {
                 let name = self.atom(false)?;
-                let subscript = if self.span().start == name.span.end && self.take(Op::LeftParen) {
-                    let items = self.without_else_boundary(Self::words)?;
+                let native = self.structured_data && !self.legacy_collections;
+                let mut subscripts = Vec::new();
+                let mut end = name.span.end;
+                while self.span().start == end && self.peek() == Some(&TokenKind::Op(Op::LeftParen))
+                {
+                    let start = self.span().start;
+                    self.index += 1;
+                    if native && !self.path_parens.contains(&start) && self.subscript_has_comma() {
+                        self.discovered_paths.insert(start);
+                    }
+                    subscripts.push(self.without_else_boundary(|parser| parser.subscript(native))?);
                     self.expect(Op::RightParen, "expected ) after subscript")?;
-                    Some(items)
-                } else {
-                    None
-                };
+                    end = self.tokens[self.index - 1].span.end;
+                    if !native {
+                        break;
+                    }
+                }
+                let subscript = (!subscripts.is_empty()).then_some(subscripts);
                 WordKind::Variable(op, Box::new(name), subscript)
             }
             TokenKind::Op(op @ (Op::Substitute | Op::SplitSubstitute)) => {
@@ -1951,6 +2095,53 @@ fn concatenate(left: Word, right: Word) -> Word {
 #[cfg(test)]
 mod structured_tests {
     use super::*;
+
+    #[test]
+    fn editor_command_lookup_enters_result_groups() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let source = "v={read json config.json}";
+            assert_eq!(last_argument(source, dialect, true), Some("config.json"));
+            assert_eq!(command_literal_at_end(source, 7, dialect, true), Some(3..7));
+            assert_eq!(
+                adjacent_arguments(source, 12, dialect, true),
+                Some((8..12, 13..24))
+            );
+        }
+    }
+
+    #[test]
+    fn native_paths_and_result_groups_round_trip() {
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let source = b"fn f { v={ { parse json null } }; echo $cfg(server, ports, 2)(1 2) $cfg('a,b',) $cfg($key) $cfg(``,{printf '%s' a,b}) (ordinary,word) }";
+            let tree = parse_with_data(source, dialect, true).unwrap();
+            let Command::List(commands) = tree else {
+                panic!()
+            };
+            let [Command::Function(_, Some(body), _)] = commands.as_slice() else {
+                panic!()
+            };
+            let rendered = super::super::format::function_body(body, dialect);
+            let mut redefinition = b"fn f ".to_vec();
+            redefinition.extend(rendered);
+            let tree = parse_with_data(&redefinition, dialect, true).unwrap();
+            let Command::List(commands) = tree else {
+                panic!()
+            };
+            let [Command::Function(_, Some(reparsed), _)] = commands.as_slice() else {
+                panic!()
+            };
+            assert_eq!(
+                super::super::format::function_body(body, dialect),
+                super::super::format::function_body(reparsed, dialect)
+            );
+            assert!(check_with_data(b"echo $cfg(one two, three)", dialect, true).is_err());
+            let mut nested = "key".to_owned();
+            for _ in 0..26 {
+                nested = format!("$cfg({nested},another)");
+            }
+            check_with_data(format!("echo {nested}").as_bytes(), dialect, true).unwrap();
+        }
+    }
 
     #[test]
     fn native_collection_delimiters_and_typing() {

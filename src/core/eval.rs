@@ -1565,6 +1565,7 @@ impl Shell {
 
     fn expand(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
         let mut fields = match &word.kind {
+            WordKind::ResultGroup(_) => return Err(Error::eval("result group outside assignment")),
             WordKind::Literal(text, quoted) => vec![Field::new(text.clone(), !quoted)],
             WordKind::Home(suffix) => {
                 let prefix = self
@@ -1621,7 +1622,7 @@ impl Shell {
                 let mut values = self.lookup(&name).unwrap_or_default();
                 if let Some(index) = index {
                     let mut selected = Vec::new();
-                    for index in self.arguments(index)? {
+                    for index in self.arguments(index[0].words())? {
                         select(&index, &values, &mut selected)?;
                     }
                     values = selected;

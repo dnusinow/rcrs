@@ -338,3 +338,47 @@ fn unpack_function_definition_round_trips_value_and_call_operands() {
         );
     }
 }
+
+#[test]
+fn result_groups_consume_successful_data_once_and_preserve_failed_destinations() {
+    use rcrs::core::Argument;
+    use rcrs::data::Value;
+    for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+        let mut sh = shell(dialect);
+        assert_eq!(sh.run(b"v=old; false; v={parse json null}").unwrap(), 0);
+        assert!(matches!(
+            sh.variable_arguments(b"v").unwrap().as_slice(),
+            [Argument::Value(Value::Null)]
+        ));
+        assert!(sh.take_data_result().is_none());
+        assert_eq!(sh.run(b"v={parse json false}").unwrap(), 0);
+        assert!(matches!(
+            sh.variable_arguments(b"v").unwrap().as_slice(),
+            [Argument::Value(Value::Bool(false))]
+        ));
+        assert_ne!(
+            sh.run(b"v={get {{ {{key}}, {{missing}} }} {{key: null}}}")
+                .unwrap(),
+            0
+        );
+        assert!(matches!(
+            sh.variable_arguments(b"v").unwrap().as_slice(),
+            [Argument::Value(Value::Bool(false))]
+        ));
+        assert_ne!(
+            sh.run(b"v={get {{ {{key}}, {{true}} }} fallback {{key: null}}}")
+                .unwrap(),
+            0
+        );
+        assert!(matches!(
+            sh.variable_arguments(b"v").unwrap().as_slice(),
+            [Argument::Value(Value::Bool(false))]
+        ));
+        assert!(sh.take_data_result().is_none());
+        assert_eq!(sh.run(b"true; v=$v({{}})").unwrap(), 0);
+        assert!(matches!(
+            sh.variable_arguments(b"v").unwrap().as_slice(),
+            [Argument::Value(Value::Bool(false))]
+        ));
+    }
+}

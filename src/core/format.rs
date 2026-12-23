@@ -1,6 +1,6 @@
 //! Render stored rc functions for inspection and export.
 use super::Dialect;
-use super::syntax::{Command, Op, Redirect, RedirectKind, Word, WordKind};
+use super::syntax::{Command, Op, Redirect, RedirectKind, Subscript, Word, WordKind};
 
 pub(super) fn function_body(command: &Command, dialect: Dialect) -> Vec<u8> {
     let mut output = Formatter {
@@ -147,11 +147,30 @@ impl Formatter {
                 } else {
                     self.word(name);
                 }
-                if let Some(items) = index {
+                for group in index.iter().flatten() {
                     self.append(b"(");
-                    self.words(items);
+                    match group {
+                        Subscript::Positions(items) => self.words(items),
+                        Subscript::Path(items) => {
+                            for (idx, item) in items.iter().enumerate() {
+                                if idx > 0 {
+                                    self.append(b", ");
+                                }
+                                self.word(item);
+                            }
+                            // A one-component comma path must keep its path shape.
+                            if items.len() == 1 {
+                                self.append(b",");
+                            }
+                        }
+                    }
                     self.append(b")");
                 }
+            }
+            WordKind::ResultGroup(command) => {
+                self.append(b"{ ");
+                self.contents(command);
+                self.append(b" }");
             }
             WordKind::Substitute(separator, command) => {
                 self.append(b"`");

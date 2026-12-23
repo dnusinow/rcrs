@@ -318,7 +318,7 @@ fn nested_values_reach_functions_and_loop_bindings_whole() {
 rows={{{{a}}, {{b, c}}}}
 show $rows
 show $rows(1)
-show {{$rows(1-2)}}
+show $rows(1-2)
 for (row in $rows) show $row
 echo $#rows"#,
     );
@@ -1113,5 +1113,175 @@ builtin echo $w"#;
             String::from_utf8_lossy(&output.stderr).contains("NUL in external argument"),
             "{output:?}"
         );
+    }
+}
+
+fn native_dialects(source: &str) -> impl Iterator<Item = (&'static str, Output)> + '_ {
+    ["plan9port", "rakitzis"].into_iter().map(move |dialect| {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--structured-data", "--dialect", dialect, "-c", source])
+            .output()
+            .unwrap();
+        (dialect, output)
+    })
+}
+
+#[test]
+fn structured_subscripts_share_path_semantics() {
+    let source = r#"
+cfg={{server: {{hostname: example, ports: {{80, 443}}}}, active: true,
+    'a,b': null, 'a-b': hyphen, '1': numeric, 'true': typed-key}}
+selector={{server, ports, 2}}
+paths={{ {{server, hostname}}, {{server, ports, 2}} }}
+fn show { emit json $1 }
+show $cfg({{server, ports, 2}})
+show $cfg(server, ports, 2)
+show $cfg(server)(ports)(2)
+show $cfg($selector)
+prefix=(server ports); show $cfg($prefix,2)
+show $cfg(``,{printf '%s' server,ports}, 2)
+show $cfg(server active)
+show $cfg($paths)
+get $paths $cfg |> emit json
+show $cfg({{ {{server, ports, 2}}, {{server, ports, 2}} }})
+show $cfg({{}})(active)
+show $cfg('a,b')
+show $cfg(a-b)
+show $cfg(1)
+key=1
+show $cfg($key)
+show $cfg('true',)
+key='a,b'
+show $cfg($key,)
+show $cfg(`{printf '%s' a,b},)
+show $cfg(server)(ports)(1-2)(2)
+show $cfg(server)(ports)(2-2)
+show $cfg(server)(ports)(3-)
+get {{ {{missing}}, {{'a,b'}}, {{server, ports, 3}}, {{active}} }} fallback $cfg |> emit json
+get {{}} $cfg |> get active |> emit json
+old=old
+old=$cfg({{ {{active}}, {{missing}} }}) || echo failed
+show $old
+old={get {{ {{active}}, {{missing}} }} $cfg} || echo failed
+show $old
+old={{existing}}
+old=$cfg(server)(ports)(1 4) || echo failed
+show $old
+"#;
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            concat!(
+                "443\n443\n443\n443\n443\n443\n",
+                "[{\"hostname\":\"example\",\"ports\":[80,443]},true]\n",
+                "[\"example\",443]\n[\"example\",443]\n[443,443]\n",
+                "true\nnull\n\"hyphen\"\n\"numeric\"\n\"numeric\"\n\"typed-key\"\nnull\nnull\n443\n[443]\n[]\n",
+                "[\"fallback\",null,\"fallback\",true]\ntrue\n",
+                "failed\n\"old\"\nfailed\n\"old\"\nfailed\n[\"existing\"]\n"
+            ),
+            "{dialect}: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr)
+                .matches("missing data path")
+                .count(),
+            3,
+            "{dialect}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn count_uses_slots_and_selected_positions() {
+    let source = r#"
+fn inspect { echo $#* $#1 $#*(1); emit json $*(1); emit json $*(1)(2) }
+v={{one, {{two, three}}}}
+inspect $v
+echo $#v $#v(2) $#v(1-2) $#v(2-2) $#v(3-)
+echo $#v({{2}}) $#v({{ {{1}}, {{2}} }})
+empty=''; none=(); empty_vec={{}}; empty_dict={{:}}; null={parse json null}; d={{key: null}}
+echo $#empty $#none $#empty_vec $#empty_dict $#null $#d $#missing
+x=(a b c); echo $#x $#x(1-2) $#x(99) $#x(1 3); echo $x(1) (tail)
+for (item in $v(2-2)) emit json $item
+fn iter { for (item in $*(1)) emit json $item }; iter $v
+"#;
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            concat!(
+                "1 2 1\n[\"one\",[\"two\",\"three\"]]\n[\"two\",\"three\"]\n",
+                "2 1 2 1 0\n1 2\n1 0 0 0 1 1 0\n3 2 0 2\na tail\n[\"two\",\"three\"]\n[\"one\",[\"two\",\"three\"]]\n"
+            ),
+            "{dialect}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn group_result_assignment_is_current_scope_and_atomic() {
+    let source = r#"
+x=old
+n=()
+fn p { x=new; n=($n run); printf log; parse json null }
+false
+v={p} && printf '%s\n' $x
+emit json $v
+echo $#n
+v={parse json bad || parse json '42'} && emit json $v
+v={parse json bad || parse json nope} || echo failed
+emit json $v
+v={printf resultless} || echo failed
+emit json $v
+false
+v=$v || echo literal_keeps_status
+fn maker { text=$1; yield lam{ echo $text } }
+v={maker captured}; text=changed; $v
+out=`{printf stdout}; echo $out
+v={vector 8} echo $v
+$v
+"#;
+    // Keep the last command resultless. Both dialects retain the group side
+    // effects and restore the original binding after temporary assignment.
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "lognew\nnull\n1\n42\nfailed\n42\nresultlessfailed\n42\nliteral_keeps_status\ncaptured\nstdout\n8\ncaptured\n",
+            "{dialect}: {output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("command returned no structured value"),
+            "{dialect}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn result_groups_preserve_nonlocal_control_flow() {
+    let source = r#"
+v=old
+fn ret { v={return 0}; echo unexpected }
+ret && echo $v
+fn y { v={yield {{yes}}}; echo unexpected }
+received={y} && emit json $received
+echo $v
+for (i in one two) { v={continue}; echo unexpected }
+echo $v
+for (i in one two) { v={break}; echo unexpected }
+echo $i $v
+v={exit 0}
+echo unexpected
+"#;
+    for (dialect, output) in native_dialects(source) {
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout, b"old\n[\"yes\"]\nold\nold\none old\n",
+            "{dialect}: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
     }
 }

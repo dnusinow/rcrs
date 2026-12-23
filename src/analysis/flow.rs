@@ -208,6 +208,7 @@ impl Index {
                 crate::core::syntax::UnpackOperand::Value(value) => self.word(value, flow),
                 crate::core::syntax::UnpackOperand::Call(body) => flow.extend(self.compile(body)),
             },
+            WordKind::ResultGroup(body) => self.command(body, flow),
             WordKind::Substitute(separator, body) => {
                 if let Some(separator) = separator {
                     self.word(separator, flow);
@@ -223,8 +224,8 @@ impl Index {
             WordKind::Concat(left, right) => self.words([left.as_ref(), right.as_ref()], flow),
             WordKind::Variable(_, name, indices) => {
                 self.word(name, flow);
-                if let Some(indices) = indices {
-                    self.words(indices, flow);
+                for group in indices.iter().flatten() {
+                    self.words(group.words(), flow);
                 }
             }
             WordKind::Literal(..) | WordKind::Home(..) | WordKind::Data(_) => {}

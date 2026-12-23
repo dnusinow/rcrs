@@ -339,7 +339,7 @@ const OPERATIONS: &[Doc] = &[
     example(
         "get",
         "get PATH [DEFAULT] VALUE",
-        "Look up a key, one-based index, or nested path.",
+        "Look up a key, one-based index, nested path, or list of independent paths.",
         &["read json config.json |> get {{server, port}}"],
     ),
     doc(

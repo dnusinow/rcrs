@@ -294,6 +294,38 @@ fn lookup<'a>(mut value: &'a Value, path: &[Value]) -> Result<Option<&'a Value>,
     Ok(Some(value))
 }
 
+/// A nonempty vector consisting of vectors selects independent paths.
+/// The empty vector is the identity path; mixed path and scalar shapes
+/// are rejected by the ordinary path validator.
+pub(crate) fn multiple_paths(selector: &Value) -> bool {
+    matches!(selector, Value::Vector(items) if !items.is_empty() && items.iter().all(|item| matches!(item, Value::Vector(_))))
+}
+
+pub(crate) fn select_path(
+    value: &Value,
+    selector: &Value,
+    default: Option<&Value>,
+) -> Result<Value, String> {
+    let single = |path: &Value| {
+        lookup(value, path_steps(path))?
+            .or(default)
+            .cloned()
+            .ok_or_else(|| "missing data path".into())
+    };
+    if multiple_paths(selector) {
+        let Value::Vector(paths) = selector else {
+            unreachable!()
+        };
+        paths
+            .iter()
+            .map(single)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Vector)
+    } else {
+        single(selector)
+    }
+}
+
 fn put(entries: &mut Vec<(String, Value)>, key: String, value: Value) {
     if let Some((_, previous)) = entries.iter_mut().find(|(name, _)| name == &key) {
         *previous = value;
@@ -343,10 +375,7 @@ pub fn operate(
         (b"parse", [format, text]) => parse(string(format)?, string_bytes(text)?),
         (b"encode", [format, value]) => encode_document(string(format)?, value).map(Value::String),
         (b"get", [path, default @ .., value]) if default.len() <= 1 => {
-            lookup(value, path_steps(path))?
-                .or(default.first())
-                .cloned()
-                .ok_or_else(|| "missing data path".into())
+            select_path(value, path, default.first())
         }
         (b"has?", [member, Value::Vector(items)]) if !matches!(member, Value::Vector(_)) => {
             Ok(Value::Bool(items.contains(member)))
