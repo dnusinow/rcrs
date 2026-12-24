@@ -73,7 +73,7 @@ jobs:
           - image: debian:12
             dependencies: apt-get update && apt-get install -y python3 man-db tar gzip
           - image: fedora:44
-            dependencies: dnf install -y python3 man-db tar gzip gawk
+            dependencies: dnf install -y python3 man-db tar gzip gawk /usr/bin/col
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
