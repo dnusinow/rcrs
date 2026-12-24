@@ -2978,7 +2978,7 @@ fn parent_pipeline_restores_descriptors_and_jobs() {
         let mut job_group = shell_group;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut received = Vec::new();
-            read_until(&mut tty, &mut received, "% ");
+            read_until(&mut tty, &mut received, "\x1b[?2004h");
             tty.write_all(b"theme use rc; prompt=('pipe-test> ' '')\r")
                 .unwrap();
             read_until(&mut tty, &mut received, "pipe-test> ");
