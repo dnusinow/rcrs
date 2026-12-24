@@ -77,9 +77,6 @@ impl CompletionWorker {
         let request = self.active.as_mut()?;
         let mut buffer = [0; 8192];
         let completion = loop {
-            if Instant::now() >= request.deadline {
-                break None;
-            }
             match request.socket.read(&mut buffer) {
                 Ok(0) => break serde_json::from_slice(&request.reply).ok().flatten(),
                 Ok(size) if request.reply.len() + size <= REPLY_LIMIT => {
@@ -87,7 +84,12 @@ impl CompletionWorker {
                 }
                 Ok(_) => break None,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= request.deadline {
+                        break None;
+                    }
+                    return None;
+                }
                 Err(_) => break None,
             }
         };
@@ -146,5 +148,41 @@ fn wait(pid: libc::pid_t, flags: libc::c_int) -> bool {
         if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             return true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn completed_reply_survives_a_late_editor_poll() {
+        let mut worker = CompletionWorker::default();
+        worker
+            .start(|| {
+                Some(
+                    rcrs::editor::Completion {
+                        replace: 0..0,
+                        choices: Vec::new(),
+                        common: None,
+                    }
+                    .into(),
+                )
+            })
+            .unwrap();
+        let request = worker.active.as_mut().unwrap();
+        let mut event = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    request.pid as _,
+                    event.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        request.deadline = Instant::now() - Duration::from_millis(1);
+        assert!(matches!(worker.poll(), Some(Some(_))));
     }
 }
