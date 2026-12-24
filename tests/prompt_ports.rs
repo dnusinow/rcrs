@@ -72,6 +72,8 @@ fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
             echo '1 M. staged-change'
             echo '? untracked-change'
         }
+        # Keep the right-hand clock visible in the fixed-width preview.
+        fn _rcrs-theme-host { /usr/bin/printf %s ci }
         false
         theme preview atomic
         theme preview avit
@@ -85,7 +87,9 @@ fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
         let mut lines = output.lines();
         let atomic = lines.next().unwrap();
         assert!(atomic.starts_with("primary: ┌─[✗]─"), "{output}");
-        let (_, clock) = atomic.rsplit_once(" - ").expect("Atomic's clock");
+        let (_, clock) = atomic
+            .rsplit_once(" - ")
+            .unwrap_or_else(|| panic!("missing clock: {atomic}"));
         let (hour, minute) = clock.split_once(':').unwrap();
         assert!(
             [hour, minute]
