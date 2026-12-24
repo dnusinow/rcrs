@@ -44,10 +44,10 @@ fn palette_ranks_labels_and_supports_scoped_search() {
         "palette",
         r#"
         items={{c0: {{label: other, description: 'line start', group: Help}}, c1: {{label: beginning-of-line, description: 'Move to the start', group: Edit}}, c2: {{label: line, description: '', group: Edit}}}}
-        palette-match {{query: line, ids: {{c0, c1, c2}}, items: $items}} |> to json
-        palette-match {{query: 'start line', ids: {{c0, c1, c2}}, items: $items}} |> to json
-        palette-match {{query: bofl, ids: {{c0, c1, c2}}, items: $items}} |> to json
-        palette-match {{query: 'group:help line', ids: {{c0, c1, c2}}, items: $items}} |> to json
+        palette-match {{query: line, ids: {{c0, c1, c2}}, items: $items}} |> :to json
+        palette-match {{query: 'start line', ids: {{c0, c1, c2}}, items: $items}} |> :to json
+        palette-match {{query: bofl, ids: {{c0, c1, c2}}, items: $items}} |> :to json
+        palette-match {{query: 'group:help line', ids: {{c0, c1, c2}}, items: $items}} |> :to json
     "#,
     );
     assert_eq!(
@@ -63,12 +63,12 @@ fn grid_shares_geometry_between_rendering_and_navigation() {
         r#"
         items={{c0: {{label: Alpha}}, c1: {{label: Beta}}, c2: {{label: Gamma}}, c3: {{label: Delta}}, c4: {{label: Epsilon}}}}
         menu={{columns: 80, rows: 4, matches: {{c0, c1, c2, c3, c4}}, selected: c2, items: $items, query: '', filtering: false, event: {{kind: command, name: next}}, multiple: false}}
-        grid-update $menu |> to json
-        grid-view $menu |> get {{rows, 2, 3, text}} |> to json
-        assoc columns 20 $menu |> grid-update |> to json
-        assoc {{items, c1, label}} 東京 $menu |> grid-update |> to json
-        query=*_{parse json '"a\nb"'}
-        assoc query $query $menu |> grid-view |> get {{rows, 1, 1, text}} |> to json
+        grid-update $menu |> :to json
+        grid-view $menu |> :get {{rows, 2, 3, text}} |> :to json
+        :assoc columns 20 $menu |> grid-update |> :to json
+        :assoc {{items, c1, label}} 東京 $menu |> grid-update |> :to json
+        query=*_{:parse json '"a\nb"'}
+        :assoc query $query $menu |> grid-view |> :get {{rows, 1, 1, text}} |> :to json
     "#,
     );
     assert_eq!(
@@ -83,8 +83,8 @@ fn details_show_the_selected_annotation_and_respect_small_terminal() {
         "details",
         r#"
         menu={{rows: 3, visible: {{c0, c1}}, selected: c1, items: {{c0: {{label: --all, description: 'All files'}}, c1: {{label: --almost-all, description: 'Almost all files', annotation: 'Excludes dot and dot-dot'}}}}}}
-        details-view $menu |> get {{rows, 3, 1, text}} |> to json
-        assoc rows 1 $menu |> details-view |> get {{rows, 1, 1, text}} |> to json
+        details-view $menu |> :get {{rows, 3, 1, text}} |> :to json
+        :assoc rows 1 $menu |> details-view |> :get {{rows, 1, 1, text}} |> :to json
     "#,
     );
     assert_eq!(output, "\"Excludes dot and dot-dot\"\n\"> --almost-all\"\n");
@@ -97,9 +97,9 @@ fn finder_only_returns_an_id_from_the_supplied_matches() {
         r#"
         fn fzf { cat >/dev/null; echo c1 }
         menu={{matches: {{c0, c1}}, query: '', items: {{c0: {{label: same}}, c1: {{label: same}}}}}}
-        finder-select $menu |> to json
+        finder-select $menu |> :to json
         fn fzf { cat >/dev/null; echo unrelated }
-        finder-select $menu |> to json
+        finder-select $menu |> :to json
     "#,
     );
     assert_eq!(

@@ -668,6 +668,7 @@ pub(crate) enum Command {
     Switch(Word, Vec<Command>),
     Function(Vec<Word>, Option<Box<Command>>, Range<usize>),
     NameFunction(Word, Word, Range<usize>),
+    Namespace(Word, Box<Command>),
     Match(Word, Vec<Word>),
     And(Box<Command>, Box<Command>),
     Or(Box<Command>, Box<Command>),
@@ -802,6 +803,7 @@ pub fn last_argument(source: &str, dialect: Dialect, structured_data: bool) -> O
                 }
             }
             Command::Redirect(body, _)
+            | Command::Namespace(_, body)
             | Command::Not(body)
             | Command::Subshell(body)
             | Command::Background(body) => argument(body),
@@ -904,6 +906,7 @@ fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>)
         | Command::IfNot(body)
         | Command::For(_, _, body)
         | Command::Function(_, Some(body), _)
+        | Command::Namespace(_, body)
         | Command::Not(body)
         | Command::Subshell(body)
         | Command::Background(body) => visit(body),
@@ -1572,6 +1575,25 @@ impl Parser<'_> {
             });
         }
         let first = self.word()?;
+        if self.structured_data
+            && !self.legacy_collections
+            && matches!(&first.kind, WordKind::Literal(name, false) if name == b"namespace")
+            && self.can_word()
+            && !self.at_end()
+        {
+            let before = self.index;
+            let name = self.word()?;
+            if self.take(Op::LeftBrace) {
+                let body = Command::Namespace(name, Box::new(self.list(Some(Op::RightBrace))?));
+                let redirects = self.redirects()?;
+                return Ok(if redirects.is_empty() {
+                    body
+                } else {
+                    Command::Redirect(Box::new(body), redirects)
+                });
+            }
+            self.index = before;
+        }
         self.simple_prefix(first)
     }
 

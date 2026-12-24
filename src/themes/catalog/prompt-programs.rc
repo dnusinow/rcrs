@@ -3,18 +3,18 @@
 # Branch metadata comes from the passive prompt context. Worktree status and
 # counts are unknown; do not invoke Git or claim that the worktree is clean.
 fn _rcrs-theme-git {
-    if (~ *_{get git_branch $1 |> 'string?'} true) /usr/bin/printf '%s unknown 0 0 0 0 0' *_{get git_branch $1}
+    if (~ *_{:get git_branch $1 |> ':string?'} true) /usr/bin/printf '%s unknown 0 0 0 0 0' *_{:get git_branch $1}
 }
 
 fn _rcrs-theme-text {
-    if (~ *_{get $1 '' $2 |> 'string?'} true) /usr/bin/printf %s *_{get $1 '' $2}
+    if (~ *_{:get $1 '' $2 |> ':string?'} true) /usr/bin/printf %s *_{:get $1 '' $2}
 }
 
 # Use slash-only splitting so spaces and newlines in paths remain literal.
 # Zero keeps the full path. One shows the basename. Longer limits retain
 # an ellipsis when dropping path components. In each case HOME may be "~".
 fn _rcrs-theme-cwd {
-    directory=*_{get cwd $2}
+    directory=*_{:get cwd $2}
     ifs='' { home_dir=`{_rcrs-theme-text home $2} }
     label=''
     home_parts=()
@@ -64,7 +64,7 @@ fn _rcrs-theme-host {
 }
 
 fn _rcrs-theme-powerline {
-    ~ *_{get glyphs $1} powerline && ! ~ *_{get color $1} none
+    ~ *_{:get glyphs $1} powerline && ! ~ *_{:get color $1} none
 }
 
 fn _rcrs-theme-root {
@@ -100,7 +100,7 @@ fn _rcrs-theme-bash-nwinkler {
         }
     }
     arrow=success
-    if (~ *_{get {{status, failed}} $1} true) arrow=failure
+    if (~ *_{:get {{status, failed}} $1} true) arrow=failure
 
     yield {{primary: {{
         {{text: '('^$"clock^') '}},
@@ -136,9 +136,9 @@ fn _rcrs-theme-bash-atomic {
     }
     failed=''
     failure_code=''
-    if (~ *_{get {{status, failed}} $1} true) {
+    if (~ *_{:get {{status, failed}} $1} true) {
         failed='[✗]─'
-        failure_code=*_{get {{status, code}} $1}^' '
+        failure_code=*_{:get {{status, code}} $1}^' '
     }
     marker='└──●  '
     marker_style=marker
@@ -176,7 +176,7 @@ fn _rcrs-theme-bash-modern {
         if (~ $repo(2) staged modified dirty) branch='[±]['^$repo(1)^'*]'
     }
     frame=frame
-    if (~ *_{get {{status, failed}} $1} true) frame=failure
+    if (~ *_{:get {{status, failed}} $1} true) frame=failure
 
     yield {{primary: {{
         {{text: '┌─', style: $frame}},
@@ -337,11 +337,11 @@ fn _rcrs-theme-fish-bobthefish {
             if (! ~ $repo(5) 0) changes=$changes^' …'
         }
     }
-    if (~ *_{get {{status, failed}} $1} true)
-        failed=' !'^*_{get {{status, code}} $1}^' '
-    if (! ~ *_{get {{jobs, active}} $1} 0)
-        jobs=' ×'^*_{get {{jobs, active}} $1}^' '
-    switch (*_{get mode $1}) {
+    if (~ *_{:get {{status, failed}} $1} true)
+        failed=' !'^*_{:get {{status, code}} $1}^' '
+    if (! ~ *_{:get {{jobs, active}} $1} 0)
+        jobs=' ×'^*_{:get {{jobs, active}} $1}^' '
+    switch (*_{:get mode $1}) {
         case vi-normal
             mode_badge=' N '
             mode_style=normal
@@ -376,9 +376,9 @@ fn _rcrs-theme-fish-tide {
         if (! ~ $repo(5) 0) mark=$mark^' ?'^$repo(5)
     }
     glyph='❯ '
-    if (~ *_{get mode $1} vi-normal) glyph='❮ '
+    if (~ *_{:get mode $1} vi-normal) glyph='❮ '
     color=character
-    if (~ *_{get {{status, failed}} $1} true) color=failure
+    if (~ *_{:get {{status, failed}} $1} true) color=failure
 
     yield {{primary: {{
         {{text: $"directory, style: path}},
@@ -405,8 +405,8 @@ fn _rcrs-theme-zsh-agnoster {
     branch=''
     branch_style=branch
     python=''
-    if (~ *_{get {{status, failed}} $1} true) failed=' ✘ '
-    if (! ~ *_{get {{jobs, active}} $1} 0) jobs=' ⚙ '
+    if (~ *_{:get {{status, failed}} $1} true) failed=' ✘ '
+    if (! ~ *_{:get {{jobs, active}} $1} 0) jobs=' ⚙ '
     if (_rcrs-theme-root) privilege=' ⚡ '
     if (! ~ $#repo 0) {
         branch=' ⎇ '^$repo(1)^' '
@@ -461,8 +461,8 @@ fn _rcrs-theme-zsh-avit {
         if (! ~ $repo(5) 0) summary=$summary^'◒'^$repo(5)^' '
     }
     if (_rcrs-theme-root) cursor=failure
-    if (~ *_{get mode $1} vi-normal) indicator='❮❮❮ '
-    if (~ *_{get {{status, failed}} $1} true) mark='⍉'
+    if (~ *_{:get mode $1} vi-normal) indicator='❮❮❮ '
+    if (~ *_{:get {{status, failed}} $1} true) mark='⍉'
 
     yield {{
         primary: {{
@@ -549,8 +549,8 @@ fn _rcrs-theme-zsh-af-magic {
         ifs='' { env_name=`{_rcrs-theme-basename $virtualenv} }
         environment='['^$"env_name^'] '
     }
-    if (~ *_{get {{status, failed}} $1} true)
-        failed=*_{get {{status, code}} $1}^' ↵ '
+    if (~ *_{:get {{status, failed}} $1} true)
+        failed=*_{:get {{status, code}} $1}^' ↵ '
 
     yield {{
         primary: {{
@@ -570,7 +570,7 @@ fn _rcrs-theme-zsh-af-magic {
 }
 
 fn _rcrs-theme-zsh-josh {
-    directory=*_{get cwd $1}
+    directory=*_{:get cwd $1}
     ifs='' {
         who=`{_rcrs-theme-text user $1}
         machine=`{_rcrs-theme-host $1}
@@ -579,7 +579,7 @@ fn _rcrs-theme-zsh-josh {
     branch=''
     mark=''
     color=symbol
-    if (~ *_{get {{status, failed}} $1} true) color=failure
+    if (~ *_{:get {{status, failed}} $1} true) color=failure
     if (! ~ $#repo 0) {
         branch='('^$repo(1)
         mark=')'
@@ -618,8 +618,8 @@ fn _rcrs-theme-zsh-jonathan {
         branch='('^$repo(1)^')──'
         if (~ $repo(2) staged modified dirty) branch='('^$repo(1)^'✗)──'
     }
-    if (~ *_{get {{status, failed}} $1} true)
-        failed=*_{get {{status, code}} $1}^' ↵ '
+    if (~ *_{:get {{status, failed}} $1} true)
+        failed=*_{:get {{status, code}} $1}^' ↵ '
     if (! ~ $"VIRTUAL_ENV '') {
         ifs='' { env_name=`{_rcrs-theme-basename $"VIRTUAL_ENV} }
         environment='('^$"env_name^')'
@@ -891,7 +891,7 @@ fn _rcrs-theme-zsh-ys {
         {{text: $mark, style: $state}},
         {{text: $environment, style: branch}},
         {{text: ' ['^$"clock^'] '}},
-        {{text: 'C:'^*_{get {{status, code}} $1}, style: status}},
+        {{text: 'C:'^*_{:get {{status, code}} $1}, style: status}},
         {{kind: line_break}},
         {{text: '$ ', style: status}}
     }}}}
@@ -903,7 +903,7 @@ fn _rcrs-theme-zsh-robby {
     branch=''
     dirty=''
     arrow=arrow
-    if (~ *_{get {{status, failed}} $1} true) arrow=failure
+    if (~ *_{:get {{status, failed}} $1} true) arrow=failure
     if (! ~ $#repo 0) {
         branch='git:('^$repo(1)^') '
         if (~ $repo(2) staged modified dirty) dirty='✗ '
@@ -1068,13 +1068,13 @@ fn _rcrs-theme-zsh-flazz {
         color=privileged
         symbol='# '
     }
-    if (~ *_{get mode $1} vi-normal) mark='<<< '
+    if (~ *_{:get mode $1} vi-normal) mark='<<< '
     if (! ~ $#repo 0) {
         branch='‹'^$repo(1)^'› '
         if (~ $repo(2) staged modified dirty) branch='‹'^$repo(1)^'*› '
     }
-    if (~ *_{get {{status, failed}} $1} true)
-        failed=*_{get {{status, code}} $1}^' ↵'
+    if (~ *_{:get {{status, failed}} $1} true)
+        failed=*_{:get {{status, code}} $1}^' ↵'
 
     yield {{
         primary: {{
@@ -1116,8 +1116,8 @@ fn _rcrs-theme-zsh-muse {
         ifs='' { env_name=`{_rcrs-theme-basename $"VIRTUAL_ENV} }
         python=' ['^$"env_name^']'
     }
-    if (~ *_{get {{status, failed}} $1} true)
-        failed=' ['^*_{get {{status, code}} $1}^']'
+    if (~ *_{:get {{status, failed}} $1} true)
+        failed=' ['^*_{:get {{status, code}} $1}^']'
 
     yield {{primary: {{
         {{text: $"directory, style: directory}},
@@ -1148,8 +1148,8 @@ fn _rcrs-theme-zsh-sorin {
         color=privileged
         marker=' # '
     }
-    if (~ *_{get mode $1} vi-normal) mark='❮❮❮ '
-    if (~ *_{get {{status, failed}} $1} true) failure='⏎'
+    if (~ *_{:get mode $1} vi-normal) mark='❮❮❮ '
+    if (~ *_{:get {{status, failed}} $1} true) failure='⏎'
     if (! ~ $#repo 0) {
         branch=' git:'^$repo(1)
         if (! ~ $repo(3) 0) staged=' ✚'

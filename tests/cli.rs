@@ -369,7 +369,7 @@ fn interactive_prompt_displays_only_final_successful_structured_results() {
             .take()
             .unwrap()
             .write_all(
-                b"parse json true; parse json false\nparse json null\nparse json bad\nprintf ok\n",
+                b":parse json true; :parse json false\n:parse json null\n:parse json bad\nprintf ok\n",
             )
             .unwrap();
         let output = child.wait_with_output().unwrap();

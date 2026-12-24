@@ -1,3 +1,4 @@
+use super::namespaces::{self, Namespaces};
 use super::{Bytes, Field, Shell, Values, Word, glob, only_assignments, select};
 use crate::core::syntax::{Command, Op, Subscript, UnpackMode, UnpackOperand};
 use crate::core::{Dialect, Error};
@@ -126,6 +127,8 @@ pub(super) struct Binding {
 #[derive(Default)]
 pub(super) struct Structured {
     pub(super) bindings: HashMap<Bytes, Binding>,
+    pub(super) namespaces: Namespaces,
+    next_capture: u64,
     functions: HashMap<u64, Rc<Callable>>,
     next_function: u64,
     pub(super) named_functions: HashMap<Bytes, u64>,
@@ -150,6 +153,8 @@ struct Callable {
     body: Command,
     captured: Option<Snapshot>,
     name: Option<Bytes>,
+    namespace: Bytes,
+    builtin: Option<Bytes>,
 }
 
 impl Structured {
@@ -157,7 +162,14 @@ impl Structured {
         self.named_functions.get(name).copied()
     }
 
-    fn store(&mut self, body: Command, captured: Option<Snapshot>, name: Option<Bytes>) -> u64 {
+    fn store(
+        &mut self,
+        body: Command,
+        captured: Option<Snapshot>,
+        name: Option<Bytes>,
+        namespace: Bytes,
+        builtin: Option<Bytes>,
+    ) -> u64 {
         let id = self.next_function;
         self.next_function += 1;
         self.functions.insert(
@@ -166,6 +178,8 @@ impl Structured {
                 body,
                 captured,
                 name,
+                namespace,
+                builtin,
             }),
         );
         id
@@ -228,7 +242,8 @@ impl Structured {
     pub(super) fn named_definitions(&self) -> impl Iterator<Item = (&Bytes, &Command)> {
         self.named_functions.iter().filter_map(|(name, id)| {
             let function = self.functions.get(id)?;
-            (!uses_structured(&function.body)).then_some((name, &function.body))
+            (function.builtin.is_none() && !uses_structured(&function.body))
+                .then_some((name, &function.body))
         })
     }
 }
@@ -255,8 +270,12 @@ impl Shell {
             for &(name, value) in super::SEPARATORS {
                 self.vars.insert(name.to_vec(), vec![value.to_vec()]);
             }
+            self.initialize_namespace_library();
             for (name, body) in functions {
-                self.define_callable(name, body);
+                let name = self.definition_name(name, true);
+                if !namespaces::is_library_name(&name) {
+                    self.define_callable(name, body);
+                }
             }
         } else if !enabled {
             self.structured = None;
@@ -326,14 +345,17 @@ impl Shell {
 
     pub(super) fn has_function(&self, name: &[u8]) -> bool {
         match &self.structured {
-            Some(state) => state.callable_name(name).is_some(),
+            Some(_) => self.selected_callable(name).is_some(),
             None => self.functions.contains_key(name),
         }
     }
 
     pub(super) fn active_function_body(&self, name: &[u8]) -> Option<&Command> {
         match &self.structured {
-            Some(state) => Some(&state.functions.get(&state.callable_name(name)?)?.body),
+            Some(state) => {
+                let function = state.functions.get(&self.selected_callable(name)?)?;
+                function.builtin.is_none().then_some(&function.body)
+            }
             None => self.functions.get(name),
         }
     }
@@ -346,7 +368,8 @@ impl Shell {
         let Some(state) = &self.structured else {
             return Ok(false);
         };
-        let Some(arguments) = state.bindings.get(name) else {
+        let (resolved, _) = self.resolve_name(name, false);
+        let Some(arguments) = state.bindings.get(&resolved) else {
             return Ok(false);
         };
         output.write_all(&super::format::quote_word(name))?;
@@ -378,7 +401,22 @@ impl Shell {
 
     pub(super) fn define_callable(&mut self, name: Bytes, body: Command) {
         let state = self.structured.as_mut().expect("structured mode");
-        let id = state.store(body, None, Some(name.clone()));
+        let namespace = namespaces::split(&name)
+            .map(|(ns, _)| ns.to_vec())
+            .unwrap_or_default();
+        let id = state.store(body, None, Some(name.clone()), namespace, None);
+        state.named_functions.insert(name, id);
+    }
+
+    pub(super) fn define_library_callable(&mut self, name: Bytes, builtin: Bytes) {
+        let state = self.structured.as_mut().unwrap();
+        let id = state.store(
+            Command::List(Vec::new()),
+            None,
+            Some(name.clone()),
+            b"rcrs".to_vec(),
+            Some(builtin),
+        );
         state.named_functions.insert(name, id);
     }
 
@@ -400,7 +438,11 @@ impl Shell {
         let function = self.structured.as_ref().unwrap().function(*id)?;
         self.set_signal_handler(&name, true)?;
         self.invalid_functions.remove(&name);
-        self.define_callable(name, function.body.clone());
+        if let Some(builtin) = &function.builtin {
+            self.define_library_callable(name, builtin.clone());
+        } else {
+            self.define_callable(name, function.body.clone());
+        }
         if self.dialect == Dialect::Rakitzis {
             self.set_status(0);
         }
@@ -408,32 +450,55 @@ impl Shell {
     }
 
     pub(super) fn lambda(&mut self, body: &Command) -> Value {
-        let state = self.structured.as_mut().expect("structured mode");
+        let namespace = self.namespace_active();
         let mut captured = Snapshot {
-            words: self.vars.clone(),
-            bindings: state.bindings.clone(),
+            words: HashMap::new(),
+            bindings: HashMap::new(),
         };
-        for name in [
-            b"*".as_slice(),
-            b"0",
-            b"status",
-            b"bqstatus",
-            b"pid",
-            b"apid",
-            b"apids",
-        ] {
-            captured.words.remove(name);
-            captured.bindings.remove(name);
+        for name in self.visible_variable_names() {
+            let (key, _) = self.resolve_name(&name, false);
+            let (words, binding) = self.binding(&key);
+            if let Some(words) = words {
+                captured.words.insert(name.clone(), words);
+            }
+            if let Some(binding) = binding {
+                captured.bindings.insert(name, binding);
+            }
         }
-        Value::Function(state.store(body.clone(), Some(captured), None))
+        let state = self.structured.as_mut().unwrap();
+        Value::Function(state.store(body.clone(), Some(captured), None, namespace, None))
     }
 
     fn selected_callable(&self, name: &[u8]) -> Option<u64> {
-        self.structured.as_ref()?.callable_name(name)
+        let (name, _) = self.resolve_name(name, true);
+        self.structured.as_ref()?.callable_name(&name)
+    }
+
+    pub(crate) fn is_library_command(&self, name: &[u8]) -> bool {
+        self.selected_callable(name)
+            .and_then(|id| self.structured.as_ref()?.functions.get(&id))
+            .is_some_and(|function| function.builtin.is_some())
+    }
+
+    fn escaped_library_callable(&self, name: &[u8]) -> Option<u64> {
+        let state = self.structured.as_ref()?;
+        if namespaces::is_library_name(name) {
+            return self.selected_callable(name);
+        }
+        let target = self.imported_function_key(name)?;
+        let id = state.callable_name(target)?;
+        state.functions.get(&id)?.builtin.as_ref()?;
+        Some(id)
     }
 
     pub(super) fn call_data_name(&mut self, name: &[u8], args: Slots) -> Result<bool, Error> {
         let Some(id) = self.selected_callable(name) else {
+            if self.missing_alias(name, true) {
+                return Err(Error::runtime(format!(
+                    "missing imported function member {:?}",
+                    OsStr::from_bytes(name)
+                )));
+            }
             return Ok(false);
         };
         self.call_value(id, Some(name), args)?;
@@ -504,26 +569,28 @@ impl Shell {
             .as_ref()
             .expect("structured mode")
             .function(id)?;
-        let snapshot = function.captured.clone().map(|captured| {
-            let words = std::mem::replace(&mut self.vars, captured.words);
-            let state = self.structured.as_mut().expect("structured mode");
-            let bindings = std::mem::replace(&mut state.bindings, captured.bindings);
-            // Invocation bindings are supplied by the active evaluator,
-            // including the status before the call.
-            for name in [
-                b"0".as_slice(),
-                b"status",
-                b"bqstatus",
-                b"pid",
-                b"apid",
-                b"apids",
-            ] {
-                self.restore_binding(
-                    name.to_vec(),
-                    (words.get(name).cloned(), bindings.get(name).cloned()),
-                );
+        if let Some(builtin) = &function.builtin {
+            return self.structured_builtin(builtin, &args).map(|_| ());
+        }
+        let previous_namespace = self.enter_namespace(function.namespace.clone());
+        let frame = function.captured.clone().map(|captured| {
+            let state = self.structured.as_mut().unwrap();
+            let id = state.next_capture;
+            state.next_capture += 1;
+            let prefix = [namespaces::CAPTURE_PREFIX, id.to_string().as_bytes(), b"-"].concat();
+            let previous = state
+                .namespaces
+                .capture
+                .replace((function.namespace.clone(), prefix.clone()));
+            for (name, words) in captured.words {
+                self.vars.insert([prefix.as_slice(), &name].concat(), words);
             }
-            Snapshot { words, bindings }
+            for (name, binding) in captured.bindings {
+                state
+                    .bindings
+                    .insert([prefix.as_slice(), &name].concat(), binding);
+            }
+            (prefix, previous)
         });
         let old_args = self.binding(b"*");
         self.assign_slots(b"*".to_vec(), args);
@@ -533,23 +600,21 @@ impl Shell {
             self.assign(b"0".to_vec(), vec![name.to_vec()]);
         }
         self.function_depth += 1;
-        self.callback_depth += usize::from(snapshot.is_some());
+        self.callback_depth += usize::from(frame.is_some());
         let evaluation = self.eval(&function.body);
-        self.callback_depth -= usize::from(snapshot.is_some());
+        self.callback_depth -= usize::from(frame.is_some());
         self.function_depth -= 1;
         self.restore_binding(b"*".to_vec(), old_args);
         if let Some(old) = old_zero {
             self.restore_binding(b"0".to_vec(), old);
         }
-        if let Some(snapshot) = snapshot {
-            let runtime_bindings = [b"status".as_slice(), b"bqstatus", b"apid", b"apids"]
-                .map(|name| (name, self.binding(name)));
-            self.vars = snapshot.words;
-            self.structured.as_mut().expect("structured mode").bindings = snapshot.bindings;
-            for (name, binding) in runtime_bindings {
-                self.restore_binding(name.to_vec(), binding);
-            }
+        if let Some((prefix, previous)) = frame {
+            self.vars.retain(|key, _| !key.starts_with(&prefix));
+            let state = self.structured.as_mut().unwrap();
+            state.bindings.retain(|key, _| !key.starts_with(&prefix));
+            state.namespaces.capture = previous;
         }
+        self.enter_namespace(previous_namespace);
         if matches!(self.flow, super::Flow::Return) {
             self.flow = super::Flow::Normal;
         }
@@ -578,9 +643,10 @@ impl Shell {
                     .collect(),
             );
         }
+        let (resolved, _) = self.resolve_name(name, false);
         state
             .bindings
-            .get(name)
+            .get(&resolved)
             .map(|binding| binding.slots.clone())
             .or_else(|| {
                 self.lookup(name).map(|values| {
@@ -816,10 +882,10 @@ impl Shell {
             // Once a structured lookup has begun, subsequent groups must
             // traverse its result as data, including a selected scalar.
             let select_collection = !select_positional_slots
-                && matches!(values.as_slice(), [slot] if structured_traversal || has_path || matches!(slot, Argument::Value(Value::Vector(_) | Value::Dict(_))));
+                && matches!(values.as_slice(), [slot] if structured_traversal || has_path || matches!(slot, Argument::Value(Value::Vector(_) | Value::Dict(_) | Value::Namespace(_))));
             if select_collection {
                 let collection = into_value(values.pop().unwrap());
-                let (value, count) = Self::select_collection(&collection, args)?;
+                let (value, count) = self.select_collection(&collection, args)?;
                 values = vec![value_argument(value)];
                 explicit_sequence = false;
                 structured_traversal = true;
@@ -873,7 +939,7 @@ impl Shell {
             .collect())
     }
 
-    fn select_collection(value: &Value, args: Slots) -> Result<(Value, usize), Error> {
+    fn select_collection(&self, value: &Value, args: Slots) -> Result<(Value, usize), Error> {
         let mut multiple = args.len() != 1;
         let mut selected = Vec::new();
         for arg in args {
@@ -887,7 +953,10 @@ impl Shell {
                 multiple = true;
                 continue;
             }
-            let result = operations::select_path(value, &selector, None).map_err(Error::runtime)?;
+            let result = operations::select_path_with(value, &selector, None, |id| {
+                self.namespace_snapshot(id)
+            })
+            .map_err(Error::runtime)?;
             if operations::multiple_paths(&selector) {
                 let Value::Vector(items) = result else {
                     unreachable!()
@@ -940,6 +1009,8 @@ impl Shell {
     }
 
     pub(super) fn is_explicit_sequence(&self, name: &[u8]) -> bool {
+        let (resolved, _) = self.resolve_name(name, false);
+        let name = resolved.as_slice();
         name == b"*"
             || self
                 .structured
@@ -1021,8 +1092,16 @@ impl Shell {
             }
             Argument::Word(word) => word.as_bytes(),
         };
-        if self.call_data_name(command, args.to_vec())? {
-            return Ok(());
+        if !command.contains(&b'/') {
+            if self.call_data_name(command, args.to_vec())? {
+                return Ok(());
+            }
+            if namespaces::split(command).is_some() {
+                return Err(Error::runtime(format!(
+                    "unknown namespace function {:?}",
+                    OsStr::from_bytes(command)
+                )));
+            }
         }
         if let Some(mut hook) = self.structured.as_mut().and_then(|state| state.hook.take()) {
             let outcome = hook(self, arguments);
@@ -1036,12 +1115,28 @@ impl Shell {
         }
         if command == b"builtin"
             && let Some((Argument::Word(name), args)) = args.split_first()
-            && self.structured_builtin(name.as_bytes(), args)?
         {
-            return Ok(());
+            if let Some(id) = self.escaped_library_callable(name.as_bytes()) {
+                return self.call_value(id, None, args.to_vec());
+            }
+            match name.as_bytes() {
+                b"yield" => {
+                    self.structured_builtin(b"yield", args)?;
+                    return Ok(());
+                }
+                b"namespace" => return self.namespace_command(args),
+                b"import" => return self.import_namespace(args),
+                _ => {}
+            }
         }
-        if self.structured_builtin(command, args)? {
-            return Ok(());
+        match command {
+            b"yield" => {
+                self.structured_builtin(command, args)?;
+                return Ok(());
+            }
+            b"namespace" => return self.namespace_command(args),
+            b"import" => return self.import_namespace(args),
+            _ => {}
         }
         let words = byte_arguments(arguments)?;
         self.execute(&words, tail)
@@ -1140,6 +1235,32 @@ impl Shell {
                     ));
                 }
             },
+            b"get" => {
+                let values = arguments_to_values(args)?;
+                let [path, default @ .., value] = values.as_slice() else {
+                    return Err(Error::runtime("usage: get PATH [DEFAULT] VALUE"));
+                };
+                if default.len() > 1 {
+                    return Err(Error::runtime("usage: get PATH [DEFAULT] VALUE"));
+                }
+                let result = operations::select_path_with(value, path, default.first(), |id| {
+                    self.namespace_snapshot(id)
+                })
+                .map_err(Error::runtime)?;
+                self.set_data_result(result);
+                self.set_status(0);
+            }
+            b"has?"
+                if let [path, value] = args
+                    && !matches!(value, Argument::Value(Value::Vector(_))) =>
+            {
+                let (path, value) = (into_value(path.clone()), into_value(value.clone()));
+                let result =
+                    operations::has_path_with(&value, &path, |id| self.namespace_snapshot(id))
+                        .map_err(Error::runtime)?;
+                self.set_data_result(Value::Bool(result));
+                self.set_status(0);
+            }
             _ if operations::is_operation(command) => {
                 let mut callback_error = None;
                 let result = if command == b"read" {
@@ -1248,7 +1369,7 @@ fn uses_structured(command: &Command) -> bool {
         Command::Simple(args, redirs) => {
             let typed_builtin = |word: &Word| {
                 matches!(&word.kind, super::WordKind::Literal(name, _) if
-                    matches!(name.as_slice(), b"to" | b"yield" | b"ref") || operations::is_operation(name))
+                    matches!(name.as_slice(), b"yield" | b"import" | b"namespace") || namespaces::split(name).is_some_and(|(ns, member)| ns == b"rcrs" && namespaces::library_members().any(|op| op == member)))
             };
             args.first().is_some_and(typed_builtin)
                 || matches!(args.as_slice(), [first, second, ..] if
@@ -1274,7 +1395,7 @@ fn uses_structured(command: &Command) -> bool {
             word_depends_on_data(subject) || cases.iter().any(uses_structured)
         }
         Command::Function(names, body, _) => words(names) || optional_command(body),
-        Command::NameFunction(..) => true,
+        Command::NameFunction(..) | Command::Namespace(..) => true,
         Command::Match(subject, patterns) => word_depends_on_data(subject) || words(patterns),
         Command::And(left, right)
         | Command::Or(left, right)
@@ -1296,7 +1417,7 @@ mod tests {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let mut shell = Shell::new(dialect, "rcrs".into(), Vec::new());
             shell.set_structured_data(true);
-            shell.run(b"fn prompt-value { yield {{$1, $2}} }; fn final-value { get cwd $1 }; fn no-value { true }").unwrap();
+            shell.run(b"fn prompt-value { yield {{$1, $2}} }; fn final-value { :get cwd $1 }; fn no-value { true }").unwrap();
             let path = Value::Bytes(b"/tmp/path \xff".to_vec());
             let context = Value::Dict(vec![("cwd".into(), path.clone())]);
             assert_eq!(
@@ -1326,11 +1447,21 @@ mod tests {
         shell
             .run(b"f=lam{ yield kept }; outer=lam{ yield lam{ value=$f; yield $value } }; fn keep { alias=$1 }; $outer |> keep")
             .unwrap();
-        assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 4);
+        let library_count = namespaces::library_members().count();
+        assert_eq!(
+            shell.structured.as_ref().unwrap().functions.len(),
+            library_count + 4
+        );
         shell.run(b"outer=(); f=(); fn keep").unwrap();
-        assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 2);
+        assert_eq!(
+            shell.structured.as_ref().unwrap().functions.len(),
+            library_count + 2
+        );
         shell.run(b"alias=()").unwrap();
-        assert!(shell.structured.as_ref().unwrap().functions.is_empty());
+        assert_eq!(
+            shell.structured.as_ref().unwrap().functions.len(),
+            library_count
+        );
     }
 
     #[test]

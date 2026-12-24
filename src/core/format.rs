@@ -344,6 +344,12 @@ impl Formatter {
                     self.group(body);
                 }
             }
+            Command::Namespace(name, body) => {
+                self.append(b"namespace ");
+                self.word(name);
+                self.append(b" ");
+                self.group(body);
+            }
             Command::NameFunction(name, value, _) => {
                 self.append(b"fn ");
                 self.word(name);

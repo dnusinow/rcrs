@@ -25,6 +25,7 @@ pub enum Value {
     Vector(Vec<Value>),
     Dict(Vec<(String, Value)>),
     Function(u64),
+    Namespace(u64),
     /// A TOML date/time in its lexical representation.
     DateTime(String),
     NonFinite(NonFinite),
@@ -55,7 +56,9 @@ impl PartialEq for Value {
                 b.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 a == b
             }
-            (Self::Function(a), Self::Function(b)) => a == b,
+            (Self::Function(a), Self::Function(b)) | (Self::Namespace(a), Self::Namespace(b)) => {
+                a == b
+            }
             (Self::NonFinite(a), Self::NonFinite(b)) => a == b,
             _ => false,
         }

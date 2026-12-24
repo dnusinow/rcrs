@@ -24,11 +24,11 @@ fn bindings_can_be_inspected_as_data_and_reset() {
         "rcrs_keymap=vi
          rcrs_chord_timeout_ms=75
          bind chord vi-insert 'k j' editor vi-normal
-         bind show 'k j' |> to json
+         bind show 'k j' |> :to json
          bind reset vi-insert 'k j'
-         bind list |> to json
-         bind maps |> to json
-         editor actions |> to json
+         bind list |> :to json
+         bind maps |> :to json
+         editor actions |> :to json
         ",
     );
     assert!(output.status.success(), "{output:?}");
@@ -49,7 +49,7 @@ fn bindings_can_be_inspected_as_data_and_reset() {
 fn inspection_reports_the_completion_fallback_and_session_builtins() {
     let output = shell(
         "bind emacs ctrl-o editor submit
-         bind show completion ctrl-o |> to json
+         bind show completion ctrl-o |> :to json
          whatis bind editor help\n",
     );
     assert!(output.status.success(), "{output:?}");

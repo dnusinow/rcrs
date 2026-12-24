@@ -7,11 +7,14 @@ use std::ops::Range;
 #[derive(Default)]
 pub(super) struct Index {
     pub symbols: Vec<Symbol>,
+    namespace: Vec<u8>,
+    pub native: bool,
 }
 
 pub(super) struct Site {
     pub words: Vec<SiteWord>,
     source_path: Option<Vec<u8>>,
+    namespace: Vec<u8>,
 }
 
 impl Site {
@@ -43,7 +46,22 @@ fn literal(word: &Word) -> Option<&[u8]> {
     }
 }
 
+fn qualified(namespace: &[u8], name: &[u8]) -> Vec<u8> {
+    if namespace.is_empty() || name.contains(&b':') {
+        name.to_vec()
+    } else {
+        [namespace, b":", name].concat()
+    }
+}
+
 impl Index {
+    fn compile_in(&mut self, body: &Command, namespace: Vec<u8>) -> Vec<Flow> {
+        let previous = std::mem::replace(&mut self.namespace, namespace);
+        let flow = self.compile(body);
+        self.namespace = previous;
+        flow
+    }
+
     pub fn compile(&mut self, command: &Command) -> Vec<Flow> {
         let mut flow = Vec::new();
         self.command(command, &mut flow);
@@ -92,6 +110,7 @@ impl Index {
                             })
                             .collect(),
                         source_path,
+                        namespace: self.namespace.clone(),
                     },
                     name.map(<[u8]>::to_vec),
                 ));
@@ -99,7 +118,12 @@ impl Index {
             Command::Function(names, body, extent) => {
                 let names: Vec<_> = names
                     .iter()
-                    .filter_map(|word| Some((literal(word)?.to_vec(), word.span.clone())))
+                    .filter_map(|word| {
+                        Some((
+                            qualified(&self.namespace, literal(word)?),
+                            word.span.clone(),
+                        ))
+                    })
                     .collect();
                 if body.is_some() {
                     self.symbols
@@ -110,20 +134,41 @@ impl Index {
                             extent: extent.clone(),
                         }));
                 }
-                let body = body.as_deref().map(|body| self.compile(body));
+                let namespace = if self.native {
+                    names
+                        .first()
+                        .and_then(|(name, _)| {
+                            let offset = name.iter().position(|byte| *byte == b':')?;
+                            Some(if offset == 0 {
+                                b"rcrs".to_vec()
+                            } else {
+                                name[..offset].to_vec()
+                            })
+                        })
+                        .unwrap_or_else(|| self.namespace.clone())
+                } else {
+                    Vec::new()
+                };
+                let body = body.as_deref().map(|body| self.compile_in(body, namespace));
                 flow.push(Flow::Define(names, body));
+            }
+            Command::Namespace(name, body) => {
+                self.word(name, flow);
+                let scope = literal(name).map_or_else(Vec::new, <[u8]>::to_vec);
+                flow.extend(self.compile_in(body, scope));
             }
             Command::NameFunction(name, value, extent) => {
                 self.word(name, flow);
                 let mut names = Vec::new();
                 if let Some(bytes) = literal(name) {
+                    let qualified = qualified(&self.namespace, bytes);
                     self.symbols.push(Symbol {
-                        name: display_text(bytes),
+                        name: display_text(&qualified),
                         kind: "function",
                         definition: name.span.clone(),
                         extent: extent.clone(),
                     });
-                    names.push((bytes.to_vec(), name.span.clone()));
+                    names.push((qualified, name.span.clone()));
                 }
                 let body = if let WordKind::Lambda(body) = &value.kind {
                     self.compile(body)
@@ -139,7 +184,7 @@ impl Index {
                     self.command(body, flow);
                 } else if let Some(bytes) = literal(name) {
                     self.symbols.push(Symbol {
-                        name: display_text(bytes),
+                        name: display_text(&qualified(&self.namespace, bytes)),
                         kind: "variable",
                         definition: name.span.clone(),
                         extent: name.span.start..value.span.end,
@@ -291,7 +336,11 @@ impl<'a> Walk<'a, '_> {
         for item in block {
             match item {
                 Flow::Call(site, name) => {
-                    let reach = name.as_ref().and_then(|name| state.get(name));
+                    let reach = name.as_ref().and_then(|name| {
+                        state
+                            .get(&qualified(&site.namespace, name))
+                            .or_else(|| state.get(name))
+                    });
                     if document == self.target
                         && let Some(range) = site.extent()
                         && super::touches(&range, self.cursor)

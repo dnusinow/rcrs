@@ -303,7 +303,7 @@ fn programmable_preview_returns_styled_slots_with_context_and_arguments() {
         "
             fn preview-demo {
                 echo output-must-not-leak
-                place=*_{get cwd $3}
+                place=*_{:get cwd $3}
                 yield {{
                     primary: {{ {{text: $1, style: {{fg: green}}}}, {{kind: line_break}}, {{text: $place}} }},
                     right: {{ {{text: right-marker}} }},
@@ -395,8 +395,8 @@ fn theme_context_exposes_a_current_structured_snapshot() {
         "rcrs_keymap=vi
          rcrs_prompt_glyphs=powerline
          false
-         theme context |> to json
-         theme context |> get preview |> to json
+         theme context |> :to json
+         theme context |> :get preview |> :to json
         ",
     );
     assert!(output.status.success(), "{output:?}");
@@ -429,8 +429,8 @@ fn theme_context_exposes_a_current_structured_snapshot() {
 fn theme_context_can_be_serialized_inside_a_pipe_or_command_substitution() {
     let output = preview_script(
         "false
-         {theme context |> to json} | cat
-         ifs='' { snapshot=`{theme context |> to json} }
+         {theme context |> :to json} | cat
+         ifs='' { snapshot=`{theme context |> :to json} }
          printf '%s' $snapshot
         ",
     );

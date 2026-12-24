@@ -2,6 +2,7 @@ use super::process::{self, Outcome};
 use super::syntax::{self, Command, Op, Redirect, RedirectKind, Word, WordKind};
 use super::{Dialect, Error, RuntimeFailure};
 mod directories;
+mod namespaces;
 mod structured;
 use super::{environment, format};
 use crate::data::Value;
@@ -477,7 +478,10 @@ impl Shell {
             .structured
             .iter()
             .flat_map(|state| state.named_functions.keys());
-        legacy.chain(typed).map(Vec::as_slice)
+        legacy
+            .chain(typed)
+            .map(Vec::as_slice)
+            .chain(self.visible_aliases(true))
     }
 
     /// Describe a function using the same source representation as `whatis`.
@@ -530,7 +534,9 @@ impl Shell {
         self.vars
             .keys()
             .chain(typed.filter(|name| !self.vars.contains_key(*name)))
+            .filter(|name| !name.starts_with(namespaces::CAPTURE_PREFIX))
             .map(Vec::as_slice)
+            .chain(self.visible_aliases(false))
     }
 
     pub fn set_builtin_handler(
@@ -837,6 +843,8 @@ impl Shell {
     }
 
     fn lookup(&self, name: &[u8]) -> Option<Values> {
+        let (resolved, _) = self.resolve_name(name, false);
+        let name = resolved.as_slice();
         if name != b"0"
             && let Ok(number) = std::str::from_utf8(name).unwrap_or("").parse::<usize>()
         {
@@ -1025,6 +1033,16 @@ impl Shell {
         Ok(())
     }
 
+    fn check_function_name(&self, name: &[u8]) -> Result<(), Error> {
+        if self.structured_data() && namespaces::is_library_name(name) {
+            return Err(Error::runtime(format!(
+                "{} belongs to the native library",
+                super::display_text(name)
+            )));
+        }
+        Ok(())
+    }
+
     fn eval_inner(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
         match command {
             Command::List(commands) => self.eval_list(commands, &mut None)?,
@@ -1032,11 +1050,13 @@ impl Shell {
                 self.eval_simple(words, redirects, false, bind_result)?
             }
             Command::DataPipe(..) => self.eval_data_pipe(command)?,
+            Command::Namespace(name, body) => self.namespace_group(name, body, bind_result)?,
             Command::Assign(name, value, body) => {
                 if !self.structured_data() && self.expand(name)?.is_empty() {
                     return Err(Error::runtime("null variable name"));
                 }
                 let name = self.name(name)?;
+                let name = self.definition_name(name, false);
                 self.check_writable(&name)?;
                 if self.structured_data() {
                     return self.data_assignment(name, value, body.as_deref());
@@ -1107,6 +1127,7 @@ impl Shell {
             Command::IfNot(_) => return Err(Error::eval("if not without preceding if")),
             Command::For(name, values, body) => {
                 let name = self.name(name)?;
+                let name = self.definition_name(name, false);
                 self.check_writable(&name)?;
                 let values = match values {
                     Some(words) => self.iteration_arguments(words)?,
@@ -1182,6 +1203,13 @@ impl Shell {
                 if names.is_empty() || names.iter().any(Vec::is_empty) {
                     return Err(Error::runtime("null function name"));
                 }
+                let names: Vec<_> = names
+                    .into_iter()
+                    .map(|name| self.definition_name(name, true))
+                    .collect();
+                for name in &names {
+                    self.check_function_name(name)?;
+                }
                 for name in names {
                     self.invalid_functions.remove(&name);
                     if let Some(body) = body {
@@ -1206,6 +1234,8 @@ impl Shell {
                 if name.is_empty() {
                     return Err(Error::runtime("null function name"));
                 }
+                let name = self.definition_name(name, true);
+                self.check_function_name(&name)?;
                 self.name_callable(name, value)?;
             }
             Command::Match(subject, patterns) => {
@@ -1613,6 +1643,12 @@ impl Shell {
             WordKind::Variable(operator, name, index) => {
                 let name = self.name(name)?;
                 if self.structured_data() {
+                    if self.missing_alias(&name, false) {
+                        return Err(Error::runtime(format!(
+                            "missing imported variable member {:?}",
+                            OsStr::from_bytes(&name)
+                        )));
+                    }
                     return self.expand_slots(
                         self.lookup_slots(&name).unwrap_or_default(),
                         *operator,
@@ -2129,13 +2165,28 @@ impl Shell {
                 .arg0(OsStr::from_bytes(command))
                 .args(args.iter().map(|word| OsStr::from_bytes(word)))
                 .env_clear();
+            let capture = self.root_capture_prefix();
             for (key, value) in &self.vars {
+                let key = if key.starts_with(namespaces::CAPTURE_PREFIX) {
+                    let Some(captured) = capture.and_then(|prefix| key.strip_prefix(prefix)) else {
+                        continue;
+                    };
+                    captured
+                } else {
+                    if capture.is_some()
+                        && namespaces::split(key).is_none()
+                        && !namespaces::special(key)
+                    {
+                        continue;
+                    }
+                    key
+                };
                 if !value.is_empty()
                     && !(self.structured_data()
                         && (SEPARATORS.iter().any(|(name, _)| *name == key)
                             || value.iter().any(|word| word.contains(&0))))
                     && !matches!(
-                        key.as_slice(),
+                        key,
                         b"*" | b"0" | b"status" | b"pid" | b"apid" | b"apids" | b"bqstatus"
                     )
                 {
@@ -2303,8 +2354,14 @@ impl Shell {
                     || self.structured_data()
                         && (matches!(
                             name.as_slice(),
-                            b"to" | b"yield" | b"ref" | b"pushd" | b"popd" | b"dirs" | b"set"
-                        ) || crate::data::operations::is_operation(name))
+                            b"yield"
+                                | b"namespace"
+                                | b"import"
+                                | b"pushd"
+                                | b"popd"
+                                | b"dirs"
+                                | b"set"
+                        ) || self.is_library_command(name))
                     || matches!(
                         name.as_slice(),
                         b"cd"

@@ -13,10 +13,10 @@ fn pinned_and_namespace_independent_callables_remain_live() {
             name=first
             fn render { yield {{$name, $1}} }
             render=variable
-            saved={ref render}
+            saved={:ref render}
             records={{nested: {{$saved}}}}
             closure=lam{
-                selected={get {{nested, 1}} $records}
+                selected={:get {{nested, 1}} $records}
                 $selected $1
             }
             saved=(); records=()
@@ -117,5 +117,341 @@ fn failed_callback_restores_arguments_variables_and_scope() {
         assert_eq!(shell.run(b"call").unwrap(), 4);
         assert_eq!(shell.variable(b"value"), Some(vec!["caller".into()]));
         assert_eq!(shell.variable(b"1"), Some(vec!["original".into()]));
+    }
+}
+
+const DIALECTS: [Dialect; 2] = [Dialect::Plan9Port, Dialect::Rakitzis];
+
+fn native_shell(dialect: Dialect) -> Shell {
+    let mut shell = Shell::new(dialect, "rcrs".into(), vec!["outer".into()]);
+    shell.set_structured_data(true);
+    shell
+}
+
+fn value(shell: &Shell, name: &[u8]) -> Value {
+    let slots = shell.variable_arguments(name).unwrap();
+    let [slot] = slots.as_slice() else {
+        panic!("expected one slot: {slots:?}")
+    };
+    rcrs::data::operations::as_value(slot).unwrap()
+}
+
+#[test]
+fn builtin_library_requires_import_or_qualification() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let base = std::env::temp_dir().join(format!("rcrs-namespace-to-{}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
+    let executable = base.join("to");
+    std::fs::write(&executable, b"#!/bin/sh\nprintf 'external\n'\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |dialect, mode, script| {
+        Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env("PATH", &base)
+            .current_dir(&base)
+            .args([mode, "--dialect", dialect, "-c", script])
+            .output()
+            .unwrap()
+    };
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = run(
+            dialect,
+            "--structured-data",
+            r#"
+            to
+            rcrs:to json {{a, b}}
+            :to json {{a, b}}
+            import rcrs to
+            get || :to json absent
+            to json imported
+            import rcrs
+            get key {{key: installed}} |> to json
+            fn to { rcrs:to json shadow }
+            to json ignored
+            builtin to json bypassed
+            fn :to || rcrs:to json canonical
+            ./to
+            whatis :to
+        "#,
+        );
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"external\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n\"absent\"\n\"imported\"\n\"installed\"\n\"shadow\"\n\"bypassed\"\n\"canonical\"\nexternal\nbuiltin :to\n");
+        let classic = run(
+            dialect,
+            "--rc-compat",
+            r#"
+            fn ordinary:command { /usr/bin/printf '%s\n' qualified }
+            ordinary:command
+            ordinary:variable=ordinary
+            /usr/bin/printf '%s\n' $'ordinary:variable'
+            to
+        "#,
+        );
+        assert!(classic.status.success(), "{dialect}: {classic:?}");
+        assert_eq!(classic.stdout, b"qualified\nordinary\nexternal\n");
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn live_aliases_and_definition_context() {
+    let path = std::env::temp_dir().join(format!("rcrs-namespace-source-{}", std::process::id()));
+    std::fs::write(&path, b"root=/srv/project; fn root { yield $root }; fn build { yield {{$root, $fallback, $1}} }\n").unwrap();
+    for dialect in DIALECTS {
+        let mut shell = native_shell(dialect);
+        shell.set_variable_arguments(
+            b"source",
+            Some(vec![Argument::Word(path.as_os_str().to_owned())]),
+        );
+        let status = shell
+            .run(
+                br#"
+            fallback=global
+            namespace project { . $source }
+            import project build root
+            source_root=$root
+            project:root=/srv/new
+            alias_root=$root
+            a={build argument}
+            root=/tmp/local
+            project:root=/srv/next
+            b={root}
+            c={project:root=/temporary project:build testing}
+            final=$'project:root'
+            local=$root
+            namespace project { fallback=local; fn build { yield $fallback } }
+            d={build}
+            namespace another { fn build { yield wrong }; extra=no }
+            import another extra build || atomic=yes
+            untouched=$#extra
+            import project root build
+            fn project:build
+            build || removed=yes
+            fn new:qualified { yield $setting }
+            new:setting=direct
+            qualified={new:qualified}
+        "#,
+            )
+            .unwrap();
+        assert_eq!(status, 0);
+        for (name, expected) in [
+            ("source_root", "/srv/project"),
+            ("alias_root", "/srv/new"),
+            ("b", "/srv/next"),
+            ("final", "/srv/next"),
+            ("local", "/tmp/local"),
+            ("d", "local"),
+            ("atomic", "yes"),
+            ("untouched", "0"),
+            ("removed", "yes"),
+            ("qualified", "direct"),
+        ] {
+            assert_eq!(
+                value(&shell, name.as_bytes()),
+                Value::String(expected.into()),
+                "{name}"
+            );
+        }
+        for (name, first, third) in [
+            (b"a", "/srv/new", "argument"),
+            (b"c", "/temporary", "testing"),
+        ] {
+            assert_eq!(
+                value(&shell, name),
+                Value::Vector(
+                    [first, "global", third]
+                        .map(|s| Value::String(s.into()))
+                        .to_vec()
+                )
+            );
+        }
+        assert!(shell.variables().any(|name| name == b"project:root"));
+        let scoped = shell
+            .run(
+                b"namespace tool { import rcrs type; seen={type 42} }; whatis type >[1=2] || scoped=yes; true",
+            )
+            .unwrap();
+        assert_eq!(scoped, 0);
+        assert_eq!(value(&shell, b"tool:seen"), Value::String("string".into()));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn namespace_object_is_live_and_local() {
+    for dialect in DIALECTS {
+        let mut shell = native_shell(dialect);
+        assert_eq!(
+            shell
+                .run(
+                    br#"
+            namespace project { root=/old; multi=(one 'two words'); fn build { yield $root } }
+            ns={namespace project}
+            import $ns build
+            snap={:get variables $ns}
+            previous=$ns(functions, build)
+            wrapper={{nested: {{$ns}}}}
+            f=lam{ yield $wrapper(nested, 1, variables, root) }
+            namespace $ns { root=/new; fn build { yield replaced } }
+            name=$ns(name)
+            latest=$ns(variables, root)
+            captured={ $f }
+            old=$snap(root)
+            words=$snap(multi)
+            old_build={ $previous }
+            new_build={ build }
+            same={:eq? $ns *{{{$ns}}}}
+            again={namespace project}
+            same_reopened={:eq? $again $ns}
+            namespace different {}
+            other={namespace different}
+            distinct={:eq? $other $ns}
+            kind={:type $ns}
+            fn return-handle { yield $ns }
+            forwarded={return-handle |> :get {{variables, root}}}
+            lib={namespace rcrs}
+            getter=$lib(functions, get)
+            builtin_result={ $getter name $ns }
+            :encode json $wrapper || json_rejected=yes
+            :encode rcrs $ns || native_rejected=yes
+            :encode yaml $ns || yaml_rejected=yes
+            :encode toml {{ns: $ns}} || toml_rejected=yes
+            /usr/bin/printf '%s' $ns || projection_rejected=yes
+            export_result=`{/usr/bin/printenv ns} || export_rejected=yes
+            true
+        "#
+                )
+                .unwrap(),
+            0
+        );
+        for (name, expected) in [
+            ("name", "project"),
+            ("latest", "/new"),
+            ("captured", "/new"),
+            ("old", "/old"),
+            ("old_build", "/new"),
+            ("new_build", "replaced"),
+            ("kind", "namespace"),
+            ("forwarded", "/new"),
+            ("builtin_result", "project"),
+            ("json_rejected", "yes"),
+            ("native_rejected", "yes"),
+            ("yaml_rejected", "yes"),
+            ("toml_rejected", "yes"),
+            ("projection_rejected", "yes"),
+            ("export_rejected", "yes"),
+        ] {
+            assert_eq!(
+                value(&shell, name.as_bytes()),
+                Value::String(expected.into()),
+                "{name}"
+            );
+        }
+        assert_eq!(value(&shell, b"same"), Value::Bool(true));
+        assert_eq!(value(&shell, b"same_reopened"), Value::Bool(true));
+        assert_eq!(value(&shell, b"distinct"), Value::Bool(false));
+        assert_eq!(
+            value(&shell, b"words"),
+            Value::Vector(vec![
+                Value::String("one".into()),
+                Value::String("two words".into())
+            ])
+        );
+        let mut other_shell = native_shell(dialect);
+        other_shell.run(b"namespace project {}").unwrap();
+        other_shell.set_variable_arguments(b"foreign", shell.variable_arguments(b"ns"));
+        assert_ne!(other_shell.run(b"namespace $foreign").unwrap(), 0);
+    }
+}
+
+#[test]
+fn shell_control_bindings_survive_namespace_scope() {
+    for dialect in DIALECTS {
+        let mut shell = native_shell(dialect);
+        assert_eq!(
+            shell
+                .run(
+                    br#"
+            path=(/bin /usr/bin)
+            ifs=' '
+            namespace project {
+                path=$path
+                fn inspect {
+                    status=7
+                    yield {{$1, $status, $PATH, `{/usr/bin/printf a:b}}}
+                }
+                x=before
+                fn current { yield $x }
+                lambda=lam{ x=changed-in-call; current }
+                reader=lam{ yield {{$x, $'project:x'}} }
+            }
+            import project inspect lambda reader
+            project:path=/not-on-search-path
+            project:ifs=:
+            controls={ifs=: path=/usr/bin inspect argument}
+            original_path=$PATH
+            original_ifs=$ifs
+            RCRS_NAMESPACE_ENV=before
+            env_lambda=lam{ yield `{/usr/bin/printenv RCRS_NAMESPACE_ENV} }
+            RCRS_NAMESPACE_ENV=after
+            inherited={ $env_lambda }
+            project:x=after
+            fn project:current { yield {{$x, fresh}} }
+            fn current { yield wrong }
+            a={ $lambda }
+            b={ $lambda }
+            c={ $reader }
+            project_value=$'project:x'
+            namespace project { ifs=: :parse json bad }
+            restored_ifs=$ifs
+            outer=$1
+            true
+        "#
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            value(&shell, b"controls"),
+            Value::Vector(
+                ["argument", "7", "/usr/bin", "a", "b"]
+                    .map(|s| Value::String(s.into()))
+                    .to_vec()
+            )
+        );
+        for name in [b"a", b"b"] {
+            assert_eq!(
+                value(&shell, name),
+                Value::Vector(
+                    ["changed-in-call", "fresh"]
+                        .map(|s| Value::String(s.into()))
+                        .to_vec()
+                )
+            );
+        }
+        assert_eq!(
+            value(&shell, b"c"),
+            Value::Vector(
+                ["before", "after"]
+                    .map(|s| Value::String(s.into()))
+                    .to_vec()
+            )
+        );
+        assert_eq!(
+            value(&shell, b"original_path"),
+            Value::String("/bin:/usr/bin".into())
+        );
+        assert_eq!(value(&shell, b"original_ifs"), Value::String(" ".into()));
+        assert_eq!(value(&shell, b"restored_ifs"), Value::String(" ".into()));
+        assert_eq!(value(&shell, b"outer"), Value::String("outer".into()));
+        assert_eq!(
+            value(&shell, b"project_value"),
+            Value::String("after".into())
+        );
+        assert_eq!(
+            value(&shell, b"project:path"),
+            Value::String("/not-on-search-path".into())
+        );
     }
 }

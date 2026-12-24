@@ -88,6 +88,7 @@ fn write_value(
             output.push_str(value);
         }
         Value::Function(_) => return Err(invalid("function")),
+        Value::Namespace(_) => return Err(invalid("namespace")),
         Value::DateTime(date) if format == Format::Toml => {
             let date: toml_edit::Datetime = date
                 .parse()

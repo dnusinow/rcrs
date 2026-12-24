@@ -45,7 +45,7 @@ fn batch_analysis_recovers_after_invalid_command_and_indexes_partial_functions()
 fn batch_analysis_uses_explicit_mode_and_preserves_raw_byte_spans() {
     let (status, result) = analyze(
         &["--dialect=rakitzis"],
-        b"fn \xff { echo ok }; to json hi |> parse json\n",
+        b"fn \xff { echo ok }; :to json hi |> :parse json\n",
     );
     assert_eq!(status, 0);
     assert_eq!(result["dialect"], "rakitzis");
@@ -88,7 +88,7 @@ fn batch_analysis_exposes_the_complete_function_extent() {
 
 #[test]
 fn analysis_walks_result_groups_and_chained_path_components() {
-    let source = b"v={fn inner { echo okay }; inner; parse json null}; fn another { echo $v(`{fn nested { echo hidden }; nested}, ports)(2) }";
+    let source = b"v={fn inner { echo okay }; inner; :parse json null}; fn another { echo $v(`{fn nested { echo hidden }; nested}, ports)(2) }";
     let (status, result) = analyze(&[], source);
     assert_eq!(status, 0, "{result:?}");
     let names: Vec<_> = result["symbols"]
@@ -115,4 +115,19 @@ fn analysis_indexes_callable_conversion_as_a_named_function() {
         assert_eq!(symbols[1]["name"], "callback");
         assert_eq!(symbols[1]["kind"], "function");
     }
+}
+
+#[test]
+fn native_analysis_indexes_literal_namespace_members() {
+    let source =
+        b"namespace project { root=local; fn build { echo $root }; build }; fn root { echo root }";
+    let (status, result) = analyze(&[], source);
+    assert_eq!(status, 0, "{result:?}");
+    let names: Vec<_> = result["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["project:root", "project:build", "root"]);
 }

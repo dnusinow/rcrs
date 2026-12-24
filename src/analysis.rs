@@ -107,6 +107,7 @@ pub struct Analysis {
 pub fn analyze(source: &[u8], options: Options, input: Input) -> Analysis {
     let (tree, errors) = syntax::parse_for_analysis(source, options.dialect, !options.rc_compat);
     let mut index = Index::default();
+    index.native = !options.rc_compat;
     let flow = index.compile(&tree);
     index.symbols.sort_by_key(|symbol| symbol.definition.start);
     let mut diagnostics = Vec::new();
@@ -412,7 +413,16 @@ pub fn static_completions(
         && args.is_empty()
         && matches!(
             context.command.as_deref(),
-            Some("to" | "encode" | "read" | "parse")
+            Some(
+                ":to"
+                    | ":encode"
+                    | ":read"
+                    | ":parse"
+                    | "rcrs:to"
+                    | "rcrs:encode"
+                    | "rcrs:read"
+                    | "rcrs:parse"
+            )
         )
     {
         let topic = context

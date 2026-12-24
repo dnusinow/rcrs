@@ -346,13 +346,13 @@ fn temporary_status_preserves_nonlocal_control_flow() {
             assert_eq!(exited.status.code(), Some(1), "{exited:?}");
             assert!(exited.stdout.is_empty());
             if native {
-                let exited = run("status=0 parse json bad; printf wrong", &["-e"]);
+                let exited = run("status=0 :parse json bad; printf wrong", &["-e"]);
                 assert_eq!(exited.status.code(), Some(1), "{exited:?}");
                 assert!(exited.stdout.is_empty());
                 let returned = run("fn f { status=0 return 7 }; f || printf recovered", &[]);
                 assert!(returned.status.success(), "{returned:?}");
                 assert_eq!(returned.stdout, b"recovered");
-                let yielded = run("fn f {status=0 yield value}; status=4; f |> to json", &[]);
+                let yielded = run("fn f {status=0 yield value}; status=4; f |> :to json", &[]);
                 assert!(yielded.status.success(), "{yielded:?}");
                 assert_eq!(yielded.stdout, b"\"value\"\n");
             }

@@ -8,55 +8,67 @@ use std::cmp::Ordering;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 
-pub const OPERATIONS: &[&[u8]] = &[
-    b"read",
-    b"parse",
-    b"encode",
-    b"get",
-    b"has?",
-    b"type",
-    b"count",
-    b"keys",
-    b"vals",
-    b"entries",
-    b"vector",
-    b"assoc",
-    b"dissoc",
-    b"conj",
-    b"merge",
-    b"first",
-    b"rest",
-    b"take",
-    b"drop",
-    b"slice",
-    b"concat",
-    b"reverse",
-    b"select-keys",
-    b"rename-keys",
-    b"eq?",
-    b"null?",
-    b"empty?",
-    b"vector?",
-    b"dict?",
-    b"string?",
-    b"number?",
-    b"boolean?",
-    b"function?",
-    b"datetime?",
-    b"finite?",
-    b"integer?",
-    b"to-number",
-    b"to-integer",
-    b"to-boolean",
-    b"to-string",
-    b"to-datetime",
-    b"map",
-    b"filter",
-    b"reduce",
-    b"sort-by",
-    b"group-by",
-    b"update",
-];
+// The evaluator and help catalog share the operation inventory.
+macro_rules! operations {
+    ($($name:literal),* $(,)?) => {
+        pub const OPERATIONS: &[&[u8]] = &[$($name.as_bytes()),*];
+        pub(crate) const LIBRARY_SPELLINGS: &[(&str, &str, &str)] = &[
+            $(($name, concat!(":", $name), concat!("rcrs:", $name))),*,
+            ("to", ":to", "rcrs:to"),
+            ("ref", ":ref", "rcrs:ref"),
+        ];
+    };
+}
+
+operations!(
+    "read",
+    "parse",
+    "encode",
+    "get",
+    "has?",
+    "type",
+    "count",
+    "keys",
+    "vals",
+    "entries",
+    "vector",
+    "assoc",
+    "dissoc",
+    "conj",
+    "merge",
+    "first",
+    "rest",
+    "take",
+    "drop",
+    "slice",
+    "concat",
+    "reverse",
+    "select-keys",
+    "rename-keys",
+    "eq?",
+    "null?",
+    "empty?",
+    "vector?",
+    "dict?",
+    "string?",
+    "number?",
+    "boolean?",
+    "function?",
+    "datetime?",
+    "finite?",
+    "integer?",
+    "to-number",
+    "to-integer",
+    "to-boolean",
+    "to-string",
+    "to-datetime",
+    "map",
+    "filter",
+    "reduce",
+    "sort-by",
+    "group-by",
+    "update",
+);
 
 pub fn is_operation(name: &[u8]) -> bool {
     OPERATIONS.contains(&name)
@@ -140,6 +152,7 @@ fn type_name(value: &Value) -> &'static str {
         Value::Dict(_) => "dictionary",
         Value::DateTime(_) => "datetime",
         Value::Function(_) => "function",
+        Value::Namespace(_) => "namespace",
     }
 }
 
@@ -254,44 +267,69 @@ fn path_steps(selector: &Value) -> &[Value] {
     }
 }
 
-fn lookup<'a>(mut value: &'a Value, path: &[Value]) -> Result<Option<&'a Value>, String> {
-    enum Part<'a> {
-        Key(&'a str),
-        Index(usize),
-    }
-    let parts = path
-        .iter()
+enum PathPart<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+fn path_parts(path: &[Value]) -> Result<Vec<PathPart<'_>>, String> {
+    path.iter()
         .map(|part| match part {
-            Value::String(_) | Value::Bytes(_) => string(part).map(Part::Key),
-            Value::Number(_) => position(part).map(Part::Index),
+            Value::String(_) | Value::Bytes(_) => string(part).map(PathPart::Key),
+            Value::Number(_) => position(part).map(PathPart::Index),
             _ => Err("data path requires string keys or positive integer positions".to_owned()),
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    for part in parts {
-        let next = match (value, part) {
-            (Value::Vector(items), Part::Index(index)) => items.get(index),
-            (Value::Vector(items), Part::Key(index)) => {
-                let index = unsigned_string(index)
-                    .ok_or("vector path requires a positive integer position")?;
-                items.get(
-                    index
-                        .checked_sub(1)
-                        .ok_or("vector positions start at one")?,
-                )
-            }
-            (Value::Dict(entries), Part::Key(key)) => entries
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, item)| item),
-            (Value::Dict(_), _) => return Err("dictionary path requires a string key".into()),
-            (other, _) => return Err(format!("cannot traverse {}", type_name(other))),
-        };
-        match next {
-            Some(item) => value = item,
-            None => return Ok(None),
+        .collect()
+}
+
+fn lookup_step<'a>(value: &'a Value, part: &PathPart<'_>) -> Result<Option<&'a Value>, String> {
+    Ok(match (value, part) {
+        (Value::Vector(items), PathPart::Index(index)) => items.get(*index),
+        (Value::Vector(items), PathPart::Key(index)) => {
+            let index =
+                unsigned_string(index).ok_or("vector path requires a positive integer position")?;
+            items.get(
+                index
+                    .checked_sub(1)
+                    .ok_or("vector positions start at one")?,
+            )
         }
+        (Value::Dict(entries), PathPart::Key(key)) => entries
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, item)| item),
+        (Value::Dict(_), _) => return Err("dictionary path requires a string key".into()),
+        (other, _) => return Err(format!("cannot traverse {}", type_name(other))),
+    })
+}
+
+fn lookup_parts(
+    mut value: &Value,
+    parts: &[PathPart<'_>],
+    resolve: &impl Fn(u64) -> Result<Value, String>,
+) -> Result<Option<Value>, String> {
+    for (index, part) in parts.iter().enumerate() {
+        if let Value::Namespace(id) = value {
+            return lookup_parts(&resolve(*id)?, &parts[index..], resolve);
+        }
+        let Some(next) = lookup_step(value, part)? else {
+            return Ok(None);
+        };
+        value = next;
     }
-    Ok(Some(value))
+    Ok(Some(value.clone()))
+}
+
+pub(crate) fn has_path_with(
+    value: &Value,
+    selector: &Value,
+    resolve: impl Fn(u64) -> Result<Value, String>,
+) -> Result<bool, String> {
+    Ok(lookup_parts(value, &path_parts(path_steps(selector))?, &resolve)?.is_some())
+}
+
+fn no_namespace(_id: u64) -> Result<Value, String> {
+    Err("namespace lookup requires its shell evaluator".into())
 }
 
 /// A nonempty vector consisting of vectors selects independent paths.
@@ -306,10 +344,20 @@ pub(crate) fn select_path(
     selector: &Value,
     default: Option<&Value>,
 ) -> Result<Value, String> {
+    select_path_with(value, selector, default, no_namespace)
+}
+
+/// Resolve a namespace only when traversal reaches it. A selected handle,
+/// including a handle nested in a collection, remains a live reference.
+pub(crate) fn select_path_with(
+    value: &Value,
+    selector: &Value,
+    default: Option<&Value>,
+    resolve: impl Fn(u64) -> Result<Value, String>,
+) -> Result<Value, String> {
     let single = |path: &Value| {
-        lookup(value, path_steps(path))?
-            .or(default)
-            .cloned()
+        lookup_parts(value, &path_parts(path_steps(path))?, &resolve)?
+            .or_else(|| default.cloned())
             .ok_or_else(|| "missing data path".into())
     };
     if multiple_paths(selector) {
@@ -380,7 +428,7 @@ pub fn operate(
         (b"has?", [member, Value::Vector(items)]) if !matches!(member, Value::Vector(_)) => {
             Ok(Value::Bool(items.contains(member)))
         }
-        (b"has?", [path, value]) => Ok(Value::Bool(lookup(value, path_steps(path))?.is_some())),
+        (b"has?", [path, value]) => Ok(Value::Bool(has_path_with(value, path, no_namespace)?)),
         (b"type", [value]) => Ok(Value::String(type_name(value).into())),
         (b"count", [value]) => Ok(Value::Number(
             match value {
@@ -572,7 +620,8 @@ pub fn operate(
         }
         (b"update", [path, callable, value]) => {
             let path = path_steps(path);
-            let item = lookup(value, path)?.ok_or("missing data path")?;
+            let item = lookup_parts(value, &path_parts(path)?, &no_namespace)?
+                .ok_or("missing data path")?;
             let new = invoke(function(callable)?, vec![item.clone()])?;
             changed(value.clone(), path, new)
         }

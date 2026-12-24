@@ -14,7 +14,7 @@ fn nesting_preserves_lists_and_dictionaries_with_ordinary_assignment() {
 args=(-v $files)
 cfg={{args: {{$args}}, outer: {{items: {{a, {{b, c}}, d}}}}}}
 copy=$cfg
-to json $copy"#,
+:to json $copy"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -28,10 +28,10 @@ to json $copy"#,
 fn filters_projects_and_emits_native_data() {
     let output = shell(
         r#"fn show {
-    printf '<%s>\n' *_{get {{1, name}} $1}
-    to rcrs $1
+    printf '<%s>\n' *_{:get {{1, name}} $1}
+    :to rcrs $1
 }
-parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' |> get items |> filter lam{ get active $1 } |> show"#,
+:parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' |> :get items |> :filter lam{ :get active $1 } |> show"#,
     );
     assert!(output.status.success(), "{output:?}");
     let split = output
@@ -50,12 +50,12 @@ parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active"
 
 #[test]
 fn successful_typed_calls_may_be_unused_in_scripts() {
-    let output = shell("parse json 'null'");
+    let output = shell(":parse json 'null'");
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
 
-    let output = shell("parse json false; parse json null; printf ok");
+    let output = shell(":parse json false; :parse json null; printf ok");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"ok");
     assert!(output.stderr.is_empty());
@@ -69,11 +69,11 @@ fn explicit_native_format_supports_stdout_capture() {
             .args(["--dialect", dialect, "-c"])
             .arg(
                 "foo={{a, b, c}}\n\
-                 foostring=`{to rcrs $foo}\n\
+                 foostring=`{:to rcrs $foo}\n\
                  printf '<%s>\\n' $foostring\n\
-                 to json $foo | cat\n\
+                 :to json $foo | cat\n\
                  phrase={{'two words'}}\n\
-                 ifs='' { foostring=`{to rcrs $phrase} }\n\
+                 ifs='' { foostring=`{:to rcrs $phrase} }\n\
                  printf '<%s>\\n' $foostring",
             )
             .output()
@@ -92,7 +92,7 @@ fn both_dialects_keep_ordinary_substitution_and_literal_projection() {
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
             .args(["--structured-data", "--dialect", dialect, "-c"])
-            .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured *_{vector '' 'two words' '*'}")
+            .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured *_{:vector '' 'two words' '*'}")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -113,7 +113,7 @@ $command there | cat
 fn say { echo callable }
 say | cat
 doc={{answer: '42'}}
-to rcrs $doc | cat"#,
+:to rcrs $doc | cat"#,
             )
             .output()
             .unwrap();
@@ -178,16 +178,16 @@ theme preview nested
 #[test]
 fn higher_order_operations_use_named_and_anonymous_callables() {
     let output = shell(
-        r#"fn score { get score $1 }
-score_ref={ref score}
-fn scores { map $score_ref $1 |> to json }
-fn group { group-by lam{ get team $1 } $1 |> keys |> to json }
-fn copies { reduce lam{ conj $2 $1 } {{}} $1 |> to json }
-fn revise { update {{1, team}} lam{ yield z } $1 |> get {{1, team}} |> to json }
-fn items { parse json '[{"team":"b","score":1e27},{"team":"a","score":-2},{"team":"a","score":1.25}]' }
-items |> sort-by $score_ref |> group
-items |> sort-by $score_ref |> scores
-items |> sort-by $score_ref |> copies
+        r#"fn score { :get score $1 }
+score_ref={:ref score}
+fn scores { :map $score_ref $1 |> :to json }
+fn group { :group-by lam{ :get team $1 } $1 |> :keys |> :to json }
+fn copies { :reduce lam{ :conj $2 $1 } {{}} $1 |> :to json }
+fn revise { :update {{1, team}} lam{ yield z } $1 |> :get {{1, team}} |> :to json }
+fn items { :parse json '[{"team":"b","score":1e27},{"team":"a","score":-2},{"team":"a","score":1.25}]' }
+items |> :sort-by $score_ref |> group
+items |> :sort-by $score_ref |> scores
+items |> :sort-by $score_ref |> copies
 items |> revise"#,
     );
     assert!(output.status.success(), "{output:?}");
@@ -231,7 +231,7 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
 fn structured_data_is_enabled_without_a_flag() {
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .env_remove("RCRS_COMPAT")
-        .args(["-c", "cfg={{files: {{a, b, c}}}}; echo *_{get files $cfg}"])
+        .args(["-c", "cfg={{files: {{a, b, c}}}}; echo *_{:get files $cfg}"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -256,19 +256,19 @@ fn classic_mode_keeps_separate_namespaces_in_nested_shells() {
 fn single_selectors_and_vector_membership_need_no_path_wrapper() {
     let output = shell(
         r#"foo={{a, b, c}}
-~ *_{'has?' a $foo} true || exit 1
-~ *_{'has?' d $foo} true && exit 2
-~ *_{'has?' {{2}} $foo} true || exit 3
-fn has-nullable { 'has?' nullable $1 }
-fn check-null { parse json '{"nullable":null}' |> has-nullable }
+~ *_{':has?' a $foo} true || exit 1
+~ *_{':has?' d $foo} true && exit 2
+~ *_{':has?' {{2}} $foo} true || exit 3
+fn has-nullable { ':has?' nullable $1 }
+fn check-null { :parse json '{"nullable":null}' |> has-nullable }
 ~ *_{check-null} true || exit 4
 item={{name: sam, nullable: word}}
-fn updated { assoc name lee $item |> update-name }
-fn update-name { update name lam{ yield 'two words' } $1 }
-updated |> dissoc nullable |> to json
-printf '<%s>\n' *_{get name $item} *_{get {{2}} $foo}
-get {{2}} $foo |> to json
-get 2 {{2: 'key, not an index'}} |> to json"#,
+fn updated { :assoc name lee $item |> update-name }
+fn update-name { :update name lam{ yield 'two words' } $1 }
+updated |> :dissoc nullable |> :to json
+printf '<%s>\n' *_{:get name $item} *_{:get {{2}} $foo}
+:get {{2}} $foo |> :to json
+:get 2 {{2: 'key, not an index'}} |> :to json"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -285,10 +285,10 @@ get 2 {{2: 'key, not an index'}} |> to json"#,
 #[test]
 fn get_takes_the_value_last_even_with_a_default() {
     let output = shell(
-        r#"fn cfg { parse json '{"server":{"port":443},"cert":null}' }
-cfg |> get {{server, port}} |> to rcrs
-cfg |> get absent 'backup' |> to rcrs
-cfg |> get cert 'backup' |> to rcrs"#,
+        r#"fn cfg { :parse json '{"server":{"port":443},"cert":null}' }
+cfg |> :get {{server, port}} |> :to rcrs
+cfg |> :get absent 'backup' |> :to rcrs
+cfg |> :get cert 'backup' |> :to rcrs"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"# rcrs-data-format: 2\n443\n# rcrs-data-format: 2\n'backup'\n# rcrs-data-format: 2\nnull\n");
@@ -302,7 +302,7 @@ singleton=(hello)
 empty=''
 none=()
 doc={{word: $word, singleton: $singleton, empty: $empty, none: {{$none}}, mapping: {{:}}}}
-to json $doc"#,
+:to json $doc"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -315,7 +315,7 @@ to json $doc"#,
 #[test]
 fn nested_values_reach_functions_and_loop_bindings_whole() {
     let output = shell(
-        r#"fn show { to json $1 }
+        r#"fn show { :to json $1 }
 rows={{{{a}}, {{b, c}}}}
 show $rows
 show $rows(1)
@@ -387,9 +387,9 @@ fn leading_underscores_match_quoted_variable_names() {
     let output = shell(
         r#"_hiddenvar={{a, {{b, c}}}}
 __hiddenvar={{d, {{e, f}}}}
-to json $_hiddenvar
-to json $'_hiddenvar'
-to json $__hiddenvar
+:to json $_hiddenvar
+:to json $'_hiddenvar'
+:to json $__hiddenvar
 /usr/bin/printf '<%s>\n' *_{$_hiddenvar}
 /usr/bin/printf '<%s>\n' *_{ $'_hiddenvar' }
 /usr/bin/printf '<%s>\n' *_{ $__hiddenvar }
@@ -417,8 +417,8 @@ to json $__hiddenvar
 #[test]
 fn native_output_uses_new_delimiters_and_keeps_scalar_types() {
     let output = shell(
-        r#"parse json '[{"name":"80","value":80,"active":true,"none":null}]' |> to rcrs
-parse rcrs '{{{{name: "a", value: 80, active: true, none: null}},}}' |> to json"#,
+        r#":parse json '[{"name":"80","value":80,"active":true,"none":null}]' |> :to rcrs
+:parse rcrs '{{{{name: "a", value: 80, active: true, none: null}},}}' |> :to json"#,
     );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -444,7 +444,7 @@ fn data_pipe_stops_when_a_stage_fails_or_returns_no_value() {
         "{no_value:?}"
     );
 
-    let typed = shell("{ parse json false |> to json } | cat");
+    let typed = shell("{ :parse json false |> :to json } | cat");
     assert!(typed.status.success(), "{typed:?}");
     assert_eq!(typed.stdout, b"false\n");
 }
@@ -453,7 +453,7 @@ fn data_pipe_stops_when_a_stage_fails_or_returns_no_value() {
 fn an_empty_data_pipe_stage_does_not_run_its_incoming_value() {
     for variable in ["missing", "empty"] {
         let output = shell(&format!(
-            "fn marker {{ echo unexpected }}; empty=(); parse json '\"marker\"' |> ${variable}"
+            "fn marker {{ echo unexpected }}; empty=(); :parse json '\"marker\"' |> ${variable}"
         ));
         assert!(!output.status.success(), "{variable}: {output:?}");
         assert!(output.stdout.is_empty(), "{variable}: {output:?}");
@@ -544,9 +544,9 @@ fn checked_backquotes_skip_consumers_and_recover() {
 root=previous
 root=`{echo plausible; exit 7} || echo $bqstatus
 echo $root
-echo *_{vector `{exit 7}} || echo $status
+echo *_{:vector `{exit 7}} || echo $status
 echo `{exit 7} `{echo unexpected >[1=2]} || echo $status
-vector `{exit 7} |> to json || echo $status
+:vector `{exit 7} |> :to json || echo $status
 echo `{printf 'a\000b'} || echo $status
 set -o rc-substitution
 echo `{echo legacy; exit 7}
@@ -629,7 +629,7 @@ fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() 
 fn checked_backquotes_honor_errexit_and_nested_recovery() {
     let source = r#"
 flag e +
-fn lookup_value { vector `{exit 7} }
+fn lookup_value { :vector `{exit 7} }
 echo *_{lookup_value} || echo $status
 if (echo `{exit 7}) echo unexpected
 ! echo `{exit 7}
@@ -683,7 +683,7 @@ fn prompt_runs_automatically_only_in_classic_rakitzis() {
 #[test]
 fn to_pretty_formats_native_data_and_can_be_read_back() {
     let output =
-        shell("parse rcrs '{{list: {{1, true, ''a''''b''}}, empty: {{:}}}}' |> to --pretty rcrs");
+        shell(":parse rcrs '{{list: {{1, true, ''a''''b''}}, empty: {{:}}}}' |> :to --pretty rcrs");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
@@ -745,18 +745,18 @@ fn scalar_context_and_key_validation() {
             .arg(
                 r#"
 port=443
-to json {{443, $port, '443', 4^43, true, null}}
-to json {{(443 true), 17}}
+:to json {{443, $port, '443', 4^43, true, null}}
+:to json {{(443 true), 17}}
 wrapped='a,b'
-to json {{$wrapped, `{printf '%s' a:b,c}}}
+:to json {{$wrapped, `{printf '%s' a:b,c}}}
 files=(a b)
-to json {{paths: {{$files}}}}
-to json {{1: value, 'a,b': 'https://example.org:443'}}
+:to json {{paths: {{$files}}}}
+:to json {{1: value, 'a,b': 'https://example.org:443'}}
 existing={{key: original}}
-existing={{paths: $files}} || to json $existing
+existing={{paths: $files}} || :to json $existing
 a=key
-existing={{key: replacement, $a: other}} || to json $existing
-existing={{paths: ()}} || to json $existing
+existing={{key: replacement, $a: other}} || :to json $existing
+existing={{paths: ()}} || :to json $existing
 "#,
             )
             .output()
@@ -837,27 +837,27 @@ fn collection_punctuation_starts_new_rc_expressions() {
             .args(["--structured-data", "--dialect", dialect, "-c"])
             .arg(
                 r#"
-to json {{one,~}}
-to json {{one, ~}}
-to json {{k:~}}
-to json {{k: ~}}
-to json {{a,*_{get label {{label:x}}}}}
-to json {{a, *_{get label {{label: x}}}}}
-to json {{k:*_{get label {{label:x}}}}}
-to json {{a,# ignore ' unmatched quote and }
+:to json {{one,~}}
+:to json {{one, ~}}
+:to json {{k:~}}
+:to json {{k: ~}}
+:to json {{a,*_{:get label {{label:x}}}}}
+:to json {{a, *_{:get label {{label: x}}}}}
+:to json {{k:*_{:get label {{label:x}}}}}
+:to json {{a,# ignore ' unmatched quote and }
  b}}
-to json {{a, # ignore ' unmatched quote and }
+:to json {{a, # ignore ' unmatched quote and }
  b}}
-to json {{k:# ignore ' unmatched quote and }
+:to json {{k:# ignore ' unmatched quote and }
  b}}
 {{printf '%s\n' a,b a:b a,#}}
-to json {{``,{printf 'a,b'},one}}
-to json {{``:{printf 'a:b'},one}}
-to json {{``, {printf 'a,b'}, one}}
-to json {{``: {printf 'a:b'}, one}}
-to json {{``,{{printf a}},one}}
-to json {{``:{{printf a}},one}}
-to json {{k:``,{{printf a}},other:b}}
+:to json {{``,{printf 'a,b'},one}}
+:to json {{``:{printf 'a:b'},one}}
+:to json {{``, {printf 'a,b'}, one}}
+:to json {{``: {printf 'a:b'}, one}}
+:to json {{``,{{printf a}},one}}
+:to json {{``:{{printf a}},one}}
+:to json {{k:``,{{printf a}},other:b}}
 printf '%s\n' else else^where
 if (false) { printf wrong } else { printf '%s\n' else }
 if (false) printf wrong else printf '%s\n' else^where
@@ -874,12 +874,12 @@ if (false) printf wrong else printf '%s\n' else^where
 #[test]
 fn unpack_preserves_nested_slots_and_iteration_depth() {
     let source = r#"
-fn f { echo $#*; to json {{$*}} }
+fn f { echo $#*; :to json {{$*}} }
 v={{one, {{two, three}}}}
 f $v
 f *{$v}
 f *_{$v}
-fn show { to json $1 }
+fn show { :to json $1 }
 for (i in *{ {{ {{x, y}} }} }) show $i
 for (i in {{ {{x, y}} }}) show $i
 for (i in (*{{{ {{x, y}} }}})) show $i
@@ -893,7 +893,7 @@ for (i in *{{{:}}}) echo wrong
 d={{z: 1, a: {{nested}}}}
 f *{$d}
 for (i in $d) show $i
-for (i in *{entries $d}) { show $i; d={{:}} }
+for (i in *{:entries $d}) { show $i; d={{:}} }
 for (i in before {{x, y}} after) show $i
 v={{a, b}}
 for (i in $v) { show $i; v={{changed}} }
@@ -948,13 +948,13 @@ fn unpack_does_not_execute_a_value_expression() {
     }
     let _cleanup = Cleanup(directory.clone());
     let source = r#"
-fn f { echo $#*; to json {{$*}} }
+fn f { echo $#*; :to json {{$*}} }
 argv=(touch marker)
 f *{$argv} || echo rejected
 f *_{$argv} || echo rejected
 fn producer { printf producer; yield {{x, {{y}}}} }
 f *{producer}
-f *_{producer |> vector}
+f *_{producer |> :vector}
 fn failure { printf failed; return 7 }
 f *{failure} || echo $status
 fn noresult { printf missing }
@@ -984,9 +984,9 @@ echo $x
             "{output:?}"
         );
         for invalid in [
-            "f *{touch marker; vector x}",
+            "f *{touch marker; :vector x}",
             "f *_{touch marker | cat}",
-            "f *{touch marker && vector x}",
+            "f *{touch marker && :vector x}",
         ] {
             let rejected = run(invalid);
             assert!(!rejected.status.success(), "{dialect}: {rejected:?}");
@@ -1001,19 +1001,19 @@ fn recursive_projection_preserves_bytes_and_keys() {
     use std::os::unix::ffi::OsStringExt;
     let source = r#"
 d={{a: {{b: 2}}, c: {{}}}}
-to json {{*_{$d}}}
+:to json {{*_{$d}}}
 v={{null, true, false, 1.234567890123456789e99, '', $1, '*', 'x
 y'}}
-fn inspect { echo $#*; type $1 |> to json }
+fn inspect { echo $#*; :type $1 |> :to json }
 inspect $v
 inspect *{$v}
 /usr/bin/printf '<%s>' $v
 /usr/bin/printf '\n<%s>' *_{$v}
 ~ $v true && echo match
-~ 'abc' *_{vector '*'} || echo literal
+~ 'abc' *_{:vector '*'} || echo literal
 for (i in $d) echo $i
 /usr/bin/printf '<%s>\n' $d
-printf '<%s>\n' *_{parse toml 'date = 2000-01-02T03:04:05Z
+printf '<%s>\n' *_{:parse toml 'date = 2000-01-02T03:04:05Z
 nan = nan
 inf = inf
 negative = -inf'}
@@ -1054,18 +1054,18 @@ fn projection_failures_launch_no_process_and_preserve_explicit_nul_words() {
     let _cleanup = Cleanup(directory.clone());
     let source = r#"
 fn f { yield callable }
-f_ref={ref f}
+f_ref={:ref f}
 args={{safe, $f_ref}}
 /usr/bin/touch closure-marker $args || echo rejected
-words=*_{parse json '"a\u0000b"'}
-to json {{$words}}
+words=*_{:parse json '"a\u0000b"'}
+:to json {{$words}}
 /usr/bin/touch nul-marker $words || echo rejected
 /usr/bin/touch typed-marker {{safe, $words}} || echo rejected
 printf wrong >$words || echo bad-path
 printf okay >{{target}}
 cat target
-parse json '42' |> to-string |> to json
-to-string {{a, b}} || echo rejected
+:parse json '42' |> :to-string |> :to json
+:to-string {{a, b}} || echo rejected
 "#;
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -1087,7 +1087,7 @@ to-string {{a, b}} || echo rejected
 
 #[test]
 fn projected_nul_is_allowed_by_internal_word_operations_only() {
-    let source = r#"w=*_{parse json '"a\u0000b"'}
+    let source = r#"w=*_{:parse json '"a\u0000b"'}
 ~ $w $w || exit 1
 builtin echo $w"#;
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -1112,7 +1112,7 @@ builtin echo $w"#;
                 "--dialect",
                 dialect,
                 "-c",
-                r#"w=*_{parse json '"a\u0000b"'}; /usr/bin/printf '%s' $w"#,
+                r#"w=*_{:parse json '"a\u0000b"'}; /usr/bin/printf '%s' $w"#,
             ])
             .output()
             .unwrap();
@@ -1142,7 +1142,7 @@ cfg={{server: {{hostname: example, ports: {{80, 443}}}}, active: true,
     'a,b': null, 'a-b': hyphen, '1': numeric, 'true': typed-key}}
 selector={{server, ports, 2}}
 paths={{ {{server, hostname}}, {{server, ports, 2}} }}
-fn show { to json $1 }
+fn show { :to json $1 }
 show $cfg({{server, ports, 2}})
 show $cfg(server, ports, 2)
 show $cfg(server)(ports)(2)
@@ -1151,7 +1151,7 @@ prefix=(server ports); show $cfg($prefix,2)
 show $cfg(``,{printf '%s' server,ports}, 2)
 show $cfg(server active)
 show $cfg($paths)
-get $paths $cfg |> to json
+:get $paths $cfg |> :to json
 show $cfg({{ {{server, ports, 2}}, {{server, ports, 2}} }})
 show $cfg({{}})(active)
 show $cfg('a,b')
@@ -1166,12 +1166,12 @@ show $cfg(`{printf '%s' a,b},)
 show $cfg(server)(ports)(1-2)(2)
 show $cfg(server)(ports)(2-2)
 show $cfg(server)(ports)(3-)
-get {{ {{missing}}, {{'a,b'}}, {{server, ports, 3}}, {{active}} }} fallback $cfg |> to json
-get {{}} $cfg |> get active |> to json
+:get {{ {{missing}}, {{'a,b'}}, {{server, ports, 3}}, {{active}} }} fallback $cfg |> :to json
+:get {{}} $cfg |> :get active |> :to json
 old=old
 old=$cfg({{ {{active}}, {{missing}} }}) || echo failed
 show $old
-old={get {{ {{active}}, {{missing}} }} $cfg} || echo failed
+old={:get {{ {{active}}, {{missing}} }} $cfg} || echo failed
 show $old
 old={{existing}}
 old=$cfg(server)(ports)(1 4) || echo failed
@@ -1204,16 +1204,16 @@ show $old
 #[test]
 fn count_uses_slots_and_selected_positions() {
     let source = r#"
-fn inspect { echo $#* $#1 $#*(1); to json $*(1); to json $*(1)(2) }
+fn inspect { echo $#* $#1 $#*(1); :to json $*(1); :to json $*(1)(2) }
 v={{one, {{two, three}}}}
 inspect $v
 echo $#v $#v(2) $#v(1-2) $#v(2-2) $#v(3-)
 echo $#v({{2}}) $#v({{ {{1}}, {{2}} }})
-empty=''; none=(); empty_vec={{}}; empty_dict={{:}}; null={parse json null}; d={{key: null}}
+empty=''; none=(); empty_vec={{}}; empty_dict={{:}}; null={:parse json null}; d={{key: null}}
 echo $#empty $#none $#empty_vec $#empty_dict $#null $#d $#missing
 x=(a b c); echo $#x $#x(1-2) $#x(99) $#x(1 3); echo $x(1) (tail)
-for (item in $v(2-2)) to json $item
-fn iter { for (item in $*(1)) to json $item }; iter $v
+for (item in $v(2-2)) :to json $item
+fn iter { for (item in $*(1)) :to json $item }; iter $v
 "#;
     for (dialect, output) in native_dialects(source) {
         assert!(output.status.success(), "{dialect}: {output:?}");
@@ -1234,22 +1234,22 @@ fn group_result_assignment_is_current_scope_and_atomic() {
     let source = r#"
 x=old
 n=()
-fn p { x=new; n=($n run); printf log; parse json null }
+fn p { x=new; n=($n run); printf log; :parse json null }
 false
 v={p} && printf '%s\n' $x
-to json $v
+:to json $v
 echo $#n
-v={parse json bad || parse json '42'} && to json $v
-v={parse json bad || parse json nope} || echo failed
-to json $v
+v={:parse json bad || :parse json '42'} && :to json $v
+v={:parse json bad || :parse json nope} || echo failed
+:to json $v
 v={printf resultless} || echo failed
-to json $v
+:to json $v
 false
 v=$v || echo literal_keeps_status
 fn maker { text=$1; yield lam{ echo $text } }
 v={maker captured}; text=changed; $v
 out=`{printf stdout}; echo $out
-v={vector 8} echo $v
+v={:vector 8} echo $v
 $v
 "#;
     // Keep the last command resultless. Both dialects retain the group side
@@ -1276,7 +1276,7 @@ v=old
 fn ret { v={return 0}; echo unexpected }
 ret && echo $v
 fn y { v={yield {{yes}}}; echo unexpected }
-received={y} && to json $received
+received={y} && :to json $received
 echo $v
 for (i in one two) { v={continue}; echo unexpected }
 echo $v
@@ -1302,29 +1302,29 @@ d={{num: 42, str: text, 'null': null}}
 vec={{42, text, null}}
 v=old
 v=$d(num)(1) || echo failed-number
-to json $v
+:to json $v
 v=$d(str)(1) || echo failed-string
-to json $v
+:to json $v
 v=$d('null')(1) || echo failed-null
-to json $v
+:to json $v
 v=$vec(1)(2) || echo failed-vector
-to json $v
+:to json $v
 echo $#d(num)(2) || echo failed-count
 v=$d(num, 1) || echo failed-path-number
 v=$d({{str, 1}}) || echo failed-path-string
 v=$d({{'null', 1}}) || echo failed-path-null
-v={get {{num, 1}} $d} || echo failed-get-number
-v={get {{str, 1}} $d} || echo failed-get-string
-v={get {{'null', 1}} $d} || echo failed-get-null
-to json $v
-to json $d(num)({{}})
-to json $d(str)({{}})
-to json $d('null')({{}})
-to json $d(num str)(2)
+v={:get {{num, 1}} $d} || echo failed-get-number
+v={:get {{str, 1}} $d} || echo failed-get-string
+v={:get {{'null', 1}} $d} || echo failed-get-null
+:to json $v
+:to json $d(num)({{}})
+:to json $d(str)({{}})
+:to json $d('null')({{}})
+:to json $d(num str)(2)
 x=(a b)
 echo $x(1)(1)
 echo $#x(1)(2)
-fn inspect { to json $*(1)(2) }
+fn inspect { :to json $*(1)(2) }
 inspect {{a, b}}
 "#;
     for (dialect, output) in native_dialects(source) {
@@ -1389,7 +1389,7 @@ $callback
 greet
 name=Carol
 $callback
-r={ref greet}
+r={:ref greet}
 fn greet { printf 'new %s\n' $name }
 name=David
 $r
@@ -1401,7 +1401,7 @@ fn greet=$r
 greet
 fn greet=(one two) || printf 'invalid\n'
 greet
-fn greet={ref missing} || printf 'missing\n'
+fn greet={:ref missing} || printf 'missing\n'
 greet
 name=outside
 fn read-name { printf 'original %s\n' $name }
@@ -1475,29 +1475,29 @@ fn lambda_process_effects_reach_current_shell() {
 #[test]
 fn data_last_direct_and_pipe_equivalence() {
     let source = r#"
-fn show { to json $1 }
-fn replace { vector $1 new }
+fn show { :to json $1 }
+fn replace { :vector $1 new }
 v={{a, b}}
 d={{a: 1, b: 2, c: 3}}
-conj x y $v |> show
-$v |> conj x y |> show
-conj $v |> show
-select-keys {{c, absent, a}} $d |> show
-$d |> select-keys {{c, absent, a}} |> show
-rename-keys {{a: x, c: z}} $d |> show
-$d |> rename-keys {{a: x, c: z}} |> show
-f={ref replace}
-update b $f $d |> show
-$d |> update b $f |> show
-merge {{a: initial, b: 2}} {{a: later}} |> show
-parse json '{"a":"later"}' |> merge {{a: initial, b: 2}} |> show
-concat {{a, b}} {{c}} {{d, e}} |> show
-parse json '["d","e"]' |> concat {{a, b}} {{c}} |> show
-conj || printf 'bad conj\n'
-select-keys {{a}} || printf 'bad select\n'
-rename-keys {{a: b}} || printf 'bad rename\n'
-update b $f || printf 'bad update\n'
-rename-keys {{a: b}} $d || printf 'collision\n'
+:conj x y $v |> show
+$v |> :conj x y |> show
+:conj $v |> show
+:select-keys {{c, absent, a}} $d |> show
+$d |> :select-keys {{c, absent, a}} |> show
+:rename-keys {{a: x, c: z}} $d |> show
+$d |> :rename-keys {{a: x, c: z}} |> show
+f={:ref replace}
+:update b $f $d |> show
+$d |> :update b $f |> show
+:merge {{a: initial, b: 2}} {{a: later}} |> show
+:parse json '{"a":"later"}' |> :merge {{a: initial, b: 2}} |> show
+:concat {{a, b}} {{c}} {{d, e}} |> show
+:parse json '["d","e"]' |> :concat {{a, b}} {{c}} |> show
+:conj || printf 'bad conj\n'
+:select-keys {{a}} || printf 'bad select\n'
+:rename-keys {{a: b}} || printf 'bad rename\n'
+:update b $f || printf 'bad update\n'
+:rename-keys {{a: b}} $d || printf 'collision\n'
 "#;
     for (dialect, output) in native_dialects(source) {
         assert!(output.status.success(), "{dialect}: {output:?}");
@@ -1537,14 +1537,14 @@ fn explicit_documents_and_status_predicates() {
     for (dialect, output) in native_dialects(
         r#"
 v={{port: 443}}
-to json $v
-encoded={encode json $v}
+:to json $v
+encoded={:encode json $v}
 ~ $encoded '{"port":443}' || exit 1
-native={encode rcrs $v}
-parse rcrs $native |> to json
-encode json $v
-fn eligible { parse json false }
-fn ready { parse json true }
+native={:encode rcrs $v}
+:parse rcrs $native |> :to json
+:encode json $v
+fn eligible { :parse json false }
+fn ready { :parse json true }
 eligible || printf wrong
 if (~ *_{eligible} false) printf ok
 if (~ *_{eligible} true) printf wrong
@@ -1555,8 +1555,8 @@ if (~ $bool false) printf ok
 if (~ false $bool) printf ok
 if (~ true *_{ready}) printf ok
 if (~ false false) printf ok
-eligible |> type |> to json
-filter lam{ 'eq?' {{a}} $1 } {{{{a}}, {{b}}}} |> to json
+eligible |> :type |> :to json
+:filter lam{ ':eq?' {{a}} $1 } {{{{a}}, {{b}}}} |> :to json
 "#,
     ) {
         assert!(output.status.success(), "{dialect}: {output:?}");
@@ -1566,7 +1566,7 @@ filter lam{ 'eq?' {{a}} $1 } {{{{a}}, {{b}}}} |> to json
             b"{\"port\":443}\n{\"port\":443}\nokokokokokok\"boolean\"\n[[\"a\"]]\n"
         );
     }
-    for (dialect, output) in native_dialects("to --pretty rcrs {{port: 443}}") {
+    for (dialect, output) in native_dialects(":to --pretty rcrs {{port: 443}}") {
         assert!(output.status.success(), "{dialect}: {output:?}");
         assert_eq!(
             rcrs::data::parse_document("rcrs", &output.stdout).unwrap(),
@@ -1577,14 +1577,14 @@ filter lam{ 'eq?' {{a}} $1 } {{{{a}}, {{b}}}} |> to json
     }
     for (dialect, output) in native_dialects(
         r#"
-to {{port: 443}} || printf 'missing format\n'
-to json || printf 'missing value\n'
-to unknown {{port: 443}} || printf 'unknown\n'
-to --pretty json {{port: 443}} || printf 'bad pretty\n'
-to json lam{ yield wrong } || printf 'bad operand\n'
-to {{json}} {{port: 443}} || printf 'bad format operand\n'
-to json hi |> count || printf 'no result\n'
-to json hi >[1=0] || printf 'output failed\n'
+:to {{port: 443}} || printf 'missing format\n'
+:to json || printf 'missing value\n'
+:to unknown {{port: 443}} || printf 'unknown\n'
+:to --pretty json {{port: 443}} || printf 'bad pretty\n'
+:to json lam{ yield wrong } || printf 'bad operand\n'
+:to {{json}} {{port: 443}} || printf 'bad format operand\n'
+:to json hi |> :count || printf 'no result\n'
+:to json hi >[1=0] || printf 'output failed\n'
 "#,
     ) {
         assert!(output.status.success(), "{dialect}: {output:?}");
@@ -1603,7 +1603,7 @@ to json hi >[1=0] || printf 'output failed\n'
 }
 
 #[test]
-fn retired_data_commands_and_classic_to_use_ordinary_dispatch() {
+fn retired_commands_and_unimported_to_use_ordinary_dispatch() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     let directory = std::env::temp_dir().join(format!("rcrs-retired-data-{}", std::process::id()));
@@ -1630,14 +1630,7 @@ fn retired_data_commands_and_classic_to_use_ordinary_dispatch() {
     for (dialect, mode, output) in outputs {
         assert!(output.status.success(), "{dialect}: {mode}: {output:?}");
         assert!(output.stderr.is_empty(), "{dialect}: {mode}: {output:?}");
-        let mut expected =
-            b"data discard unused\ndata test predicate\ndata emit json value\nemit value\n"
-                .to_vec();
-        expected.extend_from_slice(if mode == "--structured-data" {
-            b"\"value\"\n"
-        } else {
-            b"to json value\n"
-        });
+        let expected = b"data discard unused\ndata test predicate\ndata emit json value\nemit value\nto json value\n";
         assert_eq!(output.stdout, expected, "{dialect}: {mode}");
     }
 }

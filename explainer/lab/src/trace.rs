@@ -86,6 +86,7 @@ fn write_command(output: &mut String, source: &[u8], command: &Command, depth: u
         Command::Function(names, body, _) => {
             ("Function", names, body.as_deref().into_iter().collect())
         }
+        Command::Namespace(name, body) => ("Namespace", std::slice::from_ref(name), vec![body]),
         Command::NameFunction(name, value, _) => {
             let _ = writeln!(output, "{indent}NameFunction");
             write_word(output, source, name, nested);

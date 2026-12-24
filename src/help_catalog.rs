@@ -207,7 +207,7 @@ const SESSION: &[Doc] = &[
         "Configure or inspect key bindings.",
         &[
             "bind emacs ctrl-o editor submit",
-            "bind list all |> to json",
+            "bind list all |> :to json",
         ],
     ),
     example(
@@ -239,7 +239,7 @@ const NATIVE_SESSION: &[Doc] = &[example(
     &[
         "config",
         "config set appearance.theme workbench",
-        "config list |> to json",
+        "config list |> :to json",
     ],
 )];
 
@@ -270,20 +270,20 @@ const NATIVE: &[Doc] = &[
         "Change directory and save the old directory, or swap the top two directories.",
     ),
     doc(
-        "to",
-        "to FORMAT VALUE | to --pretty rcrs VALUE",
-        "Write one structured value as a document.",
+        "import",
+        "import NAME [MEMBER ...]",
+        "Import live aliases for named namespace members.",
+    ),
+    doc(
+        "namespace",
+        "namespace NAME [{ COMMANDS }]",
+        "Open a namespace or obtain its live handle.",
     ),
     example(
         "help",
         "help [list | browse [WORD ...] | search WORD ... | setting NAME | syntax TOPIC | key KEYS | [command] NAME [SUBTOPIC ...]]",
         "Discover commands, editor actions, settings, and syntax.",
-        &["help theme context |> to json"],
-    ),
-    doc(
-        "ref",
-        "ref NAME",
-        "Obtain a callable reference to the current named function.",
+        &["help theme context |> :to json"],
     ),
     doc(
         "yield",
@@ -294,143 +294,153 @@ const NATIVE: &[Doc] = &[
 
 const OPERATIONS: &[Doc] = &[
     doc(
+        "to",
+        ":to FORMAT VALUE | :to --pretty rcrs VALUE",
+        "Write one structured value as a document.",
+    ),
+    doc(
+        "ref",
+        ":ref NAME",
+        "Obtain a callable reference to the current named function.",
+    ),
+    doc(
         "assoc",
-        "assoc PATH NEW VALUE",
+        ":assoc PATH NEW VALUE",
         "Return a collection with the given location set.",
     ),
     doc(
         "concat",
-        "concat VECTOR ...",
+        ":concat VECTOR ...",
         "Concatenate ordered collections.",
     ),
     doc(
         "conj",
-        "conj [ITEM ...] VECTOR",
+        ":conj [ITEM ...] VECTOR",
         "Append values to a collection.",
     ),
     doc(
         "count",
-        "count COLLECTION",
+        ":count COLLECTION",
         "Count the elements in a list or dictionary.",
     ),
     doc(
         "dissoc",
-        "dissoc KEY DICT",
+        ":dissoc KEY DICT",
         "Return a dictionary with a key removed.",
     ),
-    doc("drop", "drop COUNT VECTOR", "Skip a number of elements."),
+    doc("drop", ":drop COUNT VECTOR", "Skip a number of elements."),
     doc(
         "encode",
-        "encode FORMAT VALUE",
+        ":encode FORMAT VALUE",
         "Serialize a value as one string.",
     ),
     doc(
         "entries",
-        "entries DICT",
+        ":entries DICT",
         "Return the key and value pairs of a dictionary.",
     ),
-    doc("eq?", "eq? LEFT RIGHT", "Compare values for equality."),
+    doc("eq?", ":eq? LEFT RIGHT", "Compare values for equality."),
     doc(
         "filter",
-        "filter FUNCTION VECTOR",
+        ":filter FUNCTION VECTOR",
         "Keep the items accepted by a function.",
     ),
-    doc("first", "first VECTOR", "Return the first item of a list."),
+    doc("first", ":first VECTOR", "Return the first item of a list."),
     example(
         "get",
-        "get PATH [DEFAULT] VALUE",
+        ":get PATH [DEFAULT] VALUE",
         "Look up a key, one-based index, nested path, or list of independent paths.",
-        &["read json config.json |> get {{server, port}}"],
+        &[":read json config.json |> :get {{server, port}}"],
     ),
     doc(
         "group-by",
-        "group-by FUNCTION VECTOR",
+        ":group-by FUNCTION VECTOR",
         "Group items by a key returned by a function.",
     ),
     doc(
         "has?",
-        "has? SELECTOR VALUE",
+        ":has? SELECTOR VALUE",
         "Test whether a collection contains a key, path, or item.",
     ),
     doc(
         "keys",
-        "keys DICT",
+        ":keys DICT",
         "List the keys of a dictionary in order.",
     ),
     doc(
         "map",
-        "map FUNCTION VECTOR",
+        ":map FUNCTION VECTOR",
         "Apply a function to each element.",
     ),
     doc(
         "merge",
-        "merge DICT ...",
+        ":merge DICT ...",
         "Combine dictionaries, with later values taking precedence.",
     ),
     doc(
         "parse",
-        "parse FORMAT TEXT",
+        ":parse FORMAT TEXT",
         "Decode one document from a string.",
     ),
     doc(
         "read",
-        "read FORMAT PATH",
+        ":read FORMAT PATH",
         "Decode one document from a file or standard input.",
     ),
     doc(
         "reduce",
-        "reduce FUNCTION INITIAL VECTOR",
+        ":reduce FUNCTION INITIAL VECTOR",
         "Accumulate one value across a list.",
     ),
     doc(
         "rename-keys",
-        "rename-keys RENAMES DICT",
+        ":rename-keys RENAMES DICT",
         "Rename keys in a dictionary.",
     ),
     doc(
         "rest",
-        "rest VECTOR",
+        ":rest VECTOR",
         "Return the list after its first item.",
     ),
-    doc("reverse", "reverse VECTOR", "Reverse a list."),
+    doc("reverse", ":reverse VECTOR", "Reverse a list."),
     doc(
         "select-keys",
-        "select-keys KEYS DICT",
+        ":select-keys KEYS DICT",
         "Keep the selected keys of a dictionary.",
     ),
     doc(
         "slice",
-        "slice START END VECTOR",
+        ":slice START END VECTOR",
         "Select a contiguous part of a list.",
     ),
     doc(
         "sort-by",
-        "sort-by FUNCTION VECTOR",
+        ":sort-by FUNCTION VECTOR",
         "Sort items by keys returned by a function.",
     ),
     doc(
         "take",
-        "take COUNT VECTOR",
+        ":take COUNT VECTOR",
         "Take a number of leading items.",
     ),
     doc(
         "type",
-        "type VALUE",
+        ":type VALUE",
         "Return the type of a structured value.",
     ),
     doc(
         "update",
-        "update PATH FUNCTION VALUE",
+        ":update PATH FUNCTION VALUE",
         "Apply a function to the value at a path.",
     ),
     doc(
         "vals",
-        "vals DICT",
+        ":vals DICT",
         "List the values of a dictionary in order.",
     ),
     doc(
         "vector",
-        "vector [VALUE ...]",
+        ":vector [VALUE ...]",
         "Construct an ordered collection.",
     ),
 ];
@@ -640,7 +650,15 @@ const SUBTOPICS: &[Doc] = &[
 ];
 
 pub fn commands(shell: &Shell, interactive: bool) -> impl Iterator<Item = Doc> + use<> {
-    commands_in(CatalogContext::for_shell(shell, interactive))
+    let aliases = crate::data::operations::LIBRARY_SPELLINGS
+        .iter()
+        .filter(|&&(name, _, _)| shell.is_library_command(name.as_bytes()))
+        .map(|&(name, short, _)| Doc {
+            name,
+            ..operation(name, short)
+        })
+        .collect::<Vec<_>>();
+    commands_in(CatalogContext::for_shell(shell, interactive)).chain(aliases)
 }
 
 fn commands_in(context: CatalogContext) -> impl Iterator<Item = Doc> {
@@ -660,25 +678,38 @@ fn commands_in(context: CatalogContext) -> impl Iterator<Item = Doc> {
         .chain(NATIVE.iter().filter(move |_| native))
         .copied()
         .chain(
-            crate::data::operations::OPERATIONS
+            crate::data::operations::LIBRARY_SPELLINGS
                 .iter()
                 .filter(move |_| native)
-                .map(|name| operation(std::str::from_utf8(name).expect("builtin name is UTF-8"))),
+                .flat_map(|&(name, short, long)| {
+                    let entry = operation(name, short);
+                    [
+                        entry,
+                        Doc {
+                            name: long,
+                            ..entry
+                        },
+                    ]
+                }),
         )
 }
 
-fn operation(name: &'static str) -> Doc {
+fn operation(name: &'static str, short: &'static str) -> Doc {
     OPERATIONS
         .iter()
         .copied()
         .find(|entry| entry.name == name)
+        .map(|entry| Doc {
+            name: short,
+            ..entry
+        })
         .unwrap_or_else(|| {
             let summary = if name.ends_with('?') {
                 "Test the type or properties of a structured value."
             } else {
                 "Convert a structured value to another type."
             };
-            doc(name, name, summary)
+            doc(short, short, summary)
         })
 }
 

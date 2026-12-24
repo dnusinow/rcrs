@@ -126,7 +126,7 @@ fn catalog_is_available_before_opening_documents() {
         .args([
             "--structured-data",
             "-c",
-            "help search save draft |> to json",
+            "help search save draft |> :to json",
         ])
         .output()
         .unwrap();
