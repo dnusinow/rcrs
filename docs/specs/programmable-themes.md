@@ -51,13 +51,13 @@ fn demo-prompt {
     }}
 }
 
-layout=(
-    {{record: style, name: directory, fg: cyan, attrs: {{bold}}}}
-    {{record: style, name: ok, fg: green}}
-    {{record: style, name: error, fg: bright-red, attrs: {{bold}}}}
-    {{record: style, name: muted, fg: cyan, attrs: {{dim}}}}
-    {{record: prompt, name: demo-prompt}}
-)
+layout={{
+    {{record: style, name: directory, fg: cyan, attrs: {{bold}}}},
+    {{record: style, name: ok, fg: green}},
+    {{record: style, name: error, fg: bright-red, attrs: {{bold}}}},
+    {{record: style, name: muted, fg: cyan, attrs: {{dim}}}},
+    {{record: prompt, name: demo-prompt}},
+}}
 theme define demo $layout
 theme use demo
 ```

@@ -17,7 +17,7 @@ def run(*args, env, cwd):
     return subprocess.check_output(args, env=env, cwd=cwd, text=True)
 
 
-def interactive(binary, menu, env, cwd):
+def interactive(binary, menu, env, cwd, migrated=False):
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(cwd)
@@ -39,17 +39,31 @@ def interactive(binary, menu, env, cwd):
     def send(command):
         os.write(fd, command)
 
+    def expect_command_output(output):
+        marker = b"\x1b[?2004l" + output + b"\r\n"
+        expect(marker)
+        del transcript[:transcript.index(marker) + len(marker)]
+        expect(b"% ")
+        transcript.clear()
+
     try:
         # The startup profile selects the classic rc prompt.
         expect(b"% ")
         transcript.clear()
+        if migrated:
+            send(b"installed_profile |> :to json\r")
+            expect_command_output(b'{"loaded":true}')
+            send(b"printf '%s' '{\"port\":443}' | :read json - |> :get port |> :to json\r")
+            expect_command_output(b"443")
+            send(b"\x1b[200~fn command_list {\n yield {{printf, 'PACKAGING_COMPOSED\\n'}}\n}\n"
+                 b"command_list | cat\x1b[201~\r")
+            expect_command_output(b"PACKAGING_COMPOSED")
         quoted_menu = "'" + str(menu).replace("'", "''") + "'"
         send(f". {quoted_menu}\r".encode())
-        expect(b"% ")
+        expect(b"\x1b[?2004h% ")
         transcript.clear()
-        send(b"menu show picker.editor-actions\r")
-        expect(b"'frontend' 'palette'")
-        transcript.clear()
+        send(b"menu show picker.editor-actions |> :get frontend |> :to json\r")
+        expect_command_output(b'"palette"')
         # Open the palette, search for an editor action and accept it.
         send(b"\x1bx")
         send(b"beginning-of-line")
@@ -69,7 +83,8 @@ def interactive(binary, menu, env, cwd):
         # has been installed. A separate echo could still own the terminal.
         python = "'" + sys.executable.replace("'", "''") + "'"
         foreground_script = 'import time; print("PACKAGING_SLEEP", flush=True); time.sleep(30)'
-        send(f"{python} -c '{foreground_script}'\r".encode())
+        pipeline = "true | " if migrated else ""
+        send(f"{pipeline}{python} -c '{foreground_script}'\r".encode())
         expect(b"\x1b[?2004lPACKAGING_SLEEP\r\n")
         # Wait for the foreground child to take the terminal before sending Ctrl-C.
         deadline = time.monotonic() + 10
@@ -77,6 +92,22 @@ def interactive(binary, menu, env, cwd):
             if time.monotonic() >= deadline:
                 raise AssertionError("Foreground job did not take the terminal")
             time.sleep(0.01)
+        if migrated:
+            transcript.clear()
+            send(b"\x1a")
+            expect(b"\x1b[?2004h")
+            expect(b"\r\n% ")
+            transcript.clear()
+            send(b"jobs\r")
+            expect(b"Stopped")
+            expect(b"\x1b[?2004h")
+            transcript.clear()
+            send(b"fg\r")
+            deadline = time.monotonic() + 10
+            while os.tcgetpgrp(fd) != group:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Foreground pipeline did not resume")
+                time.sleep(0.01)
         transcript.clear()
         send(b"\x03")
         expect(b"\x1b[?2004h")
@@ -99,6 +130,39 @@ def interactive(binary, menu, env, cwd):
         if pid is not None:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
+
+
+def native_pipeline_trial(binary, menu, env, cwd):
+    legacy = cwd / "legacy-profile"
+    source = (
+        b"# copied profile \xff\r\n"
+        b"theme use rc\r\n"
+        b"config preferences {{ version 1 history.size 60 unknown {{empty {{}}}} }}\r\n"
+        b"fn installed_profile { yield {{loaded: true}} }\r\n"
+    )
+    legacy.write_bytes(source)
+    trial = cwd / "migrated-config"
+    profile = trial / "rcrs/rc"
+    profile.parent.mkdir(parents=True)
+    profile.write_bytes(subprocess.check_output(
+        [binary, "--migrate-profile", legacy], env=env, cwd=cwd,
+    ))
+    assert legacy.read_bytes() == source
+    assert b"version: 2" in profile.read_bytes()
+    assert b"# copied profile \xff\r\n" in profile.read_bytes()
+    run(binary, "--check", profile, env=env, cwd=cwd)
+    trial_env = dict(env, XDG_CONFIG_HOME=str(trial))
+    for dialect in ("plan9port", "rakitzis"):
+        output = run(
+            binary, "--dialect", dialect, "--structured-data", "-c",
+            "namespace pkg { cfg={{installed: true}}; fn info { :to json $cfg } }; "
+            "import pkg cfg info; export cfg; $0 -c info; "
+            "fn produce { yield {{seq, 3}} }; produce | wc -l; "
+            "printf '%s' '{\"port\":443}' | :read json - |> :get port |> :to json",
+            env=trial_env, cwd=cwd,
+        )
+        assert output.split() == ['{"installed":true}', "3", "443"], output
+    interactive(binary, menu, trial_env, cwd, migrated=True)
 
 
 def main():
@@ -156,6 +220,8 @@ def main():
         assert "libc " in (share / "RUST-LICENSES.txt").read_text()
         for example in sorted((share / "menus").glob("*.rc")):
             run(binary, "--check", str(example), env=env, cwd=root)
+        for example in sorted((share / "themes").glob("*.rc")):
+            run(binary, "--check", str(example), env=env, cwd=root)
         menu = share / "menus/palette.rc"
         assert menu.is_file()
         run(binary, "--init", env=env, cwd=root)
@@ -167,6 +233,8 @@ def main():
         history = home / "state/rcrs/history"
         assert history.is_file() and history.stat().st_size > 0
         history_bytes = history.read_bytes()
+        trial_env = dict(env, XDG_STATE_HOME=str(root / "trial-state"))
+        native_pipeline_trial(binary, menu, trial_env, root)
 
         print(install().strip())
         run(binary, "--init", env=env, cwd=root)
@@ -182,7 +250,7 @@ def main():
         assert run(default_binary, "--version", env=env, cwd=root).strip() == version
         run("sh", str(installer), "--uninstall", env=env, cwd=root)
         assert not default_binary.exists()
-        print(f"Verified {version}: manual, menus, terminal, upgrade and removal")
+        print(f"Verified {version}: manual, menus, migrated-profile trial, terminal, upgrade and removal")
 
 
 if __name__ == "__main__":

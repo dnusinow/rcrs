@@ -118,6 +118,28 @@ Zsh-specific syntax before running it.
 - Press Ctrl-C while editing a line, then run `sleep 30` and interrupt it
   with Ctrl-C. Confirm you can enter another command in both cases.
 
+## Rehearse the native language with a copied profile
+
+For an existing native profile, use the
+[migration guide](../native-language-migration.md) to create and check a
+copy. Point `XDG_CONFIG_HOME` and `XDG_STATE_HOME` at the trial directories.
+
+```rc
+fn lines {
+    yield {{seq, 3}}
+}
+lines | wc -l
+printf '%s' '{"port":443}' | :read json - |> :get port |> :to json
+```
+
+Use Tab to complete a filename, then run `true | sleep 30`. Press Ctrl-Z,
+inspect it with `jobs`, resume with `fg`, and interrupt with Ctrl-C.
+Enter another command to check that the editor has regained the terminal.
+
+`scripts/release/smoke.py ARCHIVE` runs an isolated terminal trial using
+the extracted release executable. It also checks the installed manual,
+examples, upgrade, and removal.
+
 ## Check Ghostty integration
 
 rcrs enables integration in an interactive terminal session when stderr is a
