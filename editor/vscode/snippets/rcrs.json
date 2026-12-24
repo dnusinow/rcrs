@@ -20,7 +20,7 @@
   "Data pipeline": {
     "prefix": "data-pipe",
     "body": [
-      "read json ${1:input.json} |> ${2:get items} |> to ${3:json}$0"
+      ":read json ${1:input.json} |> :${2:get items} |> :to ${3:json}$0"
     ],
     "description": "Read, transform, and serialize structured data"
   }

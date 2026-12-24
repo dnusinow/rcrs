@@ -9,6 +9,7 @@ pub(super) struct Index {
     pub symbols: Vec<Symbol>,
     namespace: Vec<u8>,
     pub native: bool,
+    pub dialect: crate::core::Dialect,
 }
 
 pub(super) struct Site {
@@ -35,7 +36,7 @@ pub(super) enum Flow {
     Scope(Vec<Flow>),
 }
 
-fn literal(word: &Word) -> Option<&[u8]> {
+pub(super) fn literal(word: &Word) -> Option<&[u8]> {
     match &word.kind {
         WordKind::Literal(bytes, quoted)
             if *quoted || !bytes.iter().any(|b| b"*?[".contains(b)) =>
@@ -230,7 +231,11 @@ impl Index {
             }
             Command::Pipe(left, _, _, right) => {
                 flow.push(Flow::Scope(self.compile(left)));
-                flow.push(Flow::Scope(self.compile(right)));
+                if self.native || self.dialect == crate::core::Dialect::Plan9Port {
+                    self.command(right, flow);
+                } else {
+                    flow.push(Flow::Scope(self.compile(right)));
+                }
             }
             Command::DataPipe(left, right) => {
                 self.command(left, flow);

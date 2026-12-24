@@ -95,5 +95,5 @@ so Git needn't print directory names containing newlines.
   `else` and `$^name`. Check with the same flags you will execute, for
   example `rcrs --rc-compat --dialect rakitzis --check file.rc`.
 
-For local details, run `help syntax command-substitution |> to json` or
-`help syntax redirection |> to json` in native rcrs.
+For local details, run `help syntax command-substitution |> :to json` or
+`help syntax redirection |> :to json` in native rcrs.

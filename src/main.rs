@@ -268,7 +268,12 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         let mut output = io::stdout().lock();
         serde_json::to_writer(&mut output, &result).map_err(|error| (2, error.to_string()))?;
         writeln!(&mut output).map_err(|error| (2, error.to_string()))?;
-        return Ok(i32::from(!result.diagnostics.is_empty()));
+        return Ok(i32::from(
+            result
+                .diagnostics
+                .iter()
+                .any(|entry| entry.severity == "error"),
+        ));
     }
     let terminal = io::stdin().is_terminal();
     let stdin_flag = dialect == Dialect::Rakitzis && opts.flags.contains(&b's');

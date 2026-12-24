@@ -43,7 +43,11 @@ impl Document {
             .map(|entry| {
                 json!({
                     "range": self.lines.range(&self.text, entry.range.clone()),
-                    "severity": 1,
+                    "severity": match entry.severity {
+                        "warning" => 2,
+                        "information" => 3,
+                        _ => 1,
+                    },
                     "code": entry.code,
                     "source": "rcrs",
                     "message": entry.message,

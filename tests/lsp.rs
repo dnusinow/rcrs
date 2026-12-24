@@ -363,3 +363,25 @@ fn newer_versions_survive_back_to_back_changes_and_cancel_requests() {
     assert_eq!(symbols[0]["name"], "newest");
     client.stop();
 }
+
+#[test]
+fn native_advisories_keep_severity_and_utf16_spans() {
+    let mut client = Client::spawn(json!({}));
+    let uri = "file:///native-advisories.rcrs";
+    client.open(uri, "echo '😀'; :read json path | cat\n:parse json 42\n");
+    let packet = client.receive();
+    assert_eq!(packet["method"], "textDocument/publishDiagnostics");
+    let diagnostics = packet["params"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2, "{packet}");
+    assert_eq!(diagnostics[0]["code"], "structured-command-application");
+    assert_eq!(diagnostics[0]["severity"], 2);
+    assert_eq!(
+        diagnostics[0]["range"],
+        json!({
+            "start":{"line":0,"character":11},
+            "end":{"line":0,"character":16},
+        })
+    );
+    assert_eq!(diagnostics[1]["code"], "unused-structured-result");
+    assert_eq!(diagnostics[1]["severity"], 3);
+}

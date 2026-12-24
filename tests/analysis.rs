@@ -131,3 +131,57 @@ fn native_analysis_indexes_literal_namespace_members() {
         .collect();
     assert_eq!(names, ["project:root", "project:build", "root"]);
 }
+
+#[test]
+fn structured_value_advisory_lints_are_passive() {
+    let source = b"import rcrs read\nread json settings.json | wc -l\n        cfg={:read json settings.json}; $cfg >/dev/null\n        :parse json 42\nif (:has? key {{key: true}}) { echo yes }\n        :read json settings.json |> :to json | cat\n        :read json settings.json |[2] cat\n        if (~ *_{:has? key {{key: true}}} true) { echo yes }\n        cmd=(printf '%s'); $cmd | cat\n";
+    let (status, report) = analyze(&[], source);
+    assert_eq!(status, 0, "{report:?}");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let found: Vec<_> = diagnostics
+        .iter()
+        .map(|item| {
+            let start = item["range"]["start"].as_u64().unwrap() as usize;
+            let end = item["range"]["end"].as_u64().unwrap() as usize;
+            (
+                item["code"].as_str().unwrap(),
+                item["severity"].as_str().unwrap(),
+                &source[start..end],
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "structured-command-application",
+                "warning",
+                b"read".as_slice()
+            ),
+            ("structured-command-application", "warning", b"$cfg"),
+            ("unused-structured-result", "information", b":parse"),
+            ("structured-boolean-as-status", "warning", b":has?"),
+        ]
+    );
+    let (status, report) = analyze(&["--rc-compat"], b":read json settings.json | wc -l");
+    assert_eq!(status, 0);
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+}
+
+#[test]
+fn native_syntax_analysis_roundtrip() {
+    let source = "namespace proj {\n data={{items: {{'é', '😀'}}}};\n        fn collect=lam{ :to json $data(items)(2) }\n}\n        import proj collect\n v={collect}; printf '%s' *_{:get items $'proj:data'}\n        if (false) { echo no } else { echo yes }\n        if (false) echo no\n if not echo yes\n";
+    for dialect in ["--dialect=plan9port", "--dialect=rakitzis"] {
+        let (status, report) = analyze(&[dialect], source.as_bytes());
+        assert_eq!(status, 0, "{report:?}");
+        let names = report["symbols"].as_array().unwrap();
+        let function = names
+            .iter()
+            .find(|entry| entry["name"] == "proj:collect")
+            .unwrap();
+        let range = &function["definition"];
+        let start = range["start"].as_u64().unwrap() as usize;
+        let end = range["end"].as_u64().unwrap() as usize;
+        assert_eq!(&source[start..end], "collect");
+    }
+}

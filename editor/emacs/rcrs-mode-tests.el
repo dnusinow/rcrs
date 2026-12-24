@@ -35,7 +35,7 @@
     (should (eq 'font-lock-function-name-face (get-text-property (rcrs-test--point "shown") 'face)))))
 
 (ert-deftest rcrs-mode-distinguishes-dialects-and-native-forms ()
-  (let ((source "echo {{x (a b)}}; map lam{echo ok} *_{get name $_private} |> to rcrs
+  (let ((source "echo {{x: {{a, b}}}}; :map lam{echo ok} *_{:get name $_private} |> :to rcrs
 cat <<[0]END
 $$cash $expanded
 END

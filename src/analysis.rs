@@ -1,5 +1,6 @@
 //! Read-only source analysis used by the shell and external clients.
 mod flow;
+mod lint;
 
 use crate::completion::{self, Context, Position};
 use crate::core::{Dialect, Error, syntax};
@@ -108,6 +109,7 @@ pub fn analyze(source: &[u8], options: Options, input: Input) -> Analysis {
     let (tree, errors) = syntax::parse_for_analysis(source, options.dialect, !options.rc_compat);
     let mut index = Index::default();
     index.native = !options.rc_compat;
+    index.dialect = options.dialect;
     let flow = index.compile(&tree);
     index.symbols.sort_by_key(|symbol| symbol.definition.start);
     let mut diagnostics = Vec::new();
@@ -120,6 +122,10 @@ pub fn analyze(source: &[u8], options: Options, input: Input) -> Analysis {
         } else {
             diagnostics.push(diagnostic);
         }
+    }
+    if !options.rc_compat {
+        diagnostics.extend(lint::diagnostics(&tree, input));
+        diagnostics.sort_by_key(|diagnostic| diagnostic.range.start);
     }
     Analysis {
         version: 1,

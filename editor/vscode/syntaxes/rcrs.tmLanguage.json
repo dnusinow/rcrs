@@ -14,6 +14,7 @@
         { "include": "#quoted-string" },
         { "include": "#assignments" },
         { "include": "#keywords" },
+        { "include": "#native-collection" },
         { "include": "#operators" }
       ]
     },
@@ -45,7 +46,7 @@
       "name": "meta.function.definition.rcrs",
       "begin": "(?:^|(?<=[;{}()&|!@])|(?<=\\|>))[ \\t]*(fn)(?=[ \\t]|\\{|$)",
       "beginCaptures": { "1": { "name": "storage.type.function.rcrs" } },
-      "end": "(?=[{};|&$#]|$)",
+      "end": "(?=[={};|&$#]|$)",
       "patterns": [
         {
           "match": "'(?:[^'\\n]|'')*'(?!')",
@@ -60,7 +61,7 @@
     "assignments": {
       "patterns": [
         {
-          "match": "(?:^|(?<=[;{}()&|!@]))[ \\t]*([\\p{L}_][\\p{L}\\p{N}_.-]*)([ \\t]*)(=)",
+          "match": "(?:^|(?<=[;{}()&|!@]))[ \\t]*([\\p{L}_][\\p{L}\\p{N}_.-]*(?::[\\p{L}_][\\p{L}\\p{N}_.-]*)?)([ \\t]*)(=)",
           "captures": {
             "1": { "name": "variable.other.assignment.rcrs" },
             "3": { "name": "keyword.operator.assignment.rcrs" }
@@ -175,13 +176,23 @@
         }
       ]
     },
+    "native-collection": {
+      "begin": "\\{\\{",
+      "end": "\\}\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.dictionary.rcrs" } },
+      "endCaptures": { "0": { "name": "punctuation.section.dictionary.rcrs" } },
+      "patterns": [
+        { "include": "#quoted-string" },
+        { "match": "[:,]", "name": "punctuation.separator.collection.rcrs" },
+        { "include": "#source" }
+      ]
+    },
     "operators": {
       "patterns": [
         { "match": "\\|>", "name": "keyword.operator.pipe.data.rcrs" },
         { "match": "(?:\\|\\||&&|&)", "name": "keyword.operator.control.rcrs" },
         { "match": "\\|(?:\\[[0-9]+(?:=[0-9]+)?\\])?", "name": "keyword.operator.pipe.byte.rcrs" },
         { "match": "(?:<<<|<<|<>|>>|[<>])(?:\\[[0-9]+(?:=[0-9]*)?\\])?", "name": "keyword.operator.redirect.rcrs" },
-        { "match": "\\{\\{|\\}\\}", "name": "punctuation.section.dictionary.rcrs" },
         { "match": "[()]", "name": "punctuation.section.parens.rcrs" },
         { "match": "[{}]", "name": "punctuation.section.block.rcrs" },
         { "match": ";", "name": "punctuation.terminator.statement.rcrs" },
