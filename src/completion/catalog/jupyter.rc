@@ -9,7 +9,7 @@ fn jupyter-options {
 }
 
 fn jupyter-kernels {
-    for (kernel in words{comp-json-keys-at kernelspecs jupyter kernelspec list --json})
+    for (kernel in *_{comp-json-keys-at kernelspecs jupyter kernelspec list --json})
         comp-item $kernel kernels 'Installed Jupyter kernel' space
 }
 

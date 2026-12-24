@@ -207,11 +207,39 @@ fn greet { echo hello $1 }
 greet world
 .fi
 .PP
+In native mode, function names and variable names occupy separate
+namespaces. A lambda captures variable values. A named function reads
+the bindings active when called. Use :ref NAME to obtain a callable
+reference, or fn NAME=VALUE to name a fresh dynamically scoped callable.
+.PP
+.nf
+name=Alice
+callback=lam{ echo $name }
+name=Bob
+fn greet=$callback
+$callback       # Alice
+greet           # Bob
+$0 -c greet     # Bob
+.fi
+.PP
 Read a structured document and select a field:
 .PP
 .nf
-read json config.json |> get (server host) |> emit json
+:read json config.json |> :get {{server, host}} |> :to json
 .fi
+.PP
+The data pipe binds more tightly than a byte pipe. A structured result
+at a stdout byte pipe or redirection supplies command words. Use
+.B ":to json"
+to serialize values from external data sources before passing them
+into a byte stream.
+.PP
+Use
+.B "--migrate-profile FILE"
+to write converted preferences and the surrounding source to stdout.
+Manually update executable source for the native grammar, then validate
+the copied profile with
+.BR "--check" .
 .SH SEE ALSO
 .BR sh (1),
 .BR man (1)

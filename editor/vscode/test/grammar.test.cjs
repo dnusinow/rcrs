@@ -38,7 +38,7 @@ test("highlights native operators, names, and structural punctuation", () => {
   const lines = tokenize([
     "fn greet 'second name' {",
     "  config={{message (hello world)}}",
-    "  map lam{ emit $___private } words{ echo hello } |> emit json | cat",
+    "  map lam{ to rcrs $___private } *_{ echo hello } |> to json | cat",
     "}",
   ]);
   assert.ok(hasScope(lines[0], "fn", "storage.type.function.rcrs"));
@@ -48,7 +48,7 @@ test("highlights native operators, names, and structural punctuation", () => {
   assert.ok(hasScope(lines[1], "{{", "punctuation.section.dictionary.rcrs"));
   assert.ok(hasScope(lines[1], "(", "punctuation.section.parens.rcrs"));
   assert.ok(hasScope(lines[2], "lam", "storage.type.function.rcrs"));
-  assert.ok(hasScope(lines[2], "words", "storage.type.function.rcrs"));
+  assert.ok(hasScope(lines[2], "*_{", "keyword.operator.expansion.rcrs"));
   assert.ok(hasScope(lines[2], "private", "variable.other.rcrs"));
   assert.ok(hasScope(lines[2], "|>", "keyword.operator.pipe.data.rcrs"));
   assert.ok(hasScope(lines[2], "| cat", "keyword.operator.pipe.byte.rcrs"));
@@ -65,10 +65,11 @@ test("honors rc quote escaping, comments at token boundaries and variable operat
   assert.ok(hasScope(lines[1], "# literal", "string.quoted.single.rcrs"));
   assert.ok(!hasScope(lines[1], "#bar", "comment.line.number-sign.rcrs"));
   assert.ok(hasScope(lines[1], "# comment", "comment.line.number-sign.rcrs"));
-  for (const operator of ["#items", '"items', "^items", "_flat"]) {
+  for (const operator of ["#items", '"items', "^items"]) {
     assert.ok(hasScope(lines[2], operator, "keyword.operator.expansion.rcrs"));
   }
-  assert.ok(!hasScope(lines[2], "__hidden", "keyword.operator.expansion.rcrs"));
+  assert.ok(hasScope(lines[2], "__hidden", "variable.other.rcrs"));
+  assert.ok(hasScope(lines[2], "_flat", "variable.other.rcrs"));
 });
 
 test("tracks quoted and unquoted heredocs and resumes after exact terminators", () => {

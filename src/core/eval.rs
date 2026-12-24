@@ -1,7 +1,9 @@
 use super::process::{self, Outcome};
 use super::syntax::{self, Command, Op, Redirect, RedirectKind, Word, WordKind};
-use super::{Dialect, Error};
+use super::{Dialect, Error, RuntimeFailure};
 mod directories;
+mod inheritance;
+mod namespaces;
 mod structured;
 use super::{environment, format};
 use crate::data::Value;
@@ -10,18 +12,18 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use structured::Structured;
 pub use structured::{Argument, PinnedFunction};
 
-use crate::jobs::{Jobs, Started, WaitOutcome};
+use crate::jobs::{self, ForegroundPipeline, Jobs, PipelineInterrupt, Started, WaitOutcome};
 
 type Bytes = Vec<u8>;
 type Values = Vec<Bytes>;
@@ -34,6 +36,7 @@ struct Field {
     bytes: Bytes,
     wild: Vec<bool>,
     value: Option<Value>,
+    explicit_sequence: bool,
 }
 
 impl Field {
@@ -46,6 +49,7 @@ impl Field {
             bytes,
             wild,
             value: None,
+            explicit_sequence: false,
         }
     }
 
@@ -54,12 +58,13 @@ impl Field {
             bytes: Vec::new(),
             wild: Vec::new(),
             value: Some(value),
+            explicit_sequence: false,
         }
     }
 
     fn check_word(&self) -> Result<(), Error> {
         if self.value.is_some() {
-            return Err(Error::eval(
+            return Err(Error::runtime(
                 "structured value requires explicit word projection",
             ));
         }
@@ -77,6 +82,8 @@ impl Field {
 enum Flow {
     Normal,
     Exit,
+    Errexit,
+    Interrupted(i32),
     Return,
     Break,
     Continue,
@@ -102,13 +109,15 @@ pub struct Shell {
     inherited_ifs: bool,
     legacy_substitution: bool,
     last_substitution_failure: Option<Outcome>,
-    status: i32,
+    last_runtime_error: Option<Error>,
     flow: Flow,
     hook: Option<BuiltinHandler>,
     source_filter: Option<SourceFilter>,
     handler_names: HashSet<Bytes>,
     children: Vec<(i32, Option<Outcome>)>,
     substitutions: Vec<(i32, OwnedFd)>,
+    saved_fds: Vec<Weak<RefCell<OwnedFd>>>,
+    parent_pipeline_stage: bool,
     test_depth: usize,
     function_depth: usize,
     temporary_assignment_depth: usize,
@@ -116,6 +125,7 @@ pub struct Shell {
     loop_depth: usize,
     in_child: bool,
     jobs: Option<Jobs>,
+    foreground_pipeline: Option<ForegroundPipeline>,
     inherited_job_counts: (usize, usize),
     current_source: String,
     conditional: Option<bool>,
@@ -124,6 +134,8 @@ pub struct Shell {
     entry_depth: usize,
     standalone_command: bool,
     data_pipe_stage: bool,
+    result_consumers: usize,
+    projected_launch: Option<String>,
     directory_stack: Vec<PathBuf>,
     directory_trail: Option<directories::DirectoryTrail>,
     hook_directory: Option<PathBuf>,
@@ -131,7 +143,8 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(dialect: Dialect, argv0: OsString, args: Vec<OsString>) -> Self {
-        Self::with_environment(dialect, argv0, args, true)
+        Self::from_environment(dialect, argv0, args, false, true)
+            .expect("classic environment import is infallible")
     }
 
     /// Import data variables but ignore encoded function definitions.
@@ -140,19 +153,34 @@ impl Shell {
         argv0: OsString,
         args: Vec<OsString>,
     ) -> Self {
-        Self::with_environment(dialect, argv0, args, false)
+        Self::from_environment(dialect, argv0, args, false, false)
+            .expect("classic environment import is infallible")
     }
 
-    fn with_environment(
+    /// Initialize a shell with its selected grammar before importing child state.
+    pub fn from_environment(
         dialect: Dialect,
         argv0: OsString,
         args: Vec<OsString>,
+        structured_data: bool,
         import_functions: bool,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         let mut vars = HashMap::new();
         let mut functions = HashMap::new();
         let mut invalid_functions = HashSet::new();
+        let mut native_child = HashMap::new();
         for (key, value) in std::env::vars_os() {
+            if structured_data && environment::child_record(key.as_bytes()) {
+                native_child.insert(key, value);
+                continue;
+            }
+            if structured_data
+                && let Some(raw) = environment::escaped_child_word(key.as_bytes(), dialect)
+            {
+                let name = environment::decode_name(raw, dialect);
+                vars.insert(name, environment::decode_words(value.as_bytes(), dialect));
+                continue;
+            }
             if !import_functions
                 && [Dialect::Plan9Port, Dialect::Rakitzis]
                     .iter()
@@ -240,13 +268,15 @@ impl Shell {
             inherited_ifs,
             legacy_substitution: false,
             last_substitution_failure: None,
-            status: 0,
+            last_runtime_error: None,
             flow: Flow::Normal,
             hook: None,
             source_filter: None,
             handler_names: HashSet::new(),
             children: Vec::new(),
             substitutions: Vec::new(),
+            saved_fds: Vec::new(),
+            parent_pipeline_stage: false,
             test_depth: 0,
             function_depth: 0,
             temporary_assignment_depth: 0,
@@ -254,6 +284,7 @@ impl Shell {
             loop_depth: 0,
             in_child: false,
             jobs: None,
+            foreground_pipeline: None,
             inherited_job_counts: (0, 0),
             current_source: String::new(),
             conditional: None,
@@ -262,12 +293,22 @@ impl Shell {
             entry_depth: 0,
             standalone_command: false,
             data_pipe_stage: false,
+            result_consumers: 0,
+            projected_launch: None,
             directory_stack: Vec::new(),
             directory_trail: None,
             hook_directory: None,
         };
+        if structured_data {
+            shell.set_structured_data(true);
+            if let Some(state) = environment::join_native_child(native_child)
+                .map_err(|reason| Error::runtime(format!("native child environment: {reason}")))?
+            {
+                shell.import_native_child(state.as_bytes(), import_functions)?;
+            }
+        }
         shell.update_status(vec![Outcome::Exit(0)]);
-        shell
+        Ok(shell)
     }
 
     pub fn dialect(&self) -> Dialect {
@@ -347,7 +388,7 @@ impl Shell {
 
     /// The live home-directory value used by native home path expansion.
     pub fn home_path(&self) -> Result<Option<OsString>, Error> {
-        let home_error = || Error::eval("HOME must contain a single pathname");
+        let home_error = || Error::runtime("HOME must contain a single pathname");
         let words = match self.lookup_slots(b"HOME") {
             Some(slots) => structured::byte_arguments(&slots).map_err(|_| home_error())?,
             None => self.lookup(b"HOME").unwrap_or_default(),
@@ -365,11 +406,49 @@ impl Shell {
     }
 
     pub fn status(&self) -> i32 {
-        self.status
+        let words = self.status_words();
+        match self.dialect {
+            Dialect::Plan9Port => plan9_status_code(words.first().map_or(b"", Vec::as_slice)),
+            Dialect::Rakitzis => match words {
+                [] => 0,
+                [word] if self.structured_data() => {
+                    parse_number(word).map_or(1, |code| code as i32)
+                }
+                [word] => classic_rakitzis_exit_code(word),
+                _ => i32::from(!self.status_success()),
+            },
+        }
     }
 
-    pub fn restore_status(&mut self, code: i32, value: Vec<OsString>) {
-        self.status = code;
+    fn status_words(&self) -> &[Bytes] {
+        self.vars
+            .get(b"status".as_slice())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    // Classic Rakitzis tests the full raw wait status (including bits that
+    // are lost when displaying or returning the eight-bit process exit code).
+    // Native Rakitzis preserves the supplied number in both projections.
+    fn status_success(&self) -> bool {
+        match self.dialect {
+            Dialect::Plan9Port => self.status() == 0,
+            Dialect::Rakitzis => self.status_words().iter().all(|word| word == b"0"),
+        }
+    }
+
+    // A temporary status is ordinary scoped state except when return, yield,
+    // exit or errexit has selected the outcome which must leave this scope.
+    fn restore_temporary_status(&self, name: &[u8]) -> bool {
+        name != b"status"
+            || !matches!(
+                self.flow,
+                Flow::Return | Flow::Exit | Flow::Errexit | Flow::Interrupted(_)
+            )
+    }
+
+    /// Restore the dialect's original status binding. The numeric argument is
+    /// retained for callers that captured both representations.
+    pub fn restore_status(&mut self, _code: i32, value: Vec<OsString>) {
         self.assign(
             b"status".to_vec(),
             value.into_iter().map(OsStringExt::into_vec).collect(),
@@ -387,6 +466,11 @@ impl Shell {
 
     fn enter_subshell(&mut self, inherit_builtins: bool) {
         self.inherited_job_counts = (self.job_count(), self.stopped_job_count());
+        if let Some(pipeline) = self.foreground_pipeline.take() {
+            pipeline.disown_in_child();
+        }
+        self.parent_pipeline_stage = false;
+        self.result_consumers = 0;
         self.jobs = None;
         if !inherit_builtins {
             self.hook = None;
@@ -436,18 +520,19 @@ impl Shell {
 
     pub fn functions(&self) -> impl Iterator<Item = &[u8]> {
         let legacy = self.functions.keys().filter(|_| !self.structured_data());
-        let typed = self.structured.iter().flat_map(|state| {
-            state
-                .bindings
-                .keys()
-                .filter(|name| state.callable_name(name).is_some())
-        });
-        legacy.chain(typed).map(Vec::as_slice)
+        let typed = self
+            .structured
+            .iter()
+            .flat_map(|state| state.named_functions.keys());
+        legacy
+            .chain(typed)
+            .map(Vec::as_slice)
+            .chain(self.visible_aliases(true))
     }
 
     /// Describe a function using the same source representation as `whatis`.
     pub fn function_definition(&self, name: &[u8]) -> Option<OsString> {
-        let body = self.active_function_body(name)?;
+        let (name, body) = self.active_function_definition(name)?;
         let mut source = Vec::new();
         write_function(&mut source, name, body, self.dialect).expect("writing to Vec");
         source.pop();
@@ -495,7 +580,9 @@ impl Shell {
         self.vars
             .keys()
             .chain(typed.filter(|name| !self.vars.contains_key(*name)))
+            .filter(|name| !name.starts_with(namespaces::CAPTURE_PREFIX))
             .map(Vec::as_slice)
+            .chain(self.visible_aliases(false))
     }
 
     pub fn set_builtin_handler(
@@ -531,18 +618,23 @@ impl Shell {
     }
 
     pub fn exited(&self) -> bool {
-        matches!(self.flow, Flow::Exit)
+        matches!(self.flow, Flow::Exit | Flow::Errexit)
     }
 
     pub fn finish(&mut self) -> Result<i32, Error> {
         if !self.in_child && self.has_function(b"sigexit") {
             self.flow = Flow::Normal;
             self.run_function(b"sigexit", &[])?;
-            self.ensure_consumed()?;
+            self.take_data_result();
             self.remove_callable(b"sigexit");
             self.functions.remove(b"sigexit".as_slice());
         }
-        Ok(self.status)
+        if self.dialect == Dialect::Plan9Port
+            && self.lookup(b"status").is_some_and(|words| words.len() > 1)
+        {
+            eprintln!("Usage: exit [status]\nExiting anyway");
+        }
+        Ok(self.status())
     }
 
     fn run_entry<T>(
@@ -607,12 +699,11 @@ impl Shell {
 
     /// Run an editor utility with foreground job control and preserve the shell status.
     pub fn run_foreground_utility(&mut self, args: &[OsString]) -> Result<i32, Error> {
-        let status = self.status;
-        let words = self.variable(b"status").unwrap_or_default();
+        let words = self.vars.get(b"status".as_slice()).cloned();
         self.test_depth += 1;
         let result = self.run_words(args);
         self.test_depth -= 1;
-        self.restore_status(status, words);
+        self.restore(b"status".to_vec(), words);
         result
     }
 
@@ -668,14 +759,22 @@ impl Shell {
     ) -> Result<i32, Error> {
         self.run_entry(|shell| {
             shell.take_data_result();
-            if let Err(error) = operation(shell).and_then(|()| shell.retain_top_level_value()) {
+            let result = operation(shell);
+            if shell.entry_depth == 1 && matches!(shell.flow, Flow::Interrupted(_)) {
+                shell.flow = Flow::Normal;
+            }
+            if let Err(error) = result {
                 shell.take_data_result();
                 if shell.structured_data() {
                     shell.set_status(1);
                 }
                 return Err(error);
             }
-            Ok(shell.status)
+            if !shell.status_success() {
+                shell.take_data_result();
+            }
+            shell.discard_script_result();
+            Ok(shell.status())
         })
     }
 
@@ -738,7 +837,7 @@ impl Shell {
             return self.run_entry(|shell| {
                 let args = args.iter().cloned().map(Argument::Word).collect();
                 let called = shell.call_data_name(name, args)?;
-                Ok(called.then_some(shell.status))
+                Ok(called.then_some(shell.status()))
             });
         }
         if !self.has_function(name) {
@@ -748,7 +847,7 @@ impl Shell {
             name,
             args.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
         )?;
-        Ok(Some(self.status))
+        Ok(Some(self.status()))
     }
 
     pub fn capture_function(
@@ -794,6 +893,8 @@ impl Shell {
     }
 
     fn lookup(&self, name: &[u8]) -> Option<Values> {
+        let (resolved, _) = self.resolve_name(name, false);
+        let name = resolved.as_slice();
         if name != b"0"
             && let Ok(number) = std::str::from_utf8(name).unwrap_or("").parse::<usize>()
         {
@@ -805,6 +906,16 @@ impl Shell {
                     .into_iter()
                     .collect(),
             );
+        }
+        // The canonical classic Rakitzis binding retains the raw truth of
+        // explicit statuses. Only the variable expansion projects its display.
+        if name == b"status" && self.dialect == Dialect::Rakitzis && !self.structured_data() {
+            return self.vars.get(name).map(|words| {
+                words
+                    .iter()
+                    .map(|word| classic_rakitzis_status_word(word))
+                    .collect()
+            });
         }
         self.vars.get(name).cloned()
     }
@@ -843,21 +954,56 @@ impl Shell {
 
     fn update_status(&mut self, outcomes: Vec<Outcome>) {
         self.last_substitution_failure = None;
-        let last_failure = outcomes.iter().rev().find(|outcome| outcome.code() != 0);
-        self.status = match (self.dialect, last_failure) {
-            (_, None) => 0,
-            (Dialect::Rakitzis, Some(Outcome::Signal(_))) => 1,
-            (Dialect::Rakitzis, Some(_)) if outcomes.len() > 1 => 1,
-            (_, Some(outcome)) => outcome.code(),
-        };
-        let values: Values = outcomes
+        self.last_runtime_error = None;
+        let values = outcomes
             .into_iter()
-            .map(|outcome| match outcome {
-                Outcome::Exit(0) if self.dialect == Dialect::Plan9Port => Vec::new(),
-                Outcome::Exit(code) => code.to_string().into_bytes(),
-                Outcome::Signal(signal) => signal_name(signal).into_bytes(),
-            })
+            .map(|outcome| self.report_outcome(outcome))
             .collect();
+        self.assign_pipeline_status(values);
+    }
+
+    fn report_outcome(&self, outcome: Outcome) -> Bytes {
+        match outcome {
+            Outcome::Exit(0) if self.dialect == Dialect::Plan9Port => Vec::new(),
+            Outcome::Exit(code) => code.to_string().into_bytes(),
+            Outcome::Signal {
+                signal,
+                pid,
+                core_dump,
+            } => match self.dialect {
+                Dialect::Plan9Port => {
+                    let mut status = plan9_signal_status(signal);
+                    if core_dump {
+                        status.push_str(" (core dumped)");
+                    }
+                    if !self.structured_data()
+                        && let Some(pid) = pid
+                    {
+                        eprintln!("{pid}: {status}");
+                    }
+                    status.into_bytes()
+                }
+                Dialect::Rakitzis => {
+                    if !self.structured_data()
+                        && pid.is_some()
+                        && (core_dump || !matches!(signal, libc::SIGINT | libc::SIGPIPE))
+                    {
+                        let message = rakitzis_signal_message(signal);
+                        let suffix = if core_dump { "--core dumped" } else { "" };
+                        eprintln!("{message}{suffix}");
+                    }
+                    let mut status = known_signal_name(signal)
+                        .map_or_else(|| format!("-{signal}"), str::to_owned);
+                    if core_dump {
+                        status.push_str("+core");
+                    }
+                    status.into_bytes()
+                }
+            },
+        }
+    }
+
+    fn assign_pipeline_status(&mut self, values: Values) {
         let values = if self.dialect == Dialect::Plan9Port {
             vec![values.join(&b'|')]
         } else {
@@ -870,13 +1016,39 @@ impl Shell {
         self.update_status(vec![Outcome::Exit(code)])
     }
 
+    fn explicit_status(&mut self, args: &[Bytes]) {
+        match self.dialect {
+            Dialect::Plan9Port => {
+                if args.len() > 1 {
+                    eprintln!("Usage: exit [status]\nExiting anyway");
+                }
+                self.assign(b"status".to_vec(), vec![args[0].clone()]);
+                self.last_substitution_failure = None;
+                self.last_runtime_error = None;
+            }
+            Dialect::Rakitzis => {
+                match parse_status(args.iter().map(Vec::as_slice), self.structured_data()) {
+                    Ok(words) => {
+                        self.assign(b"status".to_vec(), words);
+                        self.last_substitution_failure = None;
+                        self.last_runtime_error = None;
+                    }
+                    Err(error) => {
+                        eprintln!("{}", error.message);
+                        self.set_status(1);
+                    }
+                }
+            }
+        }
+    }
+
     fn errexit(&mut self) {
         if self.flags.contains(&b'e')
-            && self.status != 0
+            && !self.status_success()
             && self.test_depth == 0
             && matches!(self.flow, Flow::Normal)
         {
-            self.flow = Flow::Exit;
+            self.flow = Flow::Errexit;
         }
     }
 
@@ -885,16 +1057,88 @@ impl Shell {
     }
 
     fn eval_mode(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
+        self.eval_output(command, bind_result, None)
+    }
+
+    fn eval_output(
+        &mut self,
+        command: &Command,
+        bind_result: bool,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
+        self.take_data_result();
+        self.last_substitution_failure = None;
+        self.last_runtime_error = None;
+        if self.check_pipeline_interrupt() {
+            return Ok(());
+        }
         let resource_base = self.substitutions.len();
-        let result = self.eval_inner(command, bind_result);
+        self.result_consumers += usize::from(bind_result);
+        let result = self
+            .eval_inner(command, bind_result, output)
+            .and_then(|()| match (command, output) {
+                (
+                    Command::List(..)
+                    | Command::Simple(..)
+                    | Command::Redirect(..)
+                    | Command::DataPipe(..),
+                    _,
+                )
+                | (_, None) => Ok(()),
+                (_, Some(output)) => self.apply_byte_result(output),
+            });
+        self.result_consumers -= usize::from(bind_result);
         for (pid, descriptor) in self.substitutions.drain(resource_base..) {
             drop(descriptor);
             self.children.push((pid, None));
         }
+        let result = self.finish_runtime_failure(result);
         if bind_result {
             return result;
         }
         self.finish_expansion(result)
+    }
+
+    fn check_pipeline_interrupt(&mut self) -> bool {
+        if matches!(self.flow, Flow::Interrupted(_)) {
+            return true;
+        }
+        if self.parent_pipeline_stage
+            && let Some(signal) = jobs::pipeline_interrupt()
+        {
+            self.interrupt_pipeline(signal);
+            return true;
+        }
+        false
+    }
+
+    fn interrupt_pipeline(&mut self, signal: i32) {
+        self.flow = Flow::Interrupted(signal);
+        self.update_status(vec![Outcome::signal(signal)]);
+        self.take_data_result();
+    }
+
+    fn finish_runtime_failure(&mut self, result: Result<(), Error>) -> Result<(), Error> {
+        if self.check_pipeline_interrupt() {
+            return Ok(());
+        }
+        if let Err(error) = &result {
+            self.take_data_result();
+            if self.structured_data()
+                && let Some(failure) = error.runtime_failure
+            {
+                if failure == RuntimeFailure::Generic {
+                    eprintln!("rcrs: {error}");
+                    self.set_status(1);
+                    self.last_runtime_error = Some(error.clone());
+                }
+                self.errexit();
+                return Ok(());
+            }
+        } else if !self.status_success() {
+            self.take_data_result();
+        }
+        result
     }
 
     fn finish_expansion(&mut self, result: Result<(), Error>) -> Result<(), Error> {
@@ -915,7 +1159,7 @@ impl Shell {
 
     fn check_writable(&self, name: &[u8]) -> Result<(), Error> {
         if self.structured_data() && SEPARATORS.iter().any(|(key, _)| *key == name) {
-            return Err(Error::eval(format!(
+            return Err(Error::runtime(format!(
                 "{} is read-only",
                 String::from_utf8_lossy(name)
             )));
@@ -923,23 +1167,48 @@ impl Shell {
         Ok(())
     }
 
-    fn eval_inner(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
+    fn check_function_name(&self, name: &[u8]) -> Result<(), Error> {
+        if self.structured_data() && namespaces::is_library_name(name) {
+            return Err(Error::runtime(format!(
+                "{} belongs to the native library",
+                super::display_text(name)
+            )));
+        }
+        Ok(())
+    }
+
+    fn eval_inner(
+        &mut self,
+        command: &Command,
+        bind_result: bool,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
         match command {
-            Command::List(commands) => self.eval_list(commands, &mut None)?,
+            Command::List(commands) => self.eval_list_output(commands, &mut None, output)?,
             Command::Simple(words, redirects) => {
-                self.eval_simple(words, redirects, false, bind_result)?
+                self.eval_simple(words, redirects, false, bind_result, output)?
             }
-            Command::DataPipe(..) => self.eval_data_pipe(command)?,
+            Command::DataPipe(..) => self.eval_data_pipe(command, output)?,
+            Command::Namespace(name, body) => self.namespace_group(name, body, bind_result)?,
             Command::Assign(name, value, body) => {
-                if self.expand(name)?.is_empty() {
-                    return Err(Error::eval("null variable name"));
+                if !self.structured_data() && self.expand(name)?.is_empty() {
+                    return Err(Error::runtime("null variable name"));
                 }
                 let name = self.name(name)?;
+                let name = self.definition_name(name, false);
                 self.check_writable(&name)?;
                 if self.structured_data() {
                     return self.data_assignment(name, value, body.as_deref());
                 }
                 let values = self.arguments(std::slice::from_ref(value))?;
+                if self.dialect == Dialect::Rakitzis && name == b"status" {
+                    // Classic Rakitzis computes $status from its process status list.
+                    // An assignment cannot shadow that special binding.
+                    if let Some(body) = body {
+                        self.eval(body)?;
+                    }
+                    return Ok(());
+                }
                 if let Some(body) = body
                     && !only_assignments(body)
                 {
@@ -955,7 +1224,9 @@ impl Shell {
                     });
                     self.assign(name.clone(), values);
                     let result = self.eval(body);
-                    self.restore(name, old);
+                    if self.restore_temporary_status(&name) {
+                        self.restore(name, old);
+                    }
                     if let Some((key, value)) = other {
                         self.restore(key, value);
                     }
@@ -973,16 +1244,21 @@ impl Shell {
             }
             Command::Redirect(body, redirects) => {
                 let saved = self.redirect(redirects)?;
+                let output = self.redirected_output(redirects, output);
                 let result = if self.redirect_runs_in_child(bind_result) {
-                    self.eval_redirected_child(body)
+                    self.eval_redirected_child(body, output.is_some())
                 } else {
-                    self.eval_mode(body, bind_result)
+                    self.eval_output(body, bind_result, output)
                 };
                 drop(saved);
                 result?;
             }
             Command::If(test, yes, no) => {
-                if self.test(test)? {
+                let truth = self.test(test)?;
+                if !matches!(self.flow, Flow::Normal) {
+                    return Ok(());
+                }
+                if truth {
                     self.eval(yes)?;
                 } else if let Some(no) = no {
                     self.eval(no)?;
@@ -991,6 +1267,7 @@ impl Shell {
             Command::IfNot(_) => return Err(Error::eval("if not without preceding if")),
             Command::For(name, values, body) => {
                 let name = self.name(name)?;
+                let name = self.definition_name(name, false);
                 self.check_writable(&name)?;
                 let values = match values {
                     Some(words) => self.iteration_arguments(words)?,
@@ -1006,15 +1283,15 @@ impl Shell {
                 let result = (|| {
                     for value in values {
                         if self.structured_data() {
+                            self.validate_status_slots(&name, std::slice::from_ref(&value))?;
                             self.assign_slots(name.clone(), vec![value]);
-                        } else {
+                        } else if self.dialect != Dialect::Rakitzis || name != b"status" {
                             self.assign(name.clone(), vec![value.bytes()?.to_vec()]);
                         }
                         self.eval(body)?;
                         if self.end_iteration() {
                             break;
                         }
-                        self.ensure_consumed()?;
                     }
                     Ok::<_, Error>(())
                 })();
@@ -1025,14 +1302,14 @@ impl Shell {
                 self.loop_depth += 1;
                 let result = (|| {
                     loop {
-                        if !self.test(test)? {
+                        let truth = self.test(test)?;
+                        if !truth || !matches!(self.flow, Flow::Normal) {
                             break;
                         }
                         self.eval(body)?;
                         if self.end_iteration() {
                             break;
                         }
-                        self.ensure_consumed()?;
                     }
                     Ok::<_, Error>(())
                 })();
@@ -1064,10 +1341,14 @@ impl Shell {
             Command::Function(names, body, _) => {
                 let names = self.arguments(names)?;
                 if names.is_empty() || names.iter().any(Vec::is_empty) {
-                    return Err(Error::eval("null function name"));
+                    return Err(Error::runtime("null function name"));
                 }
+                let names: Vec<_> = names
+                    .into_iter()
+                    .map(|name| self.definition_name(name, true))
+                    .collect();
                 for name in &names {
-                    self.check_writable(name)?;
+                    self.check_function_name(name)?;
                 }
                 for name in names {
                     self.invalid_functions.remove(&name);
@@ -1084,7 +1365,18 @@ impl Shell {
                         self.functions.remove(&name);
                     }
                 }
-                self.set_status(0);
+                if self.dialect == Dialect::Rakitzis {
+                    self.set_status(0);
+                }
+            }
+            Command::NameFunction(name, value, _) => {
+                let name = self.name(name)?;
+                if name.is_empty() {
+                    return Err(Error::runtime("null function name"));
+                }
+                let name = self.definition_name(name, true);
+                self.check_function_name(&name)?;
+                self.name_callable(name, value)?;
             }
             Command::Match(subject, patterns) => {
                 let values = self.arguments(std::slice::from_ref(subject))?;
@@ -1103,22 +1395,33 @@ impl Shell {
                             .any(|pattern| matches_pattern(value, pattern))
                     })
                 };
-                self.set_status(i32::from(!matched));
+                if self.dialect == Dialect::Plan9Port && !matched {
+                    self.restore_status(1, vec!["no match".into()]);
+                } else {
+                    self.set_status(i32::from(!matched));
+                }
                 self.errexit();
             }
             Command::And(a, b) => {
-                if self.test(a)? {
+                if self.test_status(a)? && matches!(self.flow, Flow::Normal) {
                     self.eval(b)?;
                 }
             }
             Command::Or(a, b) => {
-                if !self.test(a)? {
+                if !self.test_status(a)? && matches!(self.flow, Flow::Normal) {
                     self.eval(b)?;
                 }
             }
             Command::Not(body) => {
                 let truth = self.test(body)?;
-                self.set_status(i32::from(truth));
+                if !matches!(self.flow, Flow::Normal) {
+                    return Ok(());
+                }
+                if self.dialect == Dialect::Plan9Port && truth {
+                    self.restore_status(1, vec!["false".into()]);
+                } else {
+                    self.set_status(i32::from(truth));
+                }
             }
             Command::Subshell(body) => {
                 if self.jobs.is_some() {
@@ -1146,20 +1449,35 @@ impl Shell {
                 }
             }
             Command::Pipe(..) => {
-                self.pipeline(command)?;
-                self.errexit();
+                self.pipeline(command, bind_result)?;
+                if self.structured_data() || self.dialect == Dialect::Rakitzis {
+                    self.errexit();
+                }
             }
         }
         Ok(())
     }
 
     fn redirect_runs_in_child(&self, bind_result: bool) -> bool {
-        self.dialect == Dialect::Rakitzis && !self.in_child && !bind_result
+        self.dialect == Dialect::Rakitzis
+            && !self.in_child
+            && !self.parent_pipeline_stage
+            && (self.result_consumers == 0 || self.data_pipe_stage)
+            && !bind_result
     }
 
-    fn eval_redirected_child(&mut self, command: &Command) -> Result<(), Error> {
+    fn eval_redirected_child(
+        &mut self,
+        command: &Command,
+        apply_output: bool,
+    ) -> Result<(), Error> {
         if self.jobs.is_some() {
-            self.run_job(command, false)
+            self.run_job_output(command, false, apply_output)
+        } else if apply_output {
+            let child =
+                self.fork_eval_output(command, |_| Ok(Some(ByteOutputBoundary::Redirect)))?;
+            self.update_status(vec![process::wait(child, false)?.unwrap()]);
+            Ok(())
         } else {
             self.wait_for_fork(command)
         }
@@ -1171,10 +1489,12 @@ impl Shell {
         redirects: &Redirections,
         tail: bool,
         bind_result: bool,
+        output: Option<&ByteOutputBoundary>,
     ) -> Result<(), Error> {
         if self.structured_data() {
             let args = self.typed_arguments(words)?;
             let mut saved = self.redirect(redirects)?;
+            let output = self.redirected_output(redirects, output);
             if matches!(args.as_slice(), [Argument::Word(command)] if command == "exec") {
                 saved.commit();
             } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
@@ -1188,10 +1508,14 @@ impl Shell {
                         },
                     })
                     .collect();
-                self.eval_redirected_child(&Command::Simple(words, Vec::new()))?;
+                self.eval_redirected_child(&Command::Simple(words, Vec::new()), output.is_some())?;
             } else {
-                self.execute_data(&args, tail)?;
-                self.mark_data_result(words);
+                let result = self.execute_data(&args, tail && output.is_none());
+                self.finish_runtime_failure(result)?;
+                if let Some(output) = output {
+                    let result = self.apply_byte_result(output);
+                    self.finish_runtime_failure(result)?;
+                }
             }
             drop(saved);
             self.errexit();
@@ -1210,7 +1534,7 @@ impl Shell {
                     kind: WordKind::Literal(word, true),
                 })
                 .collect();
-            self.eval_redirected_child(&Command::Simple(words, Vec::new()))
+            self.eval_redirected_child(&Command::Simple(words, Vec::new()), false)
         } else {
             self.execute(&args, tail)
         };
@@ -1261,7 +1585,7 @@ impl Shell {
                 let previous = self.take_data_result_with_display();
                 let result = self.run_function(name.as_bytes(), &[]);
                 result?;
-                self.ensure_consumed()?;
+                self.take_data_result();
                 if let Some((value, display)) = previous {
                     self.set_data_result_with_display(value, display);
                 }
@@ -1275,8 +1599,18 @@ impl Shell {
         commands: &[Command],
         conditional: &mut Option<bool>,
     ) -> Result<(), Error> {
-        for command in commands {
-            if !matches!(self.flow, Flow::Normal) {
+        self.eval_list_output(commands, conditional, None)
+    }
+
+    fn eval_list_output(
+        &mut self,
+        commands: &[Command],
+        conditional: &mut Option<bool>,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
+        for (index, command) in commands.iter().enumerate() {
+            let output = output.filter(|_| index + 1 == commands.len());
+            if self.check_pipeline_interrupt() || !matches!(self.flow, Flow::Normal) {
                 break;
             }
             // A skipped if-not branch is part of the preceding conditional.
@@ -1284,15 +1618,18 @@ impl Shell {
                 *conditional = None;
                 continue;
             }
-            self.ensure_consumed()?;
+            self.take_data_result();
             match command {
                 Command::If(test, yes, no) => {
                     let truth = self.test(test)?;
+                    if !matches!(self.flow, Flow::Normal) {
+                        break;
+                    }
                     *conditional = no.is_none().then_some(truth);
                     if truth {
-                        self.eval(yes)?;
+                        self.eval_output(yes, false, output)?;
                     } else if let Some(no) = no {
-                        self.eval(no)?;
+                        self.eval_output(no, false, output)?;
                     }
                 }
                 Command::IfNot(body) => {
@@ -1302,11 +1639,11 @@ impl Shell {
                     {
                         continue;
                     }
-                    self.eval(body)?;
+                    self.eval_output(body, false, output)?;
                 }
                 _ => {
                     *conditional = None;
-                    self.eval(command)?;
+                    self.eval_output(command, false, output)?;
                 }
             }
             self.dispatch_signal_traps()?;
@@ -1330,21 +1667,30 @@ impl Shell {
     }
 
     fn test(&mut self, command: &Command) -> Result<bool, Error> {
+        let truth = self.test_status(command)?;
+        if matches!(self.flow, Flow::Normal) {
+            self.take_data_result();
+        }
+        Ok(truth)
+    }
+
+    fn test_status(&mut self, command: &Command) -> Result<bool, Error> {
         self.test_depth += 1;
         let result = self.eval(command);
         self.test_depth -= 1;
         result?;
-        self.ensure_consumed()?;
-        Ok(self.status == 0)
+        Ok(self.status_success())
     }
 
     fn name(&mut self, word: &Word) -> Result<Bytes, Error> {
-        let mut fields = self.byte_fields(word)?;
+        let mut fields = self.strict_byte_fields(word)?;
         if fields.len() != 1 {
-            return Err(Error::new(
-                word.span.clone(),
-                "variable name must be one word",
-            ));
+            let message = if fields.is_empty() {
+                "null variable name"
+            } else {
+                "variable name must be one word"
+            };
+            return Err(Error::runtime_at(word.span.clone(), message));
         }
         let field = fields.remove(0);
         field.check_word()?;
@@ -1367,22 +1713,39 @@ impl Shell {
         Ok(fields)
     }
 
-    fn byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
-        // Delay glob expansion inside a list used as a pattern or caret operand.
-        if let WordKind::List(items) = &word.kind
-            && self.structured_data()
-        {
-            let fields = self.fields(items)?;
-            for field in &fields {
-                field.check_word()?;
-            }
-            return Ok(fields);
-        }
+    // Concatenation and computed names do not acquire automatic recursive
+    // projection merely because their components use the rc word machinery.
+    fn strict_byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
         let mut fields = Vec::new();
         for field in self.expand(word)? {
             if let Some(Value::Vector(items)) = field.value {
+                for item in items {
+                    let bytes = match item {
+                        Value::String(text) => text.into_bytes(),
+                        Value::Bytes(bytes) => bytes,
+                        _ => {
+                            return Err(Error::runtime(
+                                "structured value requires explicit word projection",
+                            ));
+                        }
+                    };
+                    fields.push(Field::new(bytes, false));
+                }
+            } else {
+                field.check_word()?;
+                fields.push(field);
+            }
+        }
+        Ok(fields)
+    }
+
+    fn byte_fields(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
+        let mut fields = Vec::new();
+        for field in self.expand(word)? {
+            if let Some(value) = field.value {
                 fields.extend(
-                    structured::flat_words(&items)?
+                    crate::data::operations::project(&value)
+                        .map_err(Error::runtime)?
                         .into_iter()
                         .map(|word| Field::new(word, false)),
                 );
@@ -1404,7 +1767,8 @@ impl Shell {
     }
 
     fn expand(&mut self, word: &Word) -> Result<Vec<Field>, Error> {
-        let fields = match &word.kind {
+        let mut fields = match &word.kind {
+            WordKind::ResultGroup(_) => return Err(Error::eval("result group outside assignment")),
             WordKind::Literal(text, quoted) => vec![Field::new(text.clone(), !quoted)],
             WordKind::Home(suffix) => {
                 let prefix = self
@@ -1412,21 +1776,21 @@ impl Shell {
                     .map_or_else(|| b"~".to_vec(), OsStringExt::into_vec);
                 vec![Field::new(prefix, false).concat(Field::new(suffix.clone(), true))]
             }
-            WordKind::List(words) if self.structured_data() => {
+            WordKind::List(words) => self.fields(words)?,
+            WordKind::Vector(words) => {
                 let arguments = self.typed_arguments(words)?;
                 vec![Field::typed(structured::list_value(arguments))]
             }
-            WordKind::List(words) => self.fields(words)?,
             WordKind::Dict(pairs) => vec![Field::typed(self.dictionary(pairs)?)],
             WordKind::Data(value) => vec![Field::typed(value.clone())],
             WordKind::Lambda(body) => vec![Field::typed(self.lambda(body))],
-            WordKind::Words(body) => self.project_command(body)?,
+            WordKind::Unpack(mode, operand) => self.unpack(*mode, operand)?,
             WordKind::Concat(left, right) => {
-                let mut left = self.byte_fields(left)?;
-                let mut right = self.byte_fields(right)?;
+                let mut left = self.strict_byte_fields(left)?;
+                let mut right = self.strict_byte_fields(right)?;
                 if left.is_empty() || right.is_empty() {
                     if self.dialect == Dialect::Plan9Port && left.len() != right.len() {
-                        return Err(Error::eval("null list in concatenation"));
+                        return Err(Error::runtime("null list in concatenation"));
                     }
                     return Ok(Vec::new());
                 }
@@ -1437,7 +1801,7 @@ impl Shell {
                     right.resize(left.len(), right[0].clone());
                 }
                 if left.len() != right.len() {
-                    return Err(Error::new(
+                    return Err(Error::runtime_at(
                         word.span.clone(),
                         "mismatched list lengths in concatenation",
                     ));
@@ -1450,17 +1814,24 @@ impl Shell {
             WordKind::Variable(operator, name, index) => {
                 let name = self.name(name)?;
                 if self.structured_data() {
+                    if self.missing_alias(&name, false) {
+                        return Err(Error::runtime(format!(
+                            "missing imported variable member {:?}",
+                            OsStr::from_bytes(&name)
+                        )));
+                    }
                     return self.expand_slots(
                         self.lookup_slots(&name).unwrap_or_default(),
                         *operator,
                         index.as_deref(),
                         name == b"*",
+                        self.is_explicit_sequence(&name),
                     );
                 }
                 let mut values = self.lookup(&name).unwrap_or_default();
                 if let Some(index) = index {
                     let mut selected = Vec::new();
-                    for index in self.arguments(index)? {
+                    for index in self.arguments(index[0].words())? {
                         select(&index, &values, &mut selected)?;
                     }
                     values = selected;
@@ -1479,7 +1850,7 @@ impl Shell {
                 let separator = match separator {
                     Some(word) if self.structured_data() => {
                         let args = self.typed_arguments(std::slice::from_ref(word))?;
-                        structured::byte_arguments(&args)
+                        structured::strict_word_arguments(&args)
                             .map_err(|_| {
                                 Error::substitution_failure(
                                     Outcome::Exit(2),
@@ -1492,7 +1863,7 @@ impl Shell {
                     None => self.lookup(b"ifs").unwrap_or_default().concat(),
                 };
                 let (mut output, status) = self.capture(body)?;
-                let previous = self.lookup(b"status");
+                let previous = self.vars.get(b"status".as_slice()).cloned();
                 self.update_status(vec![status]);
                 if let Some(status) = self.lookup(b"status") {
                     self.assign(b"bqstatus".to_vec(), status);
@@ -1510,7 +1881,10 @@ impl Shell {
                 } else {
                     output.retain(|&byte| byte != 0);
                 }
-                if self.dialect == Dialect::Rakitzis && !self.flags.contains(&b'e') {
+                if self.dialect == Dialect::Rakitzis
+                    && !self.flags.contains(&b'e')
+                    && (!self.structured_data() || self.legacy_substitution)
+                {
                     self.restore(b"status".to_vec(), previous);
                 }
                 if separator.is_empty() {
@@ -1545,30 +1919,109 @@ impl Shell {
                 vec![Field::new(path, false)]
             }
         };
+        if matches!(word.kind, WordKind::List(_) | WordKind::Unpack(..)) {
+            for field in &mut fields {
+                field.explicit_sequence = true;
+            }
+        }
         Ok(fields)
     }
 
-    fn redirect(&mut self, redirects: &Redirections) -> Result<RestoreFds, Error> {
+    fn reserve_descriptors(&mut self, fds: &[i32]) -> io::Result<i32> {
+        let minimum = private_descriptor_minimum(fds.iter().copied())?;
+        if let Some(jobs) = &self.jobs {
+            jobs.reserve_terminal(fds, minimum)?;
+        }
+        if let Some(pipeline) = &self.foreground_pipeline {
+            pipeline.reserve_descriptors(fds, minimum)?;
+        }
+        jobs::reserve_interrupt_descriptors(fds, minimum)?;
+        self.saved_fds.retain(|saved| saved.strong_count() != 0);
+        for saved in self.saved_fds.iter().filter_map(Weak::upgrade) {
+            let mut saved = saved.borrow_mut();
+            if fds.contains(&saved.as_raw_fd()) {
+                *saved = process::duplicate_above(saved.as_raw_fd(), minimum)?
+                    .ok_or_else(|| io::Error::other("saved descriptor disappeared"))?;
+            }
+        }
+        Ok(minimum)
+    }
+
+    fn save_descriptor(
+        &mut self,
+        restore: &mut RestoreFds,
+        fd: i32,
+        minimum: i32,
+    ) -> io::Result<()> {
+        restore.0.push((fd, self.snapshot_descriptor(fd, minimum)?));
+        Ok(())
+    }
+
+    fn snapshot_descriptor(
+        &mut self,
+        fd: i32,
+        minimum: i32,
+    ) -> io::Result<Option<SavedDescriptor>> {
+        let Some(flags) = process::descriptor_flags(fd)? else {
+            return Ok(None);
+        };
+        let copy = process::duplicate_above(fd, minimum)?
+            .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?;
+        let copy = Rc::new(RefCell::new(copy));
+        self.saved_fds.push(Rc::downgrade(&copy));
+        Ok(Some((copy, flags)))
+    }
+
+    fn redirected_output<'a>(
+        &self,
+        redirects: &Redirections,
+        output: Option<&'a ByteOutputBoundary>,
+    ) -> Option<&'a ByteOutputBoundary> {
+        if !self.structured_data() || self.result_consumers != 0 {
+            return None;
+        }
+        let stdout = redirects
+            .iter()
+            .rev()
+            .find(|(redirect, _)| redirect.fd == 1);
+        match stdout.map(|(redirect, _)| redirect.kind) {
+            Some(
+                RedirectKind::Write
+                | RedirectKind::Append
+                | RedirectKind::ReadWrite
+                | RedirectKind::Dup,
+            ) => Some(&ByteOutputBoundary::Redirect),
+            Some(_) => None,
+            None => output,
+        }
+    }
+
+    fn data_producer_stdout(
+        &mut self,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<RestoreFds, Error> {
         let mut saved = RestoreFds(Vec::new());
-        let minimum = redirects
+        if let Some(ByteOutputBoundary::Pipe(caller)) = output {
+            let minimum = self.reserve_descriptors(&[1])?;
+            self.save_descriptor(&mut saved, 1, minimum)?;
+            if let Some((fd, _)) = caller {
+                process::replace(fd.borrow().as_raw_fd(), 1)?;
+            } else {
+                process::close_fd(1);
+            }
+        }
+        Ok(saved)
+    }
+
+    fn redirect(&mut self, redirects: &Redirections) -> Result<RestoreFds, Error> {
+        let fds: Vec<_> = redirects
             .iter()
             .flat_map(|(redirect, _)| [redirect.fd, redirect.source.unwrap_or(0)])
-            .max()
-            .unwrap_or(2)
-            .max(2)
-            .checked_add(1)
-            .ok_or_else(|| Error::eval("descriptor too large"))?;
+            .collect();
+        let minimum = self.reserve_descriptors(&fds)?;
+        let mut saved = RestoreFds(Vec::new());
         for (redirect, word) in redirects {
-            let flags = process::descriptor_flags(redirect.fd)?;
-            let initial = match flags {
-                Some(flags) => Some((
-                    process::duplicate_above(redirect.fd, minimum)?
-                        .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?,
-                    flags,
-                )),
-                None => None,
-            };
-            saved.0.push((redirect.fd, initial));
+            self.save_descriptor(&mut saved, redirect.fd, minimum)?;
             match redirect.kind {
                 RedirectKind::Close => process::close_fd(redirect.fd),
                 RedirectKind::Dup => process::replace(redirect.source.unwrap(), redirect.fd)?,
@@ -1585,11 +2038,11 @@ impl Shell {
                             self.arguments(std::slice::from_ref(word.as_ref().unwrap()))?;
                         let path = match values.as_slice() {
                             [path] if kind != RedirectKind::HereString && path.contains(&0) => {
-                                return Err(Error::eval("NUL in redirection pathname"));
+                                return Err(Error::runtime("NUL in redirection pathname"));
                             }
                             [path] => Path::new(OsStr::from_bytes(path)),
-                            [] => return Err(Error::eval("null filename in redirection")),
-                            _ => return Err(Error::eval("multi-word filename in redirection")),
+                            [] => return Err(Error::runtime("null filename in redirection")),
+                            _ => return Err(Error::runtime("multi-word filename in redirection")),
                         };
                         if kind == RedirectKind::HereString {
                             temp_content(path.as_os_str().as_bytes())?
@@ -1617,12 +2070,12 @@ impl Shell {
                                         .split(" (os error ")
                                         .next()
                                         .unwrap_or(&diagnostic);
-                                    Error::eval(format!(
+                                    Error::runtime(format!(
                                         "{}: can't open: {reason}",
                                         super::display_text(path.as_os_str().as_bytes())
                                     ))
                                 } else {
-                                    error.into()
+                                    Error::runtime(error.to_string())
                                 }
                             })?
                         }
@@ -1660,23 +2113,8 @@ impl Shell {
             }
             let name = &bytes[start..i];
             if self.structured_data() {
-                let underscores = name.iter().take_while(|&&byte| byte == b'_').count();
-                let name = &name[underscores.div_ceil(2)..];
-                let flatten = underscores % 2 != 0;
-                if flatten && name.is_empty() {
-                    return Err(Error::eval("expected variable name after $_"));
-                }
                 if let Some(slots) = self.lookup_slots(name) {
-                    let values = if flatten {
-                        structured::flatten_arguments(&slots)?
-                    } else if name == b"*" {
-                        structured::byte_arguments(&[Argument::Value(structured::list_value(
-                            slots,
-                        ))])?
-                    } else {
-                        structured::byte_arguments(&slots)?
-                    };
-                    result.extend(values.join(&b' '));
+                    result.extend(structured::byte_arguments(&slots)?.join(&b' '));
                 }
             } else if let Some(values) = self.lookup(name) {
                 result.extend(values.join(&b' '));
@@ -1696,9 +2134,43 @@ impl Shell {
     }
 
     fn run_job(&mut self, body: &Command, background: bool) -> Result<(), Error> {
-        let mut launch = self.jobs.as_ref().unwrap().prepare_launch()?;
-        let child = self.fork_eval(body, || launch.in_child())?;
+        self.run_job_output(body, background, false)
+    }
+
+    fn run_job_output(
+        &mut self,
+        body: &Command,
+        background: bool,
+        apply_output: bool,
+    ) -> Result<(), Error> {
+        let jobs = self.jobs.as_ref().unwrap();
+        let mut launch = match &self.foreground_pipeline {
+            Some(pipeline) if !background => pipeline.prepare_stage(jobs)?,
+            _ => jobs.prepare_launch()?,
+        };
+        let child = self.fork_eval_output(body, |_| {
+            launch.in_child()?;
+            Ok(apply_output.then_some(ByteOutputBoundary::Redirect))
+        })?;
         launch.add_child(child)?;
+        if let Some(pipeline) = self.foreground_pipeline.as_mut().filter(|_| !background) {
+            match pipeline.wait_stage(launch)? {
+                Some(WaitOutcome::Stopped(signal)) => self.interrupt_pipeline(signal),
+                Some(WaitOutcome::Signaled {
+                    signal: libc::SIGINT,
+                    ..
+                }) if self.jobs.as_ref().is_some_and(Jobs::has_terminal)
+                    && !self.signal_handlers.contains_key(&libc::SIGINT) =>
+                {
+                    self.interrupt_pipeline(libc::SIGINT);
+                }
+                Some(outcome) => self.update_status(job_outcomes(vec![outcome])),
+                None => {
+                    self.check_pipeline_interrupt();
+                }
+            }
+            return Ok(());
+        }
         let started =
             self.jobs
                 .as_mut()
@@ -1718,26 +2190,36 @@ impl Shell {
         body: &Command,
         setup: impl FnOnce() -> io::Result<()>,
     ) -> Result<i32, Error> {
+        self.fork_eval_output(body, |_| {
+            setup()?;
+            Ok(None)
+        })
+    }
+
+    fn fork_eval_output(
+        &mut self,
+        body: &Command,
+        setup: impl FnOnce(&mut Self) -> Result<Option<ByteOutputBoundary>, Error>,
+    ) -> Result<i32, Error> {
         io::stdout().flush()?;
         io::stderr().flush()?;
         let pid = process::spawn()?;
         if pid == 0 {
+            jobs::reset_pipeline_interrupt_in_child();
             self.enter_subshell(true);
             self.function_depth = 0;
             self.loop_depth = 0;
             self.flow = Flow::Normal;
-            let evaluation = setup()
-                .map_err(Error::from)
-                .and_then(|()| match body {
-                    Command::Simple(words, redirects) => {
-                        let result = self.eval_simple(words, redirects, true, false);
-                        self.finish_expansion(result)
-                    }
-                    _ => self.eval(body),
-                })
-                .and_then(|()| self.ensure_consumed());
+            let evaluation = setup(self).and_then(|output| match body {
+                Command::Simple(words, redirects) => {
+                    let result = self.eval_simple(words, redirects, true, false, output.as_ref());
+                    let result = self.finish_runtime_failure(result);
+                    self.finish_expansion(result)
+                }
+                _ => self.eval_output(body, false, output.as_ref()),
+            });
             let code = match evaluation {
-                Ok(()) => self.status,
+                Ok(()) => self.status(),
                 Err(error) => {
                     if self.dialect == Dialect::Rakitzis && !self.structured_data() {
                         eprintln!("rc: {}", error.message);
@@ -1762,13 +2244,15 @@ impl Shell {
         })?;
         drop(write);
         let mut output = Vec::new();
-        let result = File::from(read).read_to_end(&mut output);
-        let outcome = process::wait(child, false)?.unwrap();
-        result?;
+        let mut children = process::Children::default();
+        children.add(child);
+        let fd = read.as_raw_fd();
+        process::read_pipeline_input(File::from(read), fd, &mut output, usize::MAX)?;
+        let outcome = children.wait()?.remove(0);
         Ok((output, outcome))
     }
 
-    fn pipeline(&mut self, command: &Command) -> Result<(), Error> {
+    fn pipeline(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
         fn flatten<'a>(
             command: &'a Command,
             stages: &mut Vec<&'a Command>,
@@ -1782,90 +2266,171 @@ impl Shell {
                 stages.push(command);
             }
         }
+
+        let local_tail = self.structured_data() || self.dialect == Dialect::Plan9Port;
         let mut stages = Vec::new();
         let mut connections = Vec::new();
-        flatten(command, &mut stages, &mut connections);
-        let minimum = connections
+        if local_tail && !self.structured_data() {
+            // Classic Plan9Port waits for the left subtree as one process.
+            let Command::Pipe(left, from, to, right) = command else {
+                unreachable!()
+            };
+            stages.extend([left.as_ref(), right.as_ref()]);
+            connections.push((*from, *to));
+        } else {
+            flatten(command, &mut stages, &mut connections);
+        }
+        let fds: Vec<_> = connections
             .iter()
             .flat_map(|&(from, to)| [from, to])
-            .max()
-            .unwrap_or(2)
-            .max(2)
-            .checked_add(1)
-            .ok_or_else(|| Error::eval("descriptor too large"))?;
+            .collect();
+        let _interrupt = if local_tail
+            && !self.parent_pipeline_stage
+            && self.jobs.as_ref().is_some_and(Jobs::has_terminal)
+        {
+            Some(PipelineInterrupt::install(
+                self.signal_handlers.contains_key(&libc::SIGINT),
+            )?)
+        } else {
+            None
+        };
+        let minimum = self.reserve_descriptors(&fds)?;
+        let (mut launch, mut relay) = match &self.jobs {
+            Some(jobs) if local_tail => {
+                let (launch, relay) = jobs.prepare_pipeline()?;
+                (Some(launch), relay)
+            }
+            Some(jobs) => (Some(jobs.prepare_launch()?), None),
+            None => (None, None),
+        };
+        if let Some(relay) = &relay {
+            relay.reserve_descriptors(&fds, minimum)?;
+        }
         let pipes = (0..connections.len())
-            .map(|_| {
-                let (read, write) = process::channel()?;
-                let relocate = |fd: OwnedFd| {
-                    if fd.as_raw_fd() < minimum {
-                        process::duplicate_above(fd.as_raw_fd(), minimum)?
-                            .ok_or_else(|| io::Error::other("pipe descriptor became invalid"))
-                    } else {
-                        Ok(fd)
-                    }
-                };
-                Ok((relocate(read)?, relocate(write)?))
-            })
+            .map(|_| process::channel_above(minimum))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut children = Vec::new();
-        let mut launch_error = None;
-        let mut launch = self.jobs.as_ref().map(Jobs::prepare_launch).transpose()?;
-        for (i, stage) in stages.iter().enumerate() {
-            let process = self.fork_eval(stage, || {
+        let mut children = process::Children::default();
+        let forked_count = stages.len() - usize::from(local_tail);
+        for (i, stage) in stages[..forked_count].iter().enumerate() {
+            let pid = self.fork_eval_output(stage, |shell| {
+                if let Some(relay) = relay.take() {
+                    relay.disown_in_child();
+                }
                 if let Some(launch) = &mut launch {
                     launch.in_child()?;
+                } else {
+                    // Rust ignores SIGPIPE in the shell process.
+                    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
                 }
                 if i > 0 {
                     process::replace(pipes[i - 1].0.as_raw_fd(), connections[i - 1].1)?;
                 }
-                if i < connections.len() {
-                    process::replace(pipes[i].1.as_raw_fd(), connections[i].0)?;
-                }
+                let output = if let Some(&(from, _)) = connections.get(i) {
+                    let boundary = if from == 1 && shell.structured_data() {
+                        Some(ByteOutputBoundary::Pipe(
+                            shell.snapshot_descriptor(1, minimum)?,
+                        ))
+                    } else {
+                        None
+                    };
+                    process::replace(pipes[i].1.as_raw_fd(), from)?;
+                    boundary
+                } else {
+                    None
+                };
                 for (read, write) in &pipes {
                     process::close_fd(read.as_raw_fd());
                     process::close_fd(write.as_raw_fd());
                 }
-                Ok(())
-            });
-            match process {
-                Ok(pid) => {
-                    if let Some(launch) = &mut launch {
-                        launch.add_child(pid)?;
-                    } else {
-                        children.push(pid);
-                    }
-                }
-                Err(error) => {
-                    launch_error = Some(error);
-                    break;
-                }
+                Ok(output)
+            })?;
+            if let Some(launch) = &mut launch {
+                launch.add_child(pid)?;
+            } else {
+                children.add(pid);
             }
         }
-        drop(pipes);
-        if let Some(launch) = launch {
-            if let Some(error) = launch_error {
-                return Err(error);
+
+        if local_tail {
+            let fd = connections.last().unwrap().1;
+            let mut saved = RestoreFds(Vec::new());
+            self.save_descriptor(&mut saved, fd, minimum)?;
+            process::replace(pipes.last().unwrap().0.as_raw_fd(), fd)?;
+            drop(pipes);
+            let pipeline = launch
+                .map(|launch| {
+                    self.jobs.as_ref().unwrap().start_pipeline(
+                        launch,
+                        relay,
+                        self.current_source.clone(),
+                    )
+                })
+                .transpose()?;
+            let surrounding = std::mem::replace(&mut self.foreground_pipeline, pipeline);
+            let previous_stage = std::mem::replace(&mut self.parent_pipeline_stage, true);
+            let evaluation = self.eval_mode(stages.last().unwrap(), bind_result);
+            self.check_pipeline_interrupt();
+            self.parent_pipeline_stage = previous_stage;
+            let pipeline = std::mem::replace(&mut self.foreground_pipeline, surrounding);
+            drop(saved);
+            evaluation?;
+
+            if matches!(self.flow, Flow::Exit) {
+                return Ok(());
             }
-            let Started::Foreground(statuses) =
-                self.jobs
-                    .as_mut()
-                    .unwrap()
-                    .start(launch, self.current_source.clone(), false)?
-            else {
-                unreachable!()
+            let signal = match self.flow {
+                Flow::Interrupted(signal) => Some(signal),
+                _ => None,
             };
-            self.update_status(job_outcomes(statuses));
-            return Ok(());
+            let outcomes = if let Some(pipeline) = pipeline {
+                job_outcomes(
+                    self.jobs
+                        .as_mut()
+                        .unwrap()
+                        .finish_pipeline(pipeline, signal)?,
+                )
+            } else {
+                children.wait()?
+            };
+            if let Some(signal) = jobs::pipeline_interrupt().or(signal) {
+                self.interrupt_pipeline(signal);
+            } else {
+                self.finish_local_pipeline(outcomes);
+            }
+        } else {
+            drop(pipes);
+            let outcomes = if let Some(launch) = launch {
+                let Started::Foreground(statuses) = self.jobs.as_mut().unwrap().start(
+                    launch,
+                    self.current_source.clone(),
+                    false,
+                )?
+                else {
+                    unreachable!()
+                };
+                job_outcomes(statuses)
+            } else {
+                children.wait()?
+            };
+            self.update_status(outcomes);
         }
-        let mut outcomes = Vec::new();
-        for child in children {
-            outcomes.push(process::wait(child, false)?.unwrap());
-        }
-        if let Some(error) = launch_error {
-            return Err(error);
-        }
-        self.update_status(outcomes);
         Ok(())
+    }
+
+    fn finish_local_pipeline(&mut self, outcomes: Vec<Outcome>) {
+        let mut status: Values = outcomes
+            .into_iter()
+            .map(|outcome| self.report_outcome(outcome))
+            .collect();
+        if self.dialect == Dialect::Plan9Port {
+            status.push(self.status_words().first().cloned().unwrap_or_default());
+        } else {
+            status.extend_from_slice(self.status_words());
+        }
+        self.assign_pipeline_status(status);
+        if !self.status_success() {
+            self.take_data_result();
+        }
     }
 
     fn reap(&mut self) {
@@ -1896,12 +2461,21 @@ impl Shell {
     }
 
     fn execute(&mut self, args: &[Bytes], replace_external: bool) -> Result<(), Error> {
-        if self.structured_data() && args.iter().any(|word| word.contains(&0)) {
-            return Err(Error::eval("NUL in command argument"));
-        }
+        self.execute_projected(args, replace_external, None)
+    }
+
+    fn execute_projected(
+        &mut self,
+        args: &[Bytes],
+        replace_external: bool,
+        projection: Option<&str>,
+    ) -> Result<(), Error> {
         let Some((command, args)) = args.split_first() else {
             return Ok(());
         };
+        if self.structured_data() && command.contains(&0) {
+            return Err(Error::runtime("NUL in command name"));
+        }
         if self.flags.contains(&b'x') {
             eprintln!(
                 "{}",
@@ -1921,7 +2495,9 @@ impl Shell {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error)
-                if self.dialect == Dialect::Rakitzis && !error.message.contains(" outside of ") =>
+                if self.dialect == Dialect::Rakitzis
+                    && !self.structured_data()
+                    && !error.message.contains(" outside of ") =>
             {
                 if error.message == "bad status" || error.message.starts_with("usage: ") {
                     eprintln!("{}", error.message);
@@ -1936,7 +2512,13 @@ impl Shell {
         if args.is_empty() && self.autocd_directory(command) {
             return self.cd(std::slice::from_ref(command));
         }
+        // Check external arguments before allocating a foreground job or
+        // spawning a process. Word-oriented shell builtins may consume NUL.
+        if self.structured_data() && args.iter().any(|arg| arg.contains(&0)) {
+            return Err(Error::runtime("NUL in external argument"));
+        }
         if self.jobs.is_some() {
+            self.validate_structured_exports()?;
             let words = std::iter::once(command)
                 .chain(args)
                 .map(|word| Word {
@@ -1944,17 +2526,39 @@ impl Shell {
                     kind: WordKind::Literal(word.clone(), true),
                 })
                 .collect();
-            return self.run_job(&Command::Simple(words, Vec::new()), false);
+            let previous =
+                std::mem::replace(&mut self.projected_launch, projection.map(str::to_owned));
+            let result = self.run_job(&Command::Simple(words, Vec::new()), false);
+            self.projected_launch = previous;
+            return result;
         }
-        self.external(command, args, replace_external)
+        let inherited = self.projected_launch.take();
+        self.external(
+            command,
+            args,
+            replace_external,
+            projection.or(inherited.as_deref()),
+        )
     }
 
-    fn external(&mut self, command: &[u8], args: &[Bytes], replace: bool) -> Result<(), Error> {
+    fn external(
+        &mut self,
+        command: &[u8],
+        args: &[Bytes],
+        replace: bool,
+        projection: Option<&str>,
+    ) -> Result<(), Error> {
         if !self.external_commands_allowed {
             return Err(Error::eval(
                 "external commands are unavailable in this evaluator",
             ));
         }
+        if self.structured_data()
+            && (command.contains(&0) || args.iter().any(|arg| arg.contains(&0)))
+        {
+            return Err(Error::runtime("NUL in external argument"));
+        }
+        let native_child = self.native_child_environment()?;
         let paths = self.paths(command);
         for path in paths {
             let mut child = std::process::Command::new(&path);
@@ -1962,61 +2566,75 @@ impl Shell {
                 .arg0(OsStr::from_bytes(command))
                 .args(args.iter().map(|word| OsStr::from_bytes(word)))
                 .env_clear();
+            let capture = self.root_capture_prefix();
             for (key, value) in &self.vars {
+                let key = if key.starts_with(namespaces::CAPTURE_PREFIX) {
+                    let Some(captured) = capture.and_then(|prefix| key.strip_prefix(prefix)) else {
+                        continue;
+                    };
+                    if namespaces::split(captured).is_some() {
+                        continue;
+                    }
+                    captured
+                } else {
+                    if capture.is_some()
+                        && namespaces::split(key).is_none()
+                        && !namespaces::special(key)
+                    {
+                        continue;
+                    }
+                    key
+                };
                 if !value.is_empty()
                     && !(self.structured_data()
                         && (SEPARATORS.iter().any(|(name, _)| *name == key)
                             || value.iter().any(|word| word.contains(&0))))
-                    && !matches!(
-                        key.as_slice(),
-                        b"*" | b"0" | b"status" | b"pid" | b"apid" | b"apids" | b"bqstatus"
-                    )
+                    && !inheritance::unexportable_variable(key)
+                    && (!self.structured_data()
+                        || !key.is_empty() && !key.iter().any(|byte| b"=\0".contains(byte)))
                 {
-                    let key = environment::encode_name(key, self.dialect);
+                    let key = if self.structured_data() {
+                        environment::encode_child_word(key, self.dialect)
+                    } else {
+                        environment::encode_name(key, self.dialect)
+                    };
                     let value = environment::encode_words(value, self.dialect);
                     child.env(OsString::from_vec(key), OsString::from_vec(value));
                 }
             }
-            let definitions = self
-                .functions
-                .iter()
-                .filter(|_| !self.structured_data())
-                .chain(
-                    self.structured
-                        .iter()
-                        .flat_map(Structured::named_definitions),
-                );
-            for (name, body) in definitions {
-                if name == b"sigexit"
-                    || self
-                        .signal_handlers
-                        .keys()
-                        .any(|signal| signal_name(*signal).as_bytes() == name)
-                {
-                    continue;
+            if let Some(state) = &native_child {
+                environment::attach_native_child(&mut child, state.as_bytes());
+            }
+            if !self.structured_data() {
+                for (name, body) in &self.functions {
+                    if name == b"sigexit"
+                        || self
+                            .signal_handlers
+                            .keys()
+                            .any(|signal| signal_name(*signal).as_bytes() == name)
+                    {
+                        continue;
+                    }
+                    let key = [
+                        environment::function_prefix(self.dialect),
+                        &environment::encode_name(name, self.dialect),
+                    ]
+                    .concat();
+                    child.env(
+                        OsString::from_vec(key),
+                        OsString::from_vec(format::function_body(body, self.dialect)),
+                    );
                 }
-                let key = [
-                    environment::function_prefix(self.dialect),
-                    &environment::encode_name(name, self.dialect),
-                ]
-                .concat();
-                child.env(
-                    OsString::from_vec(key),
-                    OsString::from_vec(format::function_body(body, self.dialect)),
-                );
             }
             let result = if replace {
                 Err(child.exec())
             } else {
-                child.status()
+                child.spawn()
             };
             match result {
-                Ok(status) => {
-                    use std::os::unix::process::ExitStatusExt;
-                    self.update_status(vec![status.code().map_or_else(
-                        || Outcome::Signal(status.signal().unwrap_or(1)),
-                        Outcome::Exit,
-                    )]);
+                Ok(child) => {
+                    let outcome = process::wait(child.id() as i32, false)?.unwrap();
+                    self.update_status(vec![outcome]);
                     return Ok(());
                 }
                 Err(error)
@@ -2029,6 +2647,15 @@ impl Shell {
                 }
                 Err(error) => return Err(error.into()),
             }
+        }
+        if let Some(projection) = projection {
+            eprintln!("{projection}: command not found");
+            self.set_status(if self.dialect == Dialect::Plan9Port {
+                1
+            } else {
+                127
+            });
+            return Ok(());
         }
         let command = super::display_text(command);
         if self.dialect == Dialect::Plan9Port {
@@ -2098,20 +2725,22 @@ impl Shell {
                 names.sort();
                 for name in names {
                     if !self.describe_typed_binding(&mut output, name)?
-                        && let Some(values) = self.vars.get(name)
+                        && let Some(values) = self.lookup(name)
                     {
-                        write_variable(&mut output, name, values)?;
+                        write_variable(&mut output, name, &values)?;
                     }
                 }
             }
             if show(b'f') || flags.contains(&b's') {
                 let mut names: Vec<_> = self.functions().collect();
                 names.sort();
+                let mut written = HashSet::new();
                 for name in names {
                     if (show(b'f') || name.starts_with(b"sig"))
-                        && let Some(body) = self.active_function_body(name)
+                        && let Some((definition, body)) = self.active_function_definition(name)
+                        && written.insert(definition)
                     {
-                        write_function(&mut output, name, body, self.dialect)?;
+                        write_function(&mut output, definition, body, self.dialect)?;
                     }
                 }
             }
@@ -2126,9 +2755,9 @@ impl Shell {
                 }
             }
             if (show(b'f') || flags.contains(&b's') && name.starts_with(b"sig"))
-                && let Some(body) = self.active_function_body(name)
+                && let Some((definition, body)) = self.active_function_definition(name)
             {
-                write_function(&mut output, name, body, self.dialect)?;
+                write_function(&mut output, definition, body, self.dialect)?;
                 found = true;
             } else if show(b'b')
                 && (name != b"echo" || self.dialect == Dialect::Rakitzis)
@@ -2136,8 +2765,15 @@ impl Shell {
                     || self.structured_data()
                         && (matches!(
                             name.as_slice(),
-                            b"data" | b"emit" | b"yield" | b"pushd" | b"popd" | b"dirs" | b"set"
-                        ) || crate::data::operations::is_operation(name))
+                            b"yield"
+                                | b"namespace"
+                                | b"import"
+                                | b"export"
+                                | b"pushd"
+                                | b"popd"
+                                | b"dirs"
+                                | b"set"
+                        ) || self.is_library_command(name))
                     || matches!(
                         name.as_slice(),
                         b"cd"
@@ -2254,6 +2890,7 @@ impl Shell {
                     self.restore_status(1, vec!["rfork failed".into()]);
                 }
             }
+            b"export" if self.structured_data() => self.export_command(args)?,
             b"true" => self.set_status(0),
             b"false" => self.set_status(1),
             b"echo" if self.dialect == Dialect::Rakitzis => {
@@ -2274,16 +2911,13 @@ impl Shell {
                 self.directory_stack_command(name, args)?;
             }
             b"exit" => {
-                let outcome = (!args.is_empty())
-                    .then(|| parse_status(args.iter().map(Vec::as_slice)))
-                    .transpose()?;
                 if !self.can_exit() {
                     eprintln!("rcrs: there are stopped jobs");
                     return Ok(true);
                 }
                 self.hang_up_jobs()?;
-                if let Some(outcome) = outcome {
-                    self.update_status(outcome);
+                if !args.is_empty() {
+                    self.explicit_status(args);
                 }
                 self.flow = Flow::Exit;
             }
@@ -2292,11 +2926,9 @@ impl Shell {
                     return Err(Error::eval("return outside of function"));
                 }
                 if !args.is_empty() {
-                    let outcomes = parse_status(args.iter().flat_map(|word| {
-                        word.split(|&byte| self.dialect == Dialect::Plan9Port && byte == b'|')
-                    }))?;
-                    self.update_status(outcomes);
+                    self.explicit_status(args);
                 }
+                self.take_data_result();
                 self.flow = Flow::Return;
             }
             b"break" | b"continue"
@@ -2304,7 +2936,7 @@ impl Shell {
             {
                 let name = String::from_utf8_lossy(name);
                 if !args.is_empty() {
-                    return Err(Error::eval(format!("too many arguments to {name}")));
+                    return Err(Error::runtime(format!("too many arguments to {name}")));
                 }
                 if self.loop_depth == 0 {
                     return Err(Error::eval(format!("{name} outside of loop")));
@@ -2344,7 +2976,7 @@ impl Shell {
             }
             b"shift" => {
                 if args.len() > 1 {
-                    return Err(Error::eval("too many arguments to shift"));
+                    return Err(Error::runtime("too many arguments to shift"));
                 }
                 let count = args
                     .first()
@@ -2356,7 +2988,7 @@ impl Shell {
                 }
                 let positional = self.vars.get_mut(b"*".as_slice()).unwrap();
                 if count > positional.len() {
-                    return Err(Error::eval("cannot shift"));
+                    return Err(Error::runtime("cannot shift"));
                 }
                 positional.drain(..count);
                 self.set_status(0);
@@ -2370,6 +3002,9 @@ impl Shell {
                 let Some((file, args)) = args.split_first() else {
                     return Ok(true);
                 };
+                if self.structured_data() && file.contains(&0) {
+                    return Err(Error::runtime("NUL in sourced pathname"));
+                }
                 let paths = if self.dialect == Dialect::Rakitzis {
                     vec![PathBuf::from(OsStr::from_bytes(file))]
                 } else {
@@ -2378,7 +3013,7 @@ impl Shell {
                 let (path, source) = paths
                     .iter()
                     .find_map(|path| std::fs::read(path).ok().map(|source| (path, source)))
-                    .ok_or_else(|| Error::eval("cannot open sourced file"))?;
+                    .ok_or_else(|| Error::runtime("cannot open sourced file"))?;
                 let source = match &self.source_filter {
                     Some(filter) => filter(path, source, self.dialect).map_err(Error::eval)?,
                     None => source,
@@ -2403,15 +3038,18 @@ impl Shell {
             }
             b"exec" => {
                 if let Some((name, args)) = args.split_first() {
-                    self.external(name, args, true)?;
+                    self.external(name, args, true, None)?;
                 }
             }
             b"builtin" => {
                 let Some((name, args)) = args.split_first() else {
-                    return Err(Error::eval("missing builtin name"));
+                    return Err(Error::runtime("missing builtin name"));
                 };
+                if self.structured_data() && name.contains(&0) {
+                    return Err(Error::runtime("NUL in command name"));
+                }
                 if !self.invoke_builtin_handler(name, args) && !self.builtin(name, args)? {
-                    self.external(name, args, false)?;
+                    self.external(name, args, false, None)?;
                 }
             }
             b"set" if self.structured_data() => match args {
@@ -2427,7 +3065,7 @@ impl Shell {
                 }
             },
             b"flag" => match args {
-                [] => return Err(Error::eval("not enough arguments to flag")),
+                [] => return Err(Error::runtime("not enough arguments to flag")),
                 [flag] if flag.len() == 1 => {
                     self.set_status(i32::from(!self.flags.contains(&flag[0])))
                 }
@@ -2435,7 +3073,7 @@ impl Shell {
                     self.set_flag(flag[0], mode == b"+");
                     self.set_status(0);
                 }
-                _ => return Err(Error::eval("usage: flag f [ + | - ]")),
+                _ => return Err(Error::runtime("usage: flag f [ + | - ]")),
             },
             b"jobs" if self.jobs.is_some() => {
                 for row in self.jobs.as_mut().unwrap().list()? {
@@ -2483,21 +3121,9 @@ impl Shell {
                             Some(outcome) => outcome,
                             None => process::wait(pid, false)?.unwrap(),
                         };
-                        if self.dialect == Dialect::Rakitzis
-                            && let Outcome::Signal(signal) = outcome
-                            && signal != libc::SIGINT
-                            && signal != libc::SIGPIPE
-                        {
-                            let name = if signal == libc::SIGKILL {
-                                "killed".to_owned()
-                            } else {
-                                signal_name(signal)
-                            };
-                            eprintln!("{name}");
-                        }
                         statuses.push(outcome);
                     } else {
-                        return Err(Error::eval(format!("`{pid}' is not a child")));
+                        return Err(Error::runtime(format!("`{pid}' is not a child")));
                     }
                 }
                 self.update_status(statuses);
@@ -2574,7 +3200,7 @@ fn job_selection(args: &[Bytes]) -> Result<Option<u32>, Error> {
         [id] => Ok(Some(
             parse_number(id.strip_prefix(b"%").unwrap_or(id))? as u32
         )),
-        _ => Err(Error::eval("expected one job ID")),
+        _ => Err(Error::runtime("expected one job ID")),
     }
 }
 
@@ -2583,7 +3209,16 @@ fn job_outcomes(outcomes: Vec<WaitOutcome>) -> Vec<Outcome> {
         .into_iter()
         .map(|outcome| match outcome {
             WaitOutcome::Exited(code) => Outcome::Exit(code),
-            WaitOutcome::Signaled(signal) | WaitOutcome::Stopped(signal) => Outcome::Signal(signal),
+            WaitOutcome::Signaled {
+                signal,
+                pid,
+                core_dump,
+            } => Outcome::Signal {
+                signal,
+                pid: Some(pid),
+                core_dump,
+            },
+            WaitOutcome::Stopped(signal) => Outcome::signal(signal),
         })
         .collect()
 }
@@ -2616,7 +3251,22 @@ fn temp_content(bytes: &[u8]) -> io::Result<File> {
     }
 }
 
-struct RestoreFds(Vec<(i32, Option<(OwnedFd, i32)>)>);
+fn private_descriptor_minimum(fds: impl Iterator<Item = i32>) -> io::Result<i32> {
+    fds.max()
+        .unwrap_or(2)
+        .max(2)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("descriptor too large"))
+}
+
+type SavedDescriptor = (Rc<RefCell<OwnedFd>>, i32);
+
+enum ByteOutputBoundary {
+    Pipe(Option<SavedDescriptor>),
+    Redirect,
+}
+
+struct RestoreFds(Vec<(i32, Option<SavedDescriptor>)>);
 
 impl RestoreFds {
     fn commit(&mut self) {
@@ -2628,7 +3278,7 @@ impl Drop for RestoreFds {
     fn drop(&mut self) {
         for (fd, saved) in self.0.drain(..).rev() {
             if let Some((saved, flags)) = saved {
-                if process::replace(saved.as_raw_fd(), fd).is_ok() {
+                if process::replace(saved.borrow().as_raw_fd(), fd).is_ok() {
                     let _ = process::set_descriptor_flags(fd, flags);
                 }
             } else {
@@ -2643,43 +3293,178 @@ fn parse_number(word: &[u8]) -> Result<usize, Error> {
         .unwrap_or("")
         .parse()
         .map_err(|_| {
-            Error::eval(format!(
+            Error::runtime(format!(
                 "`{}' is a bad number",
                 String::from_utf8_lossy(word)
             ))
         })
 }
 
-fn parse_status<'a>(values: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Outcome>, Error> {
-    const SIGNALS: [i32; 12] = [
-        libc::SIGHUP,
-        libc::SIGINT,
-        libc::SIGQUIT,
-        libc::SIGILL,
-        libc::SIGTRAP,
-        libc::SIGABRT,
-        libc::SIGFPE,
-        libc::SIGKILL,
-        libc::SIGSEGV,
-        libc::SIGPIPE,
-        libc::SIGALRM,
-        libc::SIGTERM,
-    ];
+// Plan9Port uses the first word as a status string. Its success alphabet
+// includes both the zero and pipe characters. Exit converts the leading
+// decimal integer (if present), with a fallback code of one for failure.
+fn plan9_status_code(word: &[u8]) -> i32 {
+    if word.iter().all(|byte| matches!(byte, b'0' | b'|')) {
+        return 0;
+    }
+    let word = word.trim_ascii_start();
+    let (sign, digits) = match word.first() {
+        Some(b'-') => (-1i32, &word[1..]),
+        Some(b'+') => (1i32, &word[1..]),
+        _ => (1, word),
+    };
+    let code = digits
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .fold(0i32, |code, digit| {
+            code.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+        })
+        .wrapping_mul(sign);
+    if code == 0 { 1 } else { code }
+}
+
+fn plan9_signal_status(signal: i32) -> String {
+    let message = match signal {
+        libc::SIGHUP => "hangup",
+        libc::SIGINT => "interrupt",
+        libc::SIGQUIT => "quit",
+        libc::SIGTERM => "kill",
+        libc::SIGILL => "sys: illegal instruction",
+        libc::SIGTRAP => "sys: breakpoint",
+        libc::SIGABRT => "sys: abort",
+        libc::SIGFPE => "sys: fp: trap",
+        libc::SIGKILL => "sys: kill",
+        libc::SIGBUS => "sys: bus error",
+        libc::SIGSEGV => "sys: segmentation violation",
+        libc::SIGPIPE => "sys: write on closed pipe",
+        libc::SIGALRM => "alarm",
+        libc::SIGUSR1 => "sys: usr1",
+        libc::SIGUSR2 => "sys: usr2",
+        libc::SIGURG => "sys: urgent condition on socket",
+        libc::SIGSTOP => "sys: stop",
+        libc::SIGTSTP => "sys: tstp",
+        libc::SIGCONT => "sys: cont",
+        libc::SIGCHLD => "sys: child",
+        libc::SIGTTIN => "sys: ttin",
+        libc::SIGTTOU => "sys: ttou",
+        libc::SIGIO => "sys: i/o possible on fd",
+        libc::SIGVTALRM => "sys: virtual time alarm",
+        libc::SIGPROF => "sys: profiling timer alarm",
+        libc::SIGWINCH => "sys: window size change",
+        #[cfg(target_os = "macos")]
+        libc::SIGEMT => "sys: emulate instruction executed",
+        #[cfg(target_os = "macos")]
+        libc::SIGINFO => "sys: status request",
+        libc::SIGXCPU => "sys: cpu time limit exceeded",
+        libc::SIGXFSZ => "sys: file size limit exceeded",
+        _ => return format!("signal: sys: signal {signal}"),
+    };
+    format!("signal: {message}")
+}
+
+fn rakitzis_signal_message(signal: i32) -> Cow<'static, str> {
+    let message = match signal {
+        libc::SIGHUP => "hangup",
+        libc::SIGINT => "interrupt",
+        libc::SIGQUIT => "quit",
+        libc::SIGILL => "illegal instruction",
+        libc::SIGTRAP => "trace trap",
+        libc::SIGABRT => "abort",
+        libc::SIGFPE => "floating point error",
+        libc::SIGKILL => "killed",
+        libc::SIGBUS => "bus error",
+        libc::SIGSEGV => "segmentation violation",
+        libc::SIGSYS => "invalid argument to system call",
+        libc::SIGPIPE => "broken pipe",
+        libc::SIGALRM => "alarm clock",
+        libc::SIGTERM => "terminated",
+        libc::SIGURG => "urgent condition on i/o channel",
+        libc::SIGSTOP => "stopped by program",
+        libc::SIGTSTP => "stopped",
+        libc::SIGCONT => "continue",
+        libc::SIGCHLD => "child stop or exit",
+        libc::SIGTTIN => "background tty read",
+        libc::SIGTTOU => "background tty write",
+        libc::SIGIO => "socket i/o possible",
+        libc::SIGXCPU => "exceeded cpu time limit",
+        libc::SIGXFSZ => "exceeded file size limit",
+        libc::SIGVTALRM => "virtual timer alarm",
+        libc::SIGPROF => "profiling timer alarm",
+        libc::SIGWINCH => "window size change",
+        libc::SIGUSR1 => "user defined signal 1",
+        libc::SIGUSR2 => "user defined signal 2",
+        #[cfg(target_os = "macos")]
+        libc::SIGEMT => "emt instruction",
+        #[cfg(target_os = "macos")]
+        libc::SIGINFO => "information request",
+        _ => return Cow::Owned(format!("unknown signal {signal}")),
+    };
+    Cow::Borrowed(message)
+}
+
+// Classic Rakitzis converts ASCII digits with wrapping 32-bit unsigned
+// arithmetic, rejects the negative signed conversion, and shifts the accepted
+// value into the high bits of the raw wait status. The canonical word keeps
+// all 24 significant exit-status bits until variable or process projection.
+fn classic_rakitzis_number(value: &[u8]) -> Option<u32> {
+    if !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let number = value.iter().fold(0u32, |number, digit| {
+        number
+            .wrapping_mul(10)
+            .wrapping_add(u32::from(digit - b'0'))
+    });
+    (number <= i32::MAX as u32).then_some(number & 0x00ff_ffff)
+}
+
+fn classic_rakitzis_exit_code(word: &[u8]) -> i32 {
+    if word == b"+core" {
+        return 0;
+    }
+    parse_number(word).map_or(1, |code| (code & 255) as i32)
+}
+
+fn classic_rakitzis_status_word(word: &[u8]) -> Bytes {
+    if word == b"+core" || word.iter().all(u8::is_ascii_digit) {
+        return classic_rakitzis_exit_code(word).to_string().into_bytes();
+    }
+    word.to_vec()
+}
+
+fn parse_status<'a>(
+    values: impl IntoIterator<Item = &'a [u8]>,
+    native: bool,
+) -> Result<Values, Error> {
     values
         .into_iter()
         .map(|value| {
-            if let Ok(code) = parse_number(value) {
-                Ok(Outcome::Exit((code & 255) as i32))
-            } else if value.is_empty() {
-                Ok(Outcome::Exit(0))
-            } else if let Some(signal) = SIGNALS
-                .into_iter()
-                .find(|signal| signal_name(*signal).as_bytes() == value)
-            {
-                Ok(Outcome::Signal(signal))
+            let number = if native {
+                if value.is_empty() {
+                    Some(0)
+                } else if value.iter().all(u8::is_ascii_digit) {
+                    std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|word| word.parse::<i32>().ok())
+                        .map(|code| code as u32)
+                } else {
+                    None
+                }
             } else {
-                Err(Error::eval("bad status"))
+                classic_rakitzis_number(value)
+            };
+            if let Some(number) = number {
+                return Ok(number.to_string().into_bytes());
             }
+            let signal = value.strip_suffix(b"+core").unwrap_or(value);
+            if SIGNAL_NAMES
+                .iter()
+                .any(|(_, name)| name.as_bytes() == signal)
+                || (!native && value == b"+core")
+            {
+                return Ok(value.to_vec());
+            }
+            Err(Error::eval("bad status"))
         })
         .collect()
 }
@@ -2698,24 +3483,50 @@ fn select<T: Clone>(index: &[u8], values: &[T], out: &mut Vec<T>) -> Result<(), 
     Ok(())
 }
 
+const SIGNAL_NAMES: &[(i32, &str)] = &[
+    (libc::SIGHUP, "sighup"),
+    (libc::SIGINT, "sigint"),
+    (libc::SIGQUIT, "sigquit"),
+    (libc::SIGILL, "sigill"),
+    (libc::SIGTRAP, "sigtrap"),
+    (libc::SIGABRT, "sigabrt"),
+    (libc::SIGFPE, "sigfpe"),
+    (libc::SIGKILL, "sigkill"),
+    (libc::SIGBUS, "sigbus"),
+    (libc::SIGSEGV, "sigsegv"),
+    (libc::SIGSYS, "sigsys"),
+    (libc::SIGPIPE, "sigpipe"),
+    (libc::SIGALRM, "sigalrm"),
+    (libc::SIGTERM, "sigterm"),
+    (libc::SIGURG, "sigurg"),
+    (libc::SIGSTOP, "sigstop"),
+    (libc::SIGTSTP, "sigtstp"),
+    (libc::SIGCONT, "sigcont"),
+    (libc::SIGCHLD, "sigchld"),
+    (libc::SIGTTIN, "sigttin"),
+    (libc::SIGTTOU, "sigttou"),
+    (libc::SIGIO, "sigio"),
+    (libc::SIGXCPU, "sigxcpu"),
+    (libc::SIGXFSZ, "sigxfsz"),
+    (libc::SIGVTALRM, "sigvtalrm"),
+    (libc::SIGPROF, "sigprof"),
+    (libc::SIGWINCH, "sigwinch"),
+    (libc::SIGUSR1, "sigusr1"),
+    (libc::SIGUSR2, "sigusr2"),
+    #[cfg(target_os = "macos")]
+    (libc::SIGEMT, "sigemt"),
+    #[cfg(target_os = "macos")]
+    (libc::SIGINFO, "siginfo"),
+];
+
+fn known_signal_name(signal: i32) -> Option<&'static str> {
+    SIGNAL_NAMES
+        .iter()
+        .find_map(|&(number, name)| (number == signal).then_some(name))
+}
+
 fn signal_name(signal: i32) -> String {
-    match signal {
-        1 => "sighup".into(),
-        2 => "sigint".into(),
-        3 => "sigquit".into(),
-        libc::SIGILL => "sigill".into(),
-        libc::SIGTRAP => "sigtrap".into(),
-        libc::SIGABRT => "sigabrt".into(),
-        libc::SIGFPE => "sigfpe".into(),
-        9 => "sigkill".into(),
-        11 => "sigsegv".into(),
-        13 => "sigpipe".into(),
-        libc::SIGALRM => "sigalrm".into(),
-        15 => "sigterm".into(),
-        libc::SIGUSR1 => "sigusr1".into(),
-        libc::SIGUSR2 => "sigusr2".into(),
-        _ => format!("sig{signal}"),
-    }
+    known_signal_name(signal).map_or_else(|| format!("sig{signal}"), str::to_owned)
 }
 
 fn matches_pattern(text: &[u8], pattern: &Field) -> bool {
@@ -2797,6 +3608,7 @@ fn glob(field: Field, dotfiles: bool) -> Values {
             bytes: part.to_vec(),
             wild: field.wild[start..end].to_vec(),
             value: None,
+            explicit_sequence: false,
         };
         start = end + 1;
         if pattern.wild.contains(&true) {

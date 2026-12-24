@@ -21,6 +21,7 @@ const USAGE: &str =
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
        rcrs --tutorial [beginner | experienced]
        rcrs --init
+       rcrs [--dialect=plan9port|rakitzis] --migrate-profile FILE
        rcrs --import-zsh-history FILE
        rcrs --help | --version";
 
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
 struct Options {
     dialect: Option<OsString>,
     check: bool,
+    migrate_profile: bool,
     analyze: bool,
     lsp: bool,
     structured_data: Option<bool>,
@@ -97,6 +99,12 @@ fn options<'a>(
                 return Err("--analyze requires one file".into());
             };
             opts.analyze = true;
+            return Ok((opts, std::slice::from_ref(file)));
+        } else if arg == "--migrate-profile" {
+            let [file] = rest else {
+                return Err("--migrate-profile requires one file".into());
+            };
+            opts.migrate_profile = true;
             return Ok((opts, std::slice::from_ref(file)));
         } else if arg == "--check" {
             let [name] = rest else {
@@ -198,6 +206,34 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         Some(name) => return Err((2, format!("unknown dialect {}", name.to_string_lossy()))),
     };
 
+    if opts.migrate_profile {
+        if opts.check
+            || opts.analyze
+            || opts.lsp
+            || opts.clean
+            || opts.structured_data.is_some()
+            || opts.interactive.is_some()
+            || opts.command.is_some()
+            || !opts.flags.is_empty()
+        {
+            return Err((
+                2,
+                "--migrate-profile accepts only the dialect option".into(),
+            ));
+        }
+        let path = Path::new(&operands[0]);
+        let source = config::read_source(path)
+            .map_err(|error| (1, format!("{}: {error}", path.display())))?
+            .ok_or_else(|| (1, format!("{}: profile does not exist", path.display())))?;
+        let converted = config::migrate_profile(&source, dialect)
+            .map_err(|error| (1, format!("{}: {error}", path.display())))?;
+        io::stdout()
+            .lock()
+            .write_all(&converted)
+            .map_err(|error| (1, error.to_string()))?;
+        return Ok(0);
+    }
+
     let structured_data = opts
         .structured_data
         .unwrap_or_else(|| env::var_os("RCRS_COMPAT").as_deref() != Some(OsStr::new("1")));
@@ -232,7 +268,12 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         let mut output = io::stdout().lock();
         serde_json::to_writer(&mut output, &result).map_err(|error| (2, error.to_string()))?;
         writeln!(&mut output).map_err(|error| (2, error.to_string()))?;
-        return Ok(i32::from(!result.diagnostics.is_empty()));
+        return Ok(i32::from(
+            result
+                .diagnostics
+                .iter()
+                .any(|entry| entry.severity == "error"),
+        ));
     }
     let terminal = io::stdin().is_terminal();
     let stdin_flag = dialect == Dialect::Rakitzis && opts.flags.contains(&b's');
@@ -257,7 +298,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
             opts.clean,
-        );
+        )?;
         if let Ok(path) = env::current_exe() {
             shell.set_shell_path(&path);
         }
@@ -309,7 +350,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
             opts.clean,
-        );
+        )?;
         run_stdin(&mut shell, opts.flags.contains(&b'v'))?;
         return shell
             .finish()
@@ -359,7 +400,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
             opts.clean,
-        );
+        )?;
         shell.set_flag(b'c', command_mode);
         if opts.flags.contains(&b'v') {
             let _ = io::stderr().write_all(&source);
@@ -380,13 +421,12 @@ fn new_shell(
     flags: &[u8],
     structured_data: bool,
     clean: bool,
-) -> Shell {
-    let mut shell = if clean {
-        Shell::without_imported_functions(dialect, argv0, positional)
-    } else {
-        Shell::new(dialect, argv0, positional)
-    };
-    shell.set_structured_data(structured_data);
+) -> Result<Shell, (u8, String)> {
+    let mut shell = Shell::from_environment(dialect, argv0, positional, structured_data, !clean)
+        .map_err(|error| (1, error.to_string()))?;
+    if !structured_data {
+        shell.set_structured_data(false);
+    }
     if structured_data {
         shell.set_builtin_handler_names(vec!["help".into()]);
         shell.set_builtin_handler(|shell, words| {
@@ -399,7 +439,7 @@ fn new_shell(
     for flag in flags {
         shell.set_flag(*flag, true);
     }
-    shell
+    Ok(shell)
 }
 
 fn shell_error(shell: &Shell, error: core::Error, interactive: bool) -> (u8, String) {

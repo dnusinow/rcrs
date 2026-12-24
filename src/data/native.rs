@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::Range;
 
-use super::{MAX_DEPTH, NativeEntry, Value, is_number};
+use super::{MAX_DEPTH, NativeEntry, Value, typed_scalar};
 
 #[derive(Debug)]
 pub(super) struct DocumentError {
@@ -15,8 +16,13 @@ impl fmt::Display for DocumentError {
     }
 }
 
-pub(super) fn document(text: &str) -> Result<Value, DocumentError> {
-    let mut reader = Reader { text, index: 0 };
+pub(super) fn document(text: &str, legacy: bool) -> Result<Value, DocumentError> {
+    let mut reader = Reader {
+        text,
+        index: 0,
+        legacy,
+        migration: None,
+    };
     reader.skip(false);
     let value = reader.value(0)?;
     reader.skip(false);
@@ -26,18 +32,89 @@ pub(super) fn document(text: &str) -> Result<Value, DocumentError> {
     Ok(value)
 }
 
-pub(super) fn dictionary_prefix(text: &str) -> Result<(Vec<NativeEntry>, usize), DocumentError> {
-    let mut reader = Reader { text, index: 0 };
+pub(super) fn dictionary_prefix(
+    text: &str,
+    legacy: bool,
+) -> Result<(Vec<NativeEntry>, usize), DocumentError> {
+    let mut reader = Reader {
+        text,
+        index: 0,
+        legacy,
+        migration: None,
+    };
+    if !text.starts_with("{{") {
+        return Err(reader.error("expected adjacent opening braces"));
+    }
+    let entries = if legacy {
+        reader.dict_entries(1)?
+    } else {
+        match reader.collection(1)? {
+            Collection::Dict(entries) => entries,
+            Collection::Vector(_) => return Err(reader.error("expected a dictionary")),
+        }
+    };
+    Ok((entries, reader.index))
+}
+
+/// Convert a legacy dictionary using the same passive reader, retaining
+/// original whitespace, comments and safe scalar spellings at every depth.
+pub(super) fn migrate_dictionary(text: &str) -> Result<String, DocumentError> {
+    let mut reader = Reader {
+        text,
+        index: 0,
+        legacy: true,
+        migration: Some(Migration::default()),
+    };
     if !text.starts_with("{{") {
         return Err(reader.error("expected adjacent opening braces"));
     }
     let entries = reader.dict_entries(1)?;
-    Ok((entries, reader.index))
+    if reader.index != text.len() {
+        return Err(reader.error("trailing content after data value"));
+    }
+    let mut migration = reader.migration.take().expect("collecting migration edits");
+    migration.output.push_str(&text[migration.previous..]);
+    let (converted, _) = dictionary_prefix(&migration.output, false)?;
+    if !entries
+        .iter()
+        .map(|entry| (&entry.key, &entry.value))
+        .eq(converted.iter().map(|entry| (&entry.key, &entry.value)))
+    {
+        return Err(reader.error("could not preserve legacy data while converting dictionary"));
+    }
+    Ok(migration.output)
+}
+
+#[derive(Default)]
+struct Migration {
+    output: String,
+    previous: usize,
 }
 
 struct Reader<'a> {
     text: &'a str,
     index: usize,
+    legacy: bool,
+    migration: Option<Migration>,
+}
+
+enum Collection {
+    Vector(Vec<Value>),
+    Dict(Vec<NativeEntry>),
+}
+
+impl Collection {
+    fn value(self) -> Value {
+        match self {
+            Self::Vector(values) => Value::Vector(values),
+            Self::Dict(entries) => Value::Dict(
+                entries
+                    .into_iter()
+                    .map(|entry| (entry.key, entry.value))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 impl Reader<'_> {
@@ -56,13 +133,26 @@ impl Reader<'_> {
         }
     }
 
+    fn edit(&mut self, span: Range<usize>, replacement: &str) {
+        if let Some(migration) = &mut self.migration {
+            migration
+                .output
+                .push_str(&self.text[migration.previous..span.start]);
+            migration.output.push_str(replacement);
+            migration.previous = span.end;
+        }
+    }
+
     fn skip(&mut self, commas: bool) {
         while let Some(byte) = self.peek() {
             if byte == b'#' {
                 while self.peek().is_some_and(|b| b != b'\n') {
                     self.index += 1;
                 }
-            } else if byte.is_ascii_whitespace() || commas && byte == b',' {
+            } else if commas && byte == b',' {
+                self.edit(self.index..self.index + 1, "");
+                self.index += 1;
+            } else if byte.is_ascii_whitespace() {
                 self.index += 1;
             } else {
                 return;
@@ -75,37 +165,37 @@ impl Reader<'_> {
             return Err(self.error("data nesting limit exceeded"));
         }
         match self.remaining() {
-            [b'(', ..] => self.list(depth + 1),
-            [b'{', b'{', ..] => self.dict(depth + 1),
+            [b'(', ..] if self.legacy => self.list(depth + 1),
+            [b'{', b'{', ..] if self.legacy => self.dict(depth + 1),
+            [b'{', b'{', ..] => self.collection(depth + 1).map(Collection::value),
             [b'{', ..] => Err(self.error("expected adjacent opening braces")),
             [b')' | b'}', ..] => Err(self.error("unexpected closing delimiter")),
             [b'\'', ..] => self.string().map(Value::String),
             [_, ..] => {
                 let token = self.token()?;
-                Ok(match token.as_str() {
-                    "null" => Value::Null,
-                    "true" => Value::Bool(true),
-                    "false" => Value::Bool(false),
-                    _ if is_number(&token) => Value::Number(token),
-                    _ => Value::String(token),
-                })
+                Ok(typed_scalar(&token).unwrap_or(Value::String(token)))
             }
             [] => Err(self.error("expected a data value")),
         }
     }
 
     fn list(&mut self, depth: usize) -> Result<Value, DocumentError> {
+        self.edit(self.index..self.index + 1, "{{");
         self.index += 1;
         let mut values = Vec::new();
         loop {
             self.skip(true);
             match self.peek() {
                 Some(b')') => {
+                    self.edit(self.index..self.index + 1, "}}");
                     self.index += 1;
                     return Ok(Value::Vector(values));
                 }
                 None => return Err(self.error("expected a list element or )")),
-                _ => values.push(self.value(depth)?),
+                _ => {
+                    values.push(self.value(depth)?);
+                    self.edit(self.index..self.index, ",");
+                }
             }
         }
     }
@@ -129,6 +219,9 @@ impl Reader<'_> {
             let offset = self.index;
             let key = match self.remaining() {
                 [b'}', b'}', ..] => {
+                    if entries.is_empty() {
+                        self.edit(self.index..self.index, ":");
+                    }
                     self.index += 2;
                     return Ok(entries);
                 }
@@ -145,33 +238,143 @@ impl Reader<'_> {
                 });
             }
             let key_span = offset..self.index;
+            self.edit(self.index..self.index, ":");
             self.skip(true);
             if matches!(self.peek(), None | Some(b'}')) {
                 return Err(self.error(format!("missing value for key {key:?}")));
             }
             let start = self.index;
             let value = self.value(depth)?;
+            self.edit(self.index..self.index, ",");
             entries.push(NativeEntry {
                 key,
                 value,
                 key_span,
                 value_span: start..self.index,
+                colon_span: None,
+                comma_span: None,
             });
         }
     }
 
+    fn take(&mut self, byte: u8) -> bool {
+        if self.peek() == Some(byte) {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn close_collection(&mut self) -> Result<bool, DocumentError> {
+        if !self.take(b'}') {
+            return Ok(false);
+        }
+        if !self.take(b'}') {
+            return Err(self.error("expected adjacent closing braces"));
+        }
+        Ok(true)
+    }
+
+    fn collection(&mut self, depth: usize) -> Result<Collection, DocumentError> {
+        self.index += 2;
+        self.skip(false);
+        if self.close_collection()? {
+            return Ok(Collection::Vector(Vec::new()));
+        }
+        if self.take(b':') {
+            self.skip(false);
+            if !self.close_collection()? {
+                return Err(self.error("expected closing braces after empty dictionary"));
+            }
+            return Ok(Collection::Dict(Vec::new()));
+        }
+        let mut items = Vec::new();
+        let mut entries = Vec::new();
+        let mut keys = HashSet::new();
+        loop {
+            let start = self.index;
+            let item = self.value(depth)?;
+            let item_end = self.index;
+            self.skip(false);
+            let colon = self.index;
+            if self.take(b':') {
+                if !items.is_empty() {
+                    return Err(self.error("cannot mix list and dictionary entries"));
+                }
+                let key = match item {
+                    Value::String(text) => text,
+                    Value::Bool(_) | Value::Null | Value::Number(_) => {
+                        self.text[start..item_end].into()
+                    }
+                    _ => return Err(self.error("expected a dictionary key")),
+                };
+                if !keys.insert(key.clone()) {
+                    return Err(DocumentError {
+                        offset: start,
+                        message: format!("duplicate key {key:?}"),
+                    });
+                }
+                self.skip(false);
+                let value_start = self.index;
+                if matches!(self.peek(), None | Some(b'}' | b',')) {
+                    return Err(self.error(format!("missing value for key {key:?}")));
+                }
+                let value = self.value(depth)?;
+                entries.push(NativeEntry {
+                    key,
+                    value,
+                    key_span: start..item_end,
+                    value_span: value_start..self.index,
+                    colon_span: Some(colon..colon + 1),
+                    comma_span: None,
+                });
+            } else {
+                if !entries.is_empty() {
+                    return Err(self.error("expected colon after dictionary key"));
+                }
+                items.push(item);
+            }
+            self.skip(false);
+            if self.close_collection()? {
+                break;
+            }
+            let comma = self.index;
+            if !self.take(b',') {
+                return Err(self.error("expected comma or closing braces"));
+            }
+            if let Some(entry) = entries.last_mut() {
+                entry.comma_span = Some(comma..comma + 1);
+            }
+            self.skip(false);
+            if self.close_collection()? {
+                break;
+            }
+        }
+        Ok(if entries.is_empty() {
+            Collection::Vector(items)
+        } else {
+            Collection::Dict(entries)
+        })
+    }
+
     fn token(&mut self) -> Result<String, DocumentError> {
         let start = self.index;
-        while self
-            .peek()
-            .is_some_and(|byte| !byte.is_ascii_whitespace() && !b",(){}'#".contains(&byte))
-        {
+        while self.peek().is_some_and(|byte| {
+            !byte.is_ascii_whitespace()
+                && !b",(){}'#".contains(&byte)
+                && (self.legacy || !b":$`^;<>|&".contains(&byte))
+        }) {
             self.index += 1;
         }
         if self.index == start {
             return Err(self.error("expected a data token"));
         }
-        Ok(self.text[start..self.index].into())
+        let token = self.text[start..self.index].to_owned();
+        if self.migration.is_some() && token.bytes().any(|byte| b":$`^;<>|&".contains(&byte)) {
+            self.edit(start..self.index, &format!("'{token}'"));
+        }
+        Ok(token)
     }
 
     fn string(&mut self) -> Result<String, DocumentError> {

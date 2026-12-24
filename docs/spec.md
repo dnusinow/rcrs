@@ -62,9 +62,10 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
   Handle comments, escaped newlines, significant newlines, reserved words in
   context, and implicit concatenation according to the selected grammar.
 - **Lists and expansion.** In rcrs mode, use `=` to bind scalar or collection
-  values, `()` for lists, and `{{}}` for dictionaries. Preserve nested
-  values. Use `$_` to flatten and splice them or `$"` to flatten and join
-  their string leaves. Classic mode retains flat word lists, temporary
+  values, `()` for ordinary argument sequences, and `{{...}}` for structured
+  lists and dictionaries. Preserve nested values. Use `*{...}` for one-level
+  unpacking, `*_{...}` for recursive word projection, or `$"` to project and
+  join words. Classic mode retains flat word lists, temporary
   assignments, computed names, one-based subscripts, counts, dialect-specific
   flattening, and pairwise or singleton-broadcast concatenation.
   Track wildcard eligibility so quoted metacharacters stay literal.

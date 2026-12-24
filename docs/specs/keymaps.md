@@ -158,13 +158,13 @@ editor and read it back for review.
 The current map is the map active when the binding or browser was invoked.
 For a command typed at the prompt, use the editor mode at submission. Use
 the configured initial mode when there is no active editor. Query results
-are structured values suitable for `emit`, `get`, or other data operations.
+are structured values suitable for `:to FORMAT`, `get`, or other data operations.
 
 ```rc
 bind list
-bind list all |> emit json
-bind show 'ctrl-x ctrl-e' |> emit json
-editor actions |> emit json
+bind list all |> :to json
+bind show 'ctrl-x ctrl-e' |> :to json
+editor actions |> :to json
 ```
 
 Share a customized layout as an rc file of `bind` commands. The structured
@@ -200,7 +200,7 @@ command never runs it to harvest its help.
   names in the same source so the browser and agent-facing output agree.
 
 ```sh
-rcrs -c 'help theme context |> emit json'
+rcrs -c 'help theme context |> :to json'
 ```
 
 ## Namespace and modules

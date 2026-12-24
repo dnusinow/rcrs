@@ -1,6 +1,6 @@
 //! Render stored rc functions for inspection and export.
 use super::Dialect;
-use super::syntax::{Command, Op, Redirect, RedirectKind, Word, WordKind};
+use super::syntax::{Command, Op, Redirect, RedirectKind, Subscript, Word, WordKind};
 
 pub(super) fn function_body(command: &Command, dialect: Dialect) -> Vec<u8> {
     let mut output = Formatter {
@@ -77,24 +77,45 @@ impl Formatter {
                 self.append(b"lam");
                 self.group(command);
             }
-            WordKind::Words(command) => {
-                self.append(b"words{");
-                self.command(command);
-                self.append(b"}");
+            WordKind::Unpack(mode, operand) => {
+                use super::syntax::{UnpackMode, UnpackOperand};
+                self.append(match mode {
+                    UnpackMode::OneLevel => b"*{",
+                    UnpackMode::Recursive => b"*_{",
+                });
+                self.append(b" ");
+                match operand {
+                    UnpackOperand::Value(word) => self.word(word),
+                    UnpackOperand::Call(command) => self.command(command),
+                }
+                self.append(b" }");
             }
             WordKind::List(words) => {
                 self.append(b"(");
                 self.words(words);
                 self.append(b")");
             }
+            WordKind::Vector(words) => {
+                self.append(b"{{");
+                for (index, word) in words.iter().enumerate() {
+                    if index != 0 {
+                        self.append(b", ");
+                    }
+                    self.word(word);
+                }
+                self.append(b"}}");
+            }
             WordKind::Dict(entries) => {
                 self.append(b"{{");
+                if entries.is_empty() {
+                    self.append(b":");
+                }
                 for (index, (key, value)) in entries.iter().enumerate() {
                     if index != 0 {
-                        self.append(b" ");
+                        self.append(b", ");
                     }
                     self.word(key);
-                    self.append(b" ");
+                    self.append(b": ");
                     self.word(value);
                 }
                 self.append(b"}}");
@@ -109,7 +130,6 @@ impl Formatter {
                     Op::Count => b"$#",
                     Op::Join if self.dialect == Dialect::Rakitzis => b"$^",
                     Op::Join => b"$\"",
-                    Op::Flatten => b"$_",
                     _ => b"$",
                 });
                 if let WordKind::List(words) = &name.kind
@@ -127,11 +147,30 @@ impl Formatter {
                 } else {
                     self.word(name);
                 }
-                if let Some(items) = index {
+                for group in index.iter().flatten() {
                     self.append(b"(");
-                    self.words(items);
+                    match group {
+                        Subscript::Positions(items) => self.words(items),
+                        Subscript::Path(items) => {
+                            for (idx, item) in items.iter().enumerate() {
+                                if idx > 0 {
+                                    self.append(b", ");
+                                }
+                                self.word(item);
+                            }
+                            // A one-component comma path must keep its path shape.
+                            if items.len() == 1 {
+                                self.append(b",");
+                            }
+                        }
+                    }
                     self.append(b")");
                 }
+            }
+            WordKind::ResultGroup(command) => {
+                self.append(b"{ ");
+                self.contents(command);
+                self.append(b" }");
             }
             WordKind::Substitute(separator, command) => {
                 self.append(b"`");
@@ -305,6 +344,18 @@ impl Formatter {
                     self.group(body);
                 }
             }
+            Command::Namespace(name, body) => {
+                self.append(b"namespace ");
+                self.word(name);
+                self.append(b" ");
+                self.group(body);
+            }
+            Command::NameFunction(name, value, _) => {
+                self.append(b"fn ");
+                self.word(name);
+                self.append(b"=");
+                self.word(value);
+            }
             Command::Match(value, patterns) => {
                 self.append(b"~ ");
                 self.word(value);
@@ -327,10 +378,16 @@ impl Formatter {
                 self.append(b"|");
                 if *output != 1 || *input != 0 {
                     self.append(b"[");
-                    self.descriptor(*output);
-                    if *input != 0 {
+                    if *input == 0 {
+                        self.descriptor(*output);
+                    } else {
+                        let (first, second) = match self.dialect {
+                            Dialect::Plan9Port => (*input, *output),
+                            Dialect::Rakitzis => (*output, *input),
+                        };
+                        self.descriptor(first);
                         self.append(b"=");
-                        self.descriptor(*input);
+                        self.descriptor(second);
                     }
                     self.append(b"]");
                 }

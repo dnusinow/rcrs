@@ -20,8 +20,8 @@ preserves the word. Expanding a string variable does not split it again.
 | Join fragments | `out=$stem^'.log'`. Quote literal pieces containing syntax such as `'--format='^$fmt`. |
 | First argument, all arguments, argument count | `$1`, `$*`, `$#*`. A list uses one-based subscripts such as `$files(1)`. |
 | Pass a flat list to an external tool | `tool $files` supplies one argument per element. Use `--` before operands if that tool supports it. |
-| Build a flat list of options and files | `args=(-v -- $_files)`. Writing `(-v -- $files)` nests the file list. |
-| Flatten a tree of strings | `$_args` splices the leaves. `$"args` joins them into **one** space-separated word and loses the original boundaries. |
+| Build a flat list of options and files | `args=(-v -- $files)`. Ordinary rc sequences concatenate their slots. |
+| Flatten a tree of strings | `*_{$args}` projects the words of a structured value. `$"args` joins them into **one** space-separated word and loses the original boundaries. |
 | Distinguish no words from one empty word | `()` versus `''`. Test the argument count before commands such as `cd` that have a no-argument default. |
 
 Avoid assembling shell source with `eval`. Keep the executable and each
@@ -95,5 +95,5 @@ so Git needn't print directory names containing newlines.
   `else` and `$^name`. Check with the same flags you will execute, for
   example `rcrs --rc-compat --dialect rakitzis --check file.rc`.
 
-For local details, run `help syntax command-substitution |> emit json` or
-`help syntax redirection |> emit json` in native rcrs.
+For local details, run `help syntax command-substitution |> :to json` or
+`help syntax redirection |> :to json` in native rcrs.

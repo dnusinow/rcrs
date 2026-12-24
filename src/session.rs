@@ -799,7 +799,9 @@ impl Session {
 }
 
 fn display_data_result(shell: &mut Shell) {
-    if let Some((value, display)) = shell.take_data_result_with_display() {
+    if let Some((value, display)) = shell.take_data_result_with_display()
+        && shell.status() == 0
+    {
         let text = display.map_or_else(|| rcrs::data::encode("rcrs", &value), Ok);
         match text {
             Ok(text) => {

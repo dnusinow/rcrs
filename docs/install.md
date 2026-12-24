@@ -44,11 +44,11 @@ SHA-256 digest against its entry in that file. On Linux use `sha256sum`,
 and on macOS use `shasum -a 256`.
 
 Extract the downloaded archive. For example, for an x86-64 Linux release
-of version 0.1.0:
+of version 0.2.0:
 
 ```sh
-tar -xzf rcrs-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-cd rcrs-0.1.0-x86_64-unknown-linux-gnu
+tar -xzf rcrs-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+cd rcrs-0.2.0-x86_64-unknown-linux-gnu
 ./install.sh
 ```
 

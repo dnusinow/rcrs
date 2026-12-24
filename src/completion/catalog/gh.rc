@@ -7,32 +7,32 @@ fn gh-options {
 }
 
 fn gh-repos {
-    for (repo in words{comp-json-field nameWithOwner gh repo list --limit 100 --json nameWithOwner})
+    for (repo in *_{comp-json-field nameWithOwner gh repo list --limit 100 --json nameWithOwner})
         comp-item $repo repositories 'Repository' space
 }
 
 fn gh-prs {
-    for (number in words{comp-json-field number gh pr list --limit 100 --json number})
+    for (number in *_{comp-json-field number gh pr list --limit 100 --json number})
         comp-item $number pull-requests 'Open pull request' space
 }
 
 fn gh-issues {
-    for (number in words{comp-json-field number gh issue list --limit 100 --json number})
+    for (number in *_{comp-json-field number gh issue list --limit 100 --json number})
         comp-item $number issues 'Open issue' space
 }
 
 fn gh-runs {
-    for (number in words{comp-json-field databaseId gh run list --limit 100 --json databaseId})
+    for (number in *_{comp-json-field databaseId gh run list --limit 100 --json databaseId})
         comp-item $number workflow-runs 'Workflow run' space
 }
 
 fn gh-workflows {
-    for (name in words{comp-json-field name gh workflow list --limit 100 --json name})
+    for (name in *_{comp-json-field name gh workflow list --limit 100 --json name})
         comp-item $name workflows 'Workflow' space
 }
 
 fn gh-releases {
-    for (tag in words{comp-json-field tagName gh release list --limit 100 --json tagName})
+    for (tag in *_{comp-json-field tagName gh release list --limit 100 --json tagName})
         comp-item $tag releases 'Release tag' space
 }
 

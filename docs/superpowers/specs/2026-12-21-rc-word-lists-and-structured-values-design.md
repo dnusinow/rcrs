@@ -991,7 +991,7 @@ rcrs: | flattened a structured value and tried to execute 'file1': command not f
 
 Tailor the hint to the originating expression where possible. For `read json settings.json | wc -l`, suggest `read json settings.json |> to json | wc -l` for a document or `printf '%s\n' *_{read json settings.json} | wc -l` for line-oriented words. These use the existing language primitives. The `printf` idiom writes a newline for each word in a nonempty list, including words containing whitespace; embedded newlines add further lines.
 
-**Execution implication.** A structured result at this boundary supplies executable command arguments even when its contents originate in an external file. If its first projected word names a valid command, the command runs normally. A failed-lookup diagnostic cannot prevent successful invocation of an unintended command. Scripts that intend to transfer data from readers must explicitly consume the value using `to FORMAT`, `|>` with an appropriate consumer, or pass the result as arguments to a named command. Document this consequence prominently for users and agent tooling. The [planned linter](../../specs/language-server.md#planned-linting) will warn about this implicit execution where it can establish that a structured value enters a byte pipe. Decoding alone and data-pipe forwarding preserve values.
+**Execution implication.** A structured result at this boundary supplies executable command arguments even when its contents originate in an external file. If its first projected word names a valid command, the command runs normally. A failed-lookup diagnostic cannot prevent successful invocation of an unintended command. Scripts that intend to transfer data from readers must explicitly consume the value using `to FORMAT`, `|>` with an appropriate consumer, or pass the result as arguments to a named command. Document this consequence prominently for users and agent tooling. The [shared analyzer](../../specs/language-server.md#advisory-diagnostics) warns about this implicit execution where it can establish that a structured value enters a byte pipe. Decoding alone and data-pipe forwarding preserve values.
 
 **Explicit encoding.** Replace `emit [FORMAT] VALUE` with `to FORMAT VALUE`. For example, `to json $v | jq .name` explicitly writes JSON to stdout, and `to rcrs $v > settings.rcrsdata` explicitly writes a native data document. Require a format when writing a document. Keep `encode FORMAT VALUE`, which produces a string value for use in structured expressions. Preserve explicit access to pretty native serialization; settle its option syntax during the operation-interface review.
 
@@ -1058,13 +1058,10 @@ binding and the desired redirections. Keep byte streams live; do not buffer
 arbitrary stdout to determine retrospectively whether a structured result
 was returned.
 
-**Final-stage process scope.** Current rcrs forks every byte-pipeline stage
-in both dialects. The original Plan9Port rc runs the final stage in the
-parent evaluator, as shown in [`Xpipe`](https://github.com/9fans/plan9port/blob/master/src/cmd/rc/havefork.c),
-whereas Rakitzis forks the final stage too (see [`dopipe`](https://github.com/rakitzis/rc/blob/master/walk.c)).
-This is an additional classic compatibility discrepancy to validate and fix.
-For example, the current rcrs implementation leaves `x=old` after
-`x=old; true | { x=new }`, even in Plan9Port compatibility mode.
+**Final-stage process scope.** Plan9Port runs the final stage in the
+current evaluator, as shown in its [Xpipe implementation](https://github.com/9fans/plan9port/blob/master/src/cmd/rc/havefork.c).
+Rakitzis forks the final stage, as shown in its
+[dopipe implementation](https://github.com/rakitzis/rc/blob/master/walk.c).
 
 Use Plan9Port-style final-stage scope in both native dialects: evaluate
 the last byte-pipeline stage in the pipeline's current evaluator, with
@@ -1158,7 +1155,7 @@ This proposal changes a pre-release native language contract. Before making it t
 | `data emit json $v` | `to json $v` |
 | `data test PREDICATE ARG ...` | `~ *_{PREDICATE ARG ...} true` |
 | `data discard COMMAND ARG ...` | `COMMAND ARG ...` in a script; redirect an explicit data consumer for a byte sink |
-| `callback=$greet` to obtain named function `greet` | `callback={ref greet}` (proposed reference operation) |
+| `callback=$greet` to obtain named function `greet` | `callback={:ref greet}` |
 | `callback Bob` where `callback` is a callable variable | `$callback Bob` |
 | `$_v` for recursive flatten/splice | `*_{$v}` for ordinary words from arbitrary data; `$v` for ordinary rc arguments |
 | `words{get key $cfg}` | `*_{get key $cfg}` |
@@ -1202,12 +1199,20 @@ Cover both native dialects and verify the classic modes against the existing ref
 | Combined stdout and result | Nonfinal data-pipe stages route ordinary stdout to the caller or their explicit redirections while their values pass through `|>`. Only the final stage feeds an outgoing byte pipe. Verify that explicitly serialized output is isolated from earlier producer stdout and that ordinary byte stages retain live streaming, including when a structured result follows. |
 | Tooling and compatibility | Parser spans and recovery, parse-only safety, interactive multiline editing, syntax highlighting, analysis/LSP, native document format round trips, active profile migration, bundled menu/theme integration, and executable classical reference comparisons. |
 
-## Open design questions
+## Implemented interface decisions
 
-The main language contracts above are agreed. The remaining interface details are:
-
-1. **Named-function references and lambda lookup.** Confirm the proposed `ref NAME` operation, including references retaining their obtained definitions, and confirm invocation-time lookup of bare named commands within lambdas.
-2. **Special shell bindings in namespaces.** Positional parameters and `$status` follow the active invocation. Verify the precise scope and assignment rules for shell-control bindings such as `$path` and `$ifs`, including temporary assignments inside namespaces.
-3. **Pretty serialization.** Confirm the option spelling for the existing pretty native document writer under the new `to FORMAT VALUE` interface.
-
-Implementation planning should also settle the migration mechanism for existing native scripts, profiles and data documents, and verify the specified classic behavior against both pinned reference implementations. The acceptance criteria above provide targets for those checks.
+- `:ref NAME` acquires the current named definition and its namespace. It
+  retains that definition after replacement or removal. Bare commands in
+  lambdas resolve at invocation time within their definition namespace.
+- Positional and status bindings use the active invocation. Shell controls
+  such as `path` and `ifs` use the root binding. Qualified members of the
+  same name remain ordinary namespace variables. The
+  [structured value reference](../../specs/structured-values.md#namespace-handles)
+  lists the controls covered by this rule.
+- `:to --pretty rcrs VALUE` writes the indented native document format.
+  The `:read rcrs-v1` operation handles legacy passive data.
+- `--migrate-profile FILE` writes the converted preferences and surrounding
+  source to stdout. Update executable syntax in a copied profile using the
+  [migration guide](../../native-language-migration.md).
+- The [test inventory](../../../tests/README.md#native-language-candidate)
+  maps these behaviors to the native, classic, editor and release checks.

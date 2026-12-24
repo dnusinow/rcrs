@@ -23,7 +23,7 @@ const pipeline = analyze("echo hello | cat", 4);
 assert.match(pipeline.tree, /Pipe/);
 assert.match(pipeline.executionError, /classroom/);
 
-const data = analyze("emit 42 |> count", 2);
+const data = analyze("vector 42 |> count", 2);
 assert.match(data.tree, /DataPipe/);
 assert.equal(data.output, undefined);
 

@@ -119,12 +119,14 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
         expect_pty(&mut master, &mut transcript, b"RECOVERED")
     })();
 
-    drop(master);
     if exercise.is_err() {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
     let mut status = 0;
+    // Keep the controlling terminal open until the session leader exits.
+    // Closing the PTY master can deliver SIGHUP after RECOVERED is written.
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    drop(master);
     assert!(
         exercise.is_ok() && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
         "{exercise:?}, wait status {status}, transcript {}",
@@ -165,6 +167,7 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
     fn pty_session() -> io::Result<()> {
         let mut controller = Jobs::new(Some(0))?;
         let mut launch = controller.prepare_launch()?;
+        let (mut release_reader, mut read_gate) = std::os::unix::net::UnixStream::pair()?;
         for reader in [true, false] {
             let pid = unsafe { libc::fork() };
             if pid < 0 {
@@ -180,6 +183,11 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
                     unsafe {
                         libc::tcsetattr(0, libc::TCSANOW, &modes);
                         libc::write(1, c"READY\n".as_ptr().cast(), 6);
+                    }
+                    // Begin a fresh terminal read only after the controller has
+                    // resumed the pipeline in the background.
+                    read_gate.read_exact(&mut [0])?;
+                    unsafe {
                         let mut byte = 0_u8;
                         while libc::read(0, (&mut byte as *mut u8).cast(), 1) < 0 {
                             if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
@@ -208,6 +216,7 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
         }
         write_marker(b"STOPPED\n");
         controller.background(None)?;
+        release_reader.write_all(&[1])?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if controller
@@ -225,7 +234,16 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
         write_marker(b"BACKGROUND STOPPED\n");
         write_marker(b"FOREGROUND AGAIN\n");
         let result = controller.foreground(None)?;
-        if result != vec![WaitOutcome::Signaled(libc::SIGINT); 2]
+        if result.len() != 2
+            || !result.iter().all(|outcome| {
+                matches!(
+                    outcome,
+                    WaitOutcome::Signaled {
+                        signal: libc::SIGINT,
+                        ..
+                    }
+                )
+            })
             || !terminal_is_restored()?
             || controller.active_count() != 0
             || controller.stopped_count() != 0

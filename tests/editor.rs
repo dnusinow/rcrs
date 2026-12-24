@@ -228,6 +228,13 @@ fn editor_pty() -> (File, File) {
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
 
+// Fixture commands configure the shell in one edit. Keep individual key events
+// for the interaction that the test exercises.
+fn submit_setup(tty: &mut File, received: &mut Vec<u8>, source: &str) {
+    write!(tty, "\x1b[200~{source}\x1b[201~\r").unwrap();
+    wait_for_keys_prompt(tty, received);
+}
+
 fn wait_for_keys_prompt(tty: &mut File, received: &mut Vec<u8>) {
     read_until(tty, received, "\x1b[?2004l");
     read_until(tty, received, "\x1b[?2004h");
@@ -484,7 +491,6 @@ fn pty_preserves_paste_and_restores_terminal_modes() {
         read_until(&mut tty, &mut received, "Filter (1): option-b");
         tty.write_all(b"\x07").unwrap();
         tty.write_all(b"\x1b").unwrap();
-        std::thread::sleep(Duration::from_millis(70));
         read_until(&mut tty, &mut received, "ViNormal> ");
         tty.write_all(b"Hxi x").unwrap();
         tty.write_all(b"\x01\x04\r").unwrap();
@@ -796,19 +802,22 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut received = Vec::new();
         read_until(&mut tty, &mut received, "\x1b]133;P;k=i\x07");
+        // The setup command is a fixture. Submit it as one edit so that its
+        // per-character redraw cost is outside the prompt-rendering assertion.
         tty.write_all(
             concat!(
+                "\x1b[200~",
                 "fn pty-theme { badge=LIVE-ONLY; ",
-                "if (data test get preview $1) badge=PREVIEW-ONLY; ",
-                "if (! data test get preview $1) ",
+                "if (~ *_{:get preview $1} true) badge=PREVIEW-ONLY; ",
+                "if (! ~ *_{:get preview $1} true) ",
                 "/bin/sh -c 'while [ ! -f release ]; do sleep 0.01; done'; ",
-                "yield {{primary ({{text $badge}} {{kind fill glyph '-'}} ",
-                "{{kind line_break}} {{text 'dynamic> '}}) ",
-                "right ({{text RIGHT-SIDE}}) right_line 1 ",
-                "continuation ({{text 'continue> '}})}} }; ",
+                "yield {{primary: {{{{text: $badge}}, {{kind: fill, glyph: '-'}}, ",
+                "{{kind: line_break}}, {{text: 'dynamic> '}}}}, ",
+                "right: {{{{text: RIGHT-SIDE}}}}, right_line: 1, ",
+                "continuation: {{{{text: 'continue> '}}}}}} }; ",
                 "theme define pty-program (-- segment primary text value 'fallback> ' ",
                 "-- segment continuation text value 'wait> ' -- prompt pty-theme); ",
-                "theme use pty-program\r",
+                "theme use pty-program\x1b[201~\r",
             )
             .as_bytes(),
         )
@@ -817,10 +826,11 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
         read_until(&mut tty, &mut received, "fallback> ");
         tty.write_all(b"{\r").unwrap();
         read_until(&mut tty, &mut received, "wait> ");
-        tty.write_all(b"echo held-first\r").unwrap();
+        tty.write_all(b"\x1b[200~echo held-first\x1b[201~\r")
+            .unwrap();
         read_until(&mut tty, &mut received, "echo held-first");
         read_until(&mut tty, &mut received, "wait> ");
-        tty.write_all(b"echo typed-text").unwrap();
+        tty.write_all(b"\x1b[200~echo typed-text\x1b[201~").unwrap();
         read_until(&mut tty, &mut received, "typed-text");
         std::fs::write(dir.join("release"), "").unwrap();
 
@@ -1015,7 +1025,7 @@ fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
         tty.write_all(
             concat!(
                 "rcrs_keymap=vi; ",
-                "fn mode-right { yield {{right ({{text words{get mode $1}}}) right_line 1}} }; ",
+                "fn mode-right { yield {{right: {{ {{text: *_{:get mode $1} }} }}, right_line: 1}} }; ",
                 "theme define mode-test (-- segment primary mode prefix LEFT- ",
                 "-- segment primary line_break -- segment primary text value 'READY> ' ",
                 "-- segment continuation text value 'MORE> ' -- prompt mode-right); ",
@@ -1345,7 +1355,7 @@ fn picker_function_gets_the_query_and_inserts_data_without_running_it() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut received = Vec::new();
         read_until(&mut tty, &mut received, "% ");
-        tty.write_all(b"theme use rc; prompt=(keys^'> ' ''); fn suggest-args { if (~ words{get query $1} x) { /bin/sleep 1; yield ({{label 'x stale' value stale}}) }; if (~ words{get query $1} xy) { yield ({{label 'xy result' value 'a; echo INJECTED' description 'description'}}) }; yield ({{label 'initial result' value initial}}) }; bind emacs ctrl-o editor pick-provider suggest-args\r").unwrap();
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' ''); fn suggest-args { if (~ *_{:get query $1} x) { /bin/sleep 1; yield {{{{label: 'x stale', value: stale}}}} }; if (~ *_{:get query $1} xy) { yield {{{{label: 'xy result', value: 'a; echo INJECTED', description: 'description'}}}} }; yield {{{{label: 'initial result', value: initial}}}} }; bind emacs ctrl-o editor pick-provider suggest-args\r").unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
         tty.write_all(b"/usr/bin/printf '%s\\n' \x0f").unwrap();
         read_until(&mut tty, &mut received, "initial result");
@@ -1559,8 +1569,11 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
                 .env_remove("COLORTERM");
         },
         |tty, received| {
-            tty.write_all(b"theme define live-color -- style accent fg '#123456' -- role command accent -- role completion_selected accent -- segment primary text value 'keys> ' style accent; theme use live-color; bind emacs ctrl-o editor preferences\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "theme define live-color -- style accent fg '#123456' -- role command accent -- role completion_selected accent -- segment primary text value 'keys> ' style accent; theme use live-color; bind emacs ctrl-o editor preferences",
+            );
 
             tty.write_all(b"\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
@@ -1571,7 +1584,7 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
             read_until(tty, received, "\x1b[38;2;18;52;86m");
             tty.write_all(b"\x03").unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"theme context |> get color |> emit json\r")
+            tty.write_all(b"theme context |> :get color |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
 
@@ -1580,7 +1593,7 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
             read_until(tty, received, "\x1b[?2004l");
             read_until(tty, received, "\x1b[?2004h");
             read_until(tty, received, "\x1b[38;2;18;52;86mkeys> ");
-            tty.write_all(b"theme context |> get color |> emit json\r")
+            tty.write_all(b"theme context |> :get color |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try appearance.color off\r").unwrap();
@@ -1600,7 +1613,7 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
             let bytes = read_until(tty, received, "keys> ");
             assert!(!String::from_utf8_lossy(&bytes).contains("\x1b]133;A;"));
             tty.write_all(
-                b"config show system.terminal-integration |> get resolved |> emit json\r",
+                b"config show system.terminal-integration |> :get resolved |> :to json\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
@@ -1768,7 +1781,7 @@ fn external_editor_preference_applies_argv_to_the_real_editor() {
 fn picker_provider_preference_completes_function_names_and_uses_the_selection() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn zzpref-picker { yield ({{label 'preferred result' value 'from picker'}}) }; bind emacs ctrl-o editor pick-provider\r").unwrap();
+            tty.write_all(b"fn zzpref-picker { yield {{{{label: 'preferred result', value: 'from picker'}}}} }; bind emacs ctrl-o editor pick-provider\r").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try picker.provider zzpref-p\t")
                 .unwrap();
@@ -1788,9 +1801,9 @@ fn picker_provider_preference_completes_function_names_and_uses_the_selection() 
 fn cursor_help_opens_the_pipeline_segments_docs_and_preserves_the_draft() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"true | emit json riht\x1b[D\x1b[D\x1bh")
+            tty.write_all(b"true | :to json riht\x1b[D\x1b[D\x1bh")
                 .unwrap();
-            read_until(tty, received, "Usage  emit");
+            read_until(tty, received, "Usage  :to");
             tty.write_all(b"q").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"g\r").unwrap();
@@ -1943,8 +1956,11 @@ fn alternative_menu_examples_work_in_the_editor() {
 fn menu_frontend_renders_completion_and_editor_actions() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn ui-ribbon { yield {{rows (({{text 'RIBBON '}} {{text words{get context $1}}} {{text ' '}} {{text words{get query $1}}}))}} }; menu define ribbon {{offer query render ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn ui-ribbon { yield {{rows: {{ {{ {{text: 'RIBBON '}}, {{text: *_{:get context $1} }}, {{text: ' '}}, {{text: *_{:get query $1} }} }} }} }} }; menu define ribbon {{offer: query, render: ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "RIBBON completion.argument");
             tty.write_all(b"only").unwrap();
@@ -1964,8 +1980,11 @@ fn menu_frontend_renders_completion_and_editor_actions() {
 fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn ribbon-key { if (~ words{get (event name) '' $1} cancel && ! ~ words{get query $1} '') yield {{action set-query query ''}}; yield {{action default}} }; fn ribbon-choice { yield {{action accept id c1}} }; menu define ribbon {{offer query update ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn ribbon-key { if (~ *_{:get {{event, name}} '' $1} cancel && ! ~ *_{:get query $1} '') yield {{action: set-query, query: ''}}; yield {{action: default}} }; fn ribbon-choice { yield {{action: accept, id: c1}} }; menu define ribbon {{offer: query, update: ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "Filter (2)");
             tty.write_all(b"east").unwrap();
@@ -1987,8 +2006,11 @@ fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
 fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn stop-enter { if (~ words{get (event name) '' $1} accept) yield {{action stay}}; yield {{action default}} }; fn show-note { yield {{c0 'ROW-NOTE'}} }; menu define ribbon {{offer query update stop-enter annotate show-note}}; menu use completion ribbon; complete static echo -- program-east\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn stop-enter { if (~ *_{:get {{event, name}} '' $1} accept) yield {{action: stay}}; yield {{action: default}} }; fn show-note { yield {{c0: 'ROW-NOTE'}} }; menu define ribbon {{offer: query, update: stop-enter, annotate: show-note}}; menu use completion ribbon; complete static echo -- program-east",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "ROW-NOTE");
             tty.write_all(b"\r\x07\r").unwrap();
@@ -2002,8 +2024,11 @@ fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
 fn menu_frontend_accept_from_loading_is_consumed() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn slow-match { sleep 0.04; yield (c1) }; fn menu-default { yield {{action default}} }; menu define ribbon {{offer query update menu-default match slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn slow-match { sleep 0.15; yield {{c1}} }; fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default, match: slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t\x14").unwrap();
             read_until(tty, received, "Filter (1)");
             tty.write_all(b"\x07").unwrap();
@@ -2019,8 +2044,11 @@ fn menu_frontend_accept_from_loading_is_consumed() {
 fn menu_frontend_replay_uses_the_original_key() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn menu-default { yield {{action default}} }; menu define ribbon {{offer query update menu-default}}; menu bind ribbon ctrl-t replay; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default}}; menu bind ribbon ctrl-t replay; menu use completion ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "Filter (2)");
             tty.write_all(b"w\x14x").unwrap();
@@ -2055,7 +2083,7 @@ fn menu_frontend_foreground_stop_resume_and_interrupt_restore_the_terminal() {
         true,
         |tty, received| {
             let helper = std::env::current_exe().unwrap();
-            write!(tty, "fn foreground-check {{ RCRS_TEST_MENU_FOREGROUND=1 '{}' --exact menu_foreground_fixture --nocapture >[1=2]; yield {{{{action accept id c1}}}} }}; menu define ribbon {{{{offer query}}}}; menu bind ribbon ctrl-t foreground foreground-check; menu use completion ribbon; complete static echo -- program-east program-west\r",helper.to_string_lossy().replace('\'', "''")).unwrap();
+            write!(tty, "fn foreground-check {{ RCRS_TEST_MENU_FOREGROUND=1 '{}' --exact menu_foreground_fixture --nocapture >[1=2]; yield {{{{action: accept, id: c1}}}} }}; menu define ribbon {{{{offer: query}}}}; menu bind ribbon ctrl-t foreground foreground-check; menu use completion ribbon; complete static echo -- program-east program-west\r",helper.to_string_lossy().replace('\'', "''")).unwrap();
             wait_for_keys_prompt(tty, received);
 
             tty.write_all(b"echo program\t\x14").unwrap();
@@ -2108,8 +2136,11 @@ fn menu_frontend_foreground_stop_resume_and_interrupt_restore_the_terminal() {
 fn menu_frontend_timeout_falls_back_to_stock_once() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn slow-render { sleep 1; yield {{rows (({{text 'STALE-MENU-RENDER'}}))}} }; menu define ribbon {{offer query render slow-render}}; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn slow-render { sleep 1; yield {{rows: {{ {{ {{text: 'STALE-MENU-RENDER'}} }} }} }} }; menu define ribbon {{offer: query, render: slow-render}}; menu use completion ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "timed out");
             read_until(tty, received, "Filter (2)");
@@ -2184,8 +2215,11 @@ fn command_picker_shows_current_bindings_and_hides_replaced_shortcuts() {
 fn describe_key_inspects_a_chord_and_completion_fallback_without_running_commands() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"touched=no; fn observed { touched=yes; echo unexpected }; bind emacs ctrl-v observed; bind emacs ctrl-o editor describe-key; bind completion ctrl-o editor describe-key; bind chord emacs 'k j' observed; complete static echo -- alpha omega\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "touched=no; fn observed { touched=yes; echo unexpected }; bind emacs ctrl-v observed; bind emacs ctrl-o editor describe-key; bind completion ctrl-o editor describe-key; bind chord emacs 'k j' observed; complete static echo -- alpha omega",
+            );
 
             tty.write_all(b"echo draft\x0f").unwrap();
             read_until(tty, received, "Describe key (emacs)");
@@ -2661,7 +2695,7 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
         b.expect("keys> ");
         a.command("config reset environment.PREFS_GENERIC_CREATED", None);
         b.command(
-            "config show environment.PREFS_GENERIC_CREATED |> get effective |> emit json",
+            "config show environment.PREFS_GENERIC_CREATED |> :get effective |> :to json",
             Some("{\"inherit\":true}\r\n"),
         );
     });
@@ -2675,9 +2709,11 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
 fn programmable_preference_value_picker_returns_a_preview_before_apply() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn value-ui { yield {{rows (({{text 'VALUE PICKER '}} {{text words{get context $1}}}))}} }; fn value-choose { yield {{action accept id c1}} }; menu define value-ui {{offer query render value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences\r")
-                .unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: *_{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences",
+            );
 
             tty.write_all(b"\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
@@ -2706,7 +2742,7 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
                 }
                 tty.write_all(b"\x03").unwrap();
                 wait_for_keys_prompt(tty, received);
-                tty.write_all(b"config show history.private |> get effective |> emit json\r")
+                tty.write_all(b"config show history.private |> :get effective |> :to json\r")
                     .unwrap();
                 wait_for_keys_prompt(tty, received);
             }
@@ -2719,8 +2755,11 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
 fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draft() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn sample-render { if (data test get preview $1) { yield {{rows (({{text 'SAMPLE FRONTEND '}} {{text words{get context $1}}}))}} }; yield {{rows (({{text 'LIVE FRONTEND'}}))}} }; menu define zzpreview {{offer query render sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn sample-render { if (~ *_{:get preview $1} true) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: *_{:get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences",
+            );
             tty.write_all(b"echo original draft\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
             tty.write_all(b"/menu.route.completion.git.branch\r")
@@ -2743,7 +2782,7 @@ fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draf
             tty.write_all(b"\r").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(
-                b"config show menu.route.completion.git.branch |> get frontend |> emit json\r",
+                b"config show menu.route.completion.git.branch |> :get frontend |> :to json\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
@@ -2756,7 +2795,7 @@ fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draf
 fn failing_preference_value_frontend_returns_to_stock_search() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"menu define unavailable {{offer query render missing-render}}; menu use picker.preferences.enum unavailable; bind emacs ctrl-o editor preferences\r").unwrap();
+            tty.write_all(b"menu define unavailable {{offer: query, render: missing-render}}; menu use picker.preferences.enum unavailable; bind emacs ctrl-o editor preferences\r").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
@@ -2770,7 +2809,7 @@ fn failing_preference_value_frontend_returns_to_stock_search() {
             read_until(tty, received, "Applied · This terminal");
             tty.write_all(b"\x03").unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show history.private |> get effective |> emit json\r")
+            tty.write_all(b"config show history.private |> :get effective |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
         },
@@ -2799,13 +2838,13 @@ fn preference_value_completion_includes_registered_themes_and_typed_choices() {
             tty.write_all(b"config try appearance.theme zzpr\t\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show appearance.theme |> get effective |> emit json\r")
+            tty.write_all(b"config show appearance.theme |> :get effective |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try completion.matching sm\t\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show completion.matching |> get effective |> emit json\r")
+            tty.write_all(b"config show completion.matching |> :get effective |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"config try history.private f\t\r").unwrap();
@@ -2822,26 +2861,26 @@ fn config_apply_validates_and_applies_a_dictionary_in_the_parent_shell() {
     with_keys_prompt(
         |tty, received| {
             tty.write_all(
-                b"config apply --local {{'completion.matching' smart 'history.private' true}}\r",
+                b"config apply --local {{'completion.matching': smart, 'history.private': true}}\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show completion.matching |> get effective |> emit json\r")
+            tty.write_all(b"config show completion.matching |> :get effective |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"echo $rcrs_history_private\r").unwrap();
             wait_for_keys_prompt(tty, received);
 
-            tty.write_all(b"config apply --local {{'history.private' false 'editor.chord-timeout' invalid}}\r").unwrap();
+            tty.write_all(b"config apply --local {{'history.private': false, 'editor.chord-timeout': invalid}}\r").unwrap();
             read_until(tty, received, "expects a positive integer");
             read_until(tty, received, "keys> ");
             tty.write_all(b"echo $rcrs_history_private\r").unwrap();
             wait_for_keys_prompt(tty, received);
 
-            tty.write_all(b"parse json '{\"history.private\":null}' |> config apply --local\r")
+            tty.write_all(b":parse json '{\"history.private\":null}' |> config apply --local\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
-            tty.write_all(b"config show history.private |> get effective |> emit json\r")
+            tty.write_all(b"config show history.private |> :get effective |> :to json\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
         },
@@ -2854,7 +2893,7 @@ fn config_completes_discovered_menu_routes_and_frontend_values() {
     with_keys_prompt(
         |tty, received| {
             tty.write_all(
-                b"menu define zzroute {{offer query}}; menu use completion.custom zzroute\r",
+                b"menu define zzroute {{offer: query}}; menu use completion.custom zzroute\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
@@ -2863,7 +2902,7 @@ fn config_completes_discovered_menu_routes_and_frontend_values() {
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(
-                b"config show menu.route.completion.custom |> get frontend |> emit json\r",
+                b"config show menu.route.completion.custom |> :get frontend |> :to json\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
@@ -2872,7 +2911,7 @@ fn config_completes_discovered_menu_routes_and_frontend_values() {
                 .unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(
-                b"config show menu.route.completion.custom |> get frontend |> emit json\r",
+                b"config show menu.route.completion.custom |> :get frontend |> :to json\r",
             )
             .unwrap();
             wait_for_keys_prompt(tty, received);
@@ -2945,5 +2984,134 @@ fn tutorial_runs_at_the_foreground_prompt_and_returns_to_the_editor() {
         let _ = child.kill();
         let _ = child.wait();
         std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn parent_pipeline_restores_descriptors_and_jobs() {
+    use std::os::unix::process::CommandExt;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let (mut tty, slave) = editor_pty();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+        command
+            .args(["--dialect", dialect, "--structured-data", "-p", "-i"])
+            .env("NO_COLOR", "1")
+            .env("RCRS_TERMINAL_INTEGRATION", "0")
+            .env("RCRS_HISTORY_PERSIST", "0")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let shell_group = child.id() as i32;
+        let mut job_group = shell_group;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut received = Vec::new();
+            read_until(&mut tty, &mut received, "\x1b[?2004h");
+            tty.write_all(b"theme use rc; prompt=('pipe-test> ' '')\r")
+                .unwrap();
+            read_until(&mut tty, &mut received, "pipe-test> ");
+
+            let group = |tty: &File| unsafe { libc::tcgetpgrp(tty.as_raw_fd()) };
+            let assert_editor = |tty: &mut File, received: &mut Vec<u8>| {
+                let output = read_until(tty, received, "\x1b[?2004h");
+                assert!(!String::from_utf8_lossy(&output).contains("\r\nnever-"));
+                read_until(tty, received, "pipe-test> ");
+                assert_eq!(group(tty), shell_group);
+            };
+            tty.write_all(b"true | { marker=loop-live; whatis marker; while (true) { true } }; echo never-loop\r").unwrap();
+            read_until(&mut tty, &mut received, "\x1b[?2004lmarker=loop-live\r\n");
+            job_group = group(&tty);
+            assert_ne!(job_group, shell_group);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(-job_group, 0) }, -1);
+
+            tty.write_all(b"/bin/sh -c 'trap \"\" INT; printf \"blocked-%s\\n\" read >&2; exec /bin/sleep 20' | :read json -\r")
+                .unwrap();
+            read_until(&mut tty, &mut received, "\x1b[?2004lblocked-read\r\n");
+            job_group = group(&tty);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(-job_group, 0) }, -1);
+
+            tty.write_all(b"fn again { yield {{again}} }; fn begin { printf 'applying-%s\\n' recursively >[1=2]; yield {{again}} }; begin | /bin/cat; echo never-application\r").unwrap();
+            read_until(
+                &mut tty,
+                &mut received,
+                "\x1b[?2004lapplying-recursively\r\n",
+            );
+            job_group = group(&tty);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+
+            tty.write_all(b"/bin/sh -c 'printf \"tty-%s\\n\" ready >&2; exec /bin/cat' | { :read json - |> :to json }\r")
+                .unwrap();
+            read_until(&mut tty, &mut received, "\x1b[?2004ltty-ready\r\n");
+            job_group = group(&tty);
+            tty.write_all(b"{\"terminal\":true}\n\x04").unwrap();
+            read_until(
+                &mut tty,
+                &mut received,
+                "{\"terminal\":true}\r\n\x1b[?2004h",
+            );
+            read_until(&mut tty, &mut received, "pipe-test> ");
+            assert_eq!(group(&tty), shell_group);
+
+            let external = |tty: &mut File, received: &mut Vec<u8>| {
+                tty.write_all(b"true | /bin/sh -c 'printf \"stage-%s:%s\\n\" right $$; exec /bin/sleep 20' || echo never-right\r").unwrap();
+                read_until(tty, received, "\x1b[?2004lstage-right:");
+                let line = read_until(tty, received, "\r\n");
+                String::from_utf8_lossy(&line)
+                    .trim()
+                    .parse::<i32>()
+                    .unwrap()
+            };
+            let pid = external(&mut tty, &mut received);
+            job_group = group(&tty);
+            assert_eq!(unsafe { libc::getpgid(pid) }, job_group);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+
+            let pid = external(&mut tty, &mut received);
+            job_group = group(&tty);
+            tty.write_all(b"\x1a").unwrap();
+            assert_editor(&mut tty, &mut received);
+            tty.write_all(b"jobs\r").unwrap();
+            read_until(&mut tty, &mut received, "Stopped");
+            read_until(&mut tty, &mut received, "pipe-test> ");
+            tty.write_all(b"fg\r").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while group(&tty) != job_group {
+                assert!(Instant::now() < deadline, "fg did not resume the pipeline");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+
+            tty.write_all(b"echo pipeline-recovered; exit 0\r").unwrap();
+            let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+            assert!(status.success(), "{status:?}");
+        }));
+        if let Err(error) = result {
+            if job_group > 0 && job_group != shell_group {
+                unsafe { libc::kill(-job_group, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            std::panic::resume_unwind(error);
+        }
     }
 }

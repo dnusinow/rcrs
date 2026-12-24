@@ -6,6 +6,14 @@
 # or the fallback when there is no inherited setting. Uncomment what you
 # want to change. See the last section for environment settings read at launch.
 
+# Preferences saved by config set or the preferences browser use a passive
+# versioned data block. To edit those settings by hand, use this syntax.
+# config preferences {{
+#     version: 2,
+#     editor.keymap: emacs,
+#     history.private: false,
+# }}
+
 # Prompt and appearance
 
 # Workbench is the default prompt in rcrs mode. Classic --rc-compat uses rc.

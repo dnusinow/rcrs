@@ -95,15 +95,12 @@ impl Capture {
         status_words: &[OsString],
         context: Value,
     ) -> io::Result<Self> {
-        let mut capture =
-            Self::spawn(shell, shell.status(), status_words, true, |shell, write| {
-                let result = shell
-                    .run_pinned_function(function, name.as_bytes(), vec![Argument::Value(context)])
-                    .map_err(|error| error.to_string());
-                i32::from(wire::write_reply(File::from(write), result).is_err())
-            })?;
-        capture.deadline = Instant::now() + Duration::from_millis(100);
-        Ok(capture)
+        Self::spawn(shell, shell.status(), status_words, true, |shell, write| {
+            let result = shell
+                .run_pinned_function(function, name.as_bytes(), vec![Argument::Value(context)])
+                .map_err(|error| error.to_string());
+            i32::from(wire::write_reply(File::from(write), result).is_err())
+        })
     }
 
     pub fn poll_prompt(&mut self) -> Option<io::Result<Value>> {

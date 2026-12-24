@@ -1,7 +1,7 @@
 mod environment;
 mod eval;
 mod format;
-mod process;
+pub(crate) mod process;
 pub mod syntax;
 
 pub use eval::{Argument, PinnedFunction, Shell};
@@ -23,6 +23,13 @@ pub struct Error {
     incomplete: bool,
     substitution_failure: Option<process::Outcome>,
     syntax_context: Option<(usize, String)>,
+    runtime_failure: Option<RuntimeFailure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeFailure {
+    Generic,
+    Propagate,
 }
 
 impl Error {
@@ -45,6 +52,7 @@ impl Error {
             incomplete: false,
             substitution_failure: None,
             syntax_context: None,
+            runtime_failure: None,
         }
     }
 
@@ -57,6 +65,22 @@ impl Error {
     fn substitution_failure(outcome: process::Outcome, message: impl Into<String>) -> Self {
         let mut error = Self::eval(message);
         error.substitution_failure = Some(outcome);
+        error
+    }
+
+    fn runtime(message: impl Into<String>) -> Self {
+        Self::runtime_at(0..0, message)
+    }
+
+    fn runtime_at(span: Range<usize>, message: impl Into<String>) -> Self {
+        let mut error = Self::new(span, message);
+        error.runtime_failure = Some(RuntimeFailure::Generic);
+        error
+    }
+
+    fn failed_command() -> Self {
+        let mut error = Self::eval("data call failed");
+        error.runtime_failure = Some(RuntimeFailure::Propagate);
         error
     }
 

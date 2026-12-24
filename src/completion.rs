@@ -121,7 +121,6 @@ pub fn context_with_mode(
     };
     let mut pending_redirect = false;
     let mut variable_at = None;
-    let mut escaped_variable = false;
     let mut assignment = false;
     let mut last_end = 0;
     let mut index = 0;
@@ -162,10 +161,6 @@ pub fn context_with_mode(
                     ctx.quoted = tokens[begin..=index].iter().any(|token| {
                         matches!(token.kind, TokenKind::Word(_, true)) && token.span.start <= cursor
                     });
-                    if ctx.position == Position::Variable && escaped_variable && !ctx.quoted {
-                        let pairs = ctx.prefix.bytes().take_while(|&byte| byte == b'_').count() / 2;
-                        ctx.prefix.drain(..pairs);
-                    }
                     return Some(ctx);
                 }
                 if pending_redirect || assignment {
@@ -234,9 +229,8 @@ pub fn context_with_mode(
                     return None;
                 }
             }
-            TokenKind::Op(op @ (Op::Var | Op::Join | Op::Count | Op::Flatten)) => {
+            TokenKind::Op(Op::Var | Op::Join | Op::Count) => {
                 variable_at = Some(token.span.end);
-                escaped_variable = structured && matches!(op, Op::Var | Op::Flatten);
             }
             _ => {}
         }
@@ -290,8 +284,7 @@ pub fn picker_replacement(
     let word_part = |token: &Token| {
         matches!(
             token.kind,
-            TokenKind::Word(..)
-                | TokenKind::Op(Op::Concat | Op::Var | Op::Join | Op::Count | Op::Flatten)
+            TokenKind::Word(..) | TokenKind::Op(Op::Concat | Op::Var | Op::Join | Op::Count)
         ) || token.kind == TokenKind::Op(Op::Match)
             && context_with_mode(
                 &source[..token.span.start],
@@ -766,9 +759,7 @@ fn quote_candidate(value: &str, position: Position, home_path: bool) -> String {
             format!("~/{}", quote(suffix))
         };
     }
-    if position == Position::Variable
-        && (value.starts_with('_') || !value.bytes().all(crate::core::syntax::var_byte))
-    {
+    if position == Position::Variable && !value.bytes().all(crate::core::syntax::var_byte) {
         format!("'{}'", value.replace('\'', "''"))
     } else {
         quote(value)

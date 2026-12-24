@@ -65,7 +65,7 @@ navigation and editor features, including home paths and the directory stack.
 - Add [command bindings and searchable help](keymaps.md). Let rc functions
   invoke named editor actions and let bound commands use ordinary shell
   job control. Follow with editing the current draft in an external editor.
-- Add [static linting](language-server.md#planned-linting) to the shared
+- Extend [static linting](language-server.md#advisory-diagnostics) to the shared
   analysis library, language server, and batch analysis command for editors,
   CI, and agents. Start with the implicit execution of structured values at
   Unix byte-pipe boundaries as the revised native language is implemented.

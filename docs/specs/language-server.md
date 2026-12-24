@@ -96,7 +96,7 @@ can describe topics unavailable under the selected compatibility mode.
 
 Useful early completions include an editor action after `bind emacs KEY
 editor`, a function name in command position, and the `rcrs` and `json`
-format names after `emit`. Use the parser's replacement spans and quote
+format names after `to`, `encode`, `read`, and `parse`. Use the parser's replacement spans and quote
 state. Leave inference for dynamic list elements and dictionary keys to a
 later milestone. Known usage such as `get PATH VALUE`, including the
 implicit incoming value in `|>` stages, belongs in hover and later signature
@@ -136,25 +136,28 @@ help.
 
 [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
-## Planned linting
+## Advisory diagnostics
 
-Extend the shared analysis library with a rule-based linter, using existing
-parser spans and control-flow information where possible. Expose advisory
-diagnostics through `rcrs --analyze FILE` and `rcrs --lsp` so agents, CI,
-and editors receive the same findings. Preserve each diagnostic's severity
-when translating to the LSP representation. Keep `--check` parse-only.
-Give each rule a stable code, a documented rationale, and an actionable
-message. Plan a way to suppress a deliberate use and to select warning
-severity in automated checks. Analysis must remain side-effect-free.
+The shared analyzer reports these native-mode advisories in
+`rcrs --analyze FILE` and the language server. `--check` remains parse-only.
+Batch analysis returns a nonzero status for errors. It reports advisories
+in the JSON output for consumers that want to apply their own thresholds.
 
-The first security rule should accompany the proposed [native byte-pipe
+| Code | Severity | Trigger |
+| --- | --- | --- |
+| `structured-command-application` | Warning | A recognizable structured value enters a stdout pipe or redirection as command words. |
+| `structured-boolean-as-status` | Warning | A recognizable boolean result appears in a status-only condition. |
+| `unused-structured-result` | Information | A recognizable value-only command result is discarded. |
+
+Analysis uses literal and straight-line facts. It does not evaluate source,
+read its data inputs, or resolve unknown dynamic callables.
+
+The command-application warning follows the [native byte-pipe
 behavior](../superpowers/specs/2026-12-21-rc-word-lists-and-structured-values-design.md#handoff-to-unix-byte-pipes-rc-06).
 Report a warning when a structured value can enter `|` or an ordinary stdout
 redirection in command position, causing the first recursively flattened word
-to select the command. Start with statically recognizable structured producers
-and literal structured bindings, including qualified `rcrs` library names and
-their imported aliases, and extend to data flow through variables and
-functions as useful.
+to select the command. The rule covers recognizable structured producers, literal bindings,
+qualified library names, and directly imported library aliases.
 Make the risk especially clear for values read or parsed from external input.
 
 ```rc
@@ -171,7 +174,7 @@ that implement the revised structured-value semantics. When type or command
 resolution is unknown, communicate the uncertainty; the absence of a warning
 is insufficient to establish that an input cannot lead to command execution.
 
-Add an advisory rule for suspicious unused structured results from operations
+The unused-result and boolean rules apply to operations
 with known value-only behavior, and for boolean values in status-only
 conditions. A deliberate discard or a call for its ordinary side effects is
 valid. Prefer precise findings over warnings on every structured call.

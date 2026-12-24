@@ -186,3 +186,393 @@ fn directory_stack_shares_cd_resolution_and_survives_failed_changes() {
     );
     assert!(String::from_utf8_lossy(&result.stderr).contains("popd"));
 }
+
+#[test]
+fn writable_status_controls_branching() {
+    for (dialect, name, success) in [
+        (Dialect::Plan9Port, "plan9port", "''"),
+        (Dialect::Rakitzis, "rakitzis", "0"),
+    ] {
+        for native in [false, true] {
+            if dialect == Dialect::Rakitzis && !native {
+                continue;
+            }
+            let mut shell = Shell::new(dialect, "rcrs".into(), vec![]);
+            shell.set_structured_data(native);
+            assert_eq!(shell.run(b"status=4 && printf wrong").unwrap(), 4);
+            assert_eq!(shell.variable(b"status").unwrap(), ["4"]);
+            assert_eq!(shell.run(b"ordinary=value").unwrap(), 4);
+            assert_eq!(shell.run(b"status=1 true").unwrap(), 4);
+            assert_eq!(shell.variable(b"status").unwrap(), ["4"]);
+            let source = format!("status=4 && printf wrong; status={success} && printf ok");
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args([
+                    "--dialect",
+                    name,
+                    if native {
+                        "--structured-data"
+                    } else {
+                        "--rc-compat"
+                    },
+                    "-c",
+                    &source,
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{name}: {output:?}");
+            assert_eq!(output.stdout, b"ok");
+        }
+    }
+}
+
+#[test]
+fn classic_rakitzis_status_assignment_is_ignored() {
+    let mut shell = Shell::new(Dialect::Rakitzis, "rcrs".into(), vec![]);
+    assert_eq!(shell.run(b"status=4").unwrap(), 0);
+    assert_eq!(shell.variable(b"status").unwrap(), ["0"]);
+    assert_eq!(shell.run(b"false; status=0").unwrap(), 1);
+    assert_eq!(shell.variable(b"status").unwrap(), ["1"]);
+    assert_eq!(shell.run(b"status=4 true").unwrap(), 0);
+    assert_eq!(shell.variable(b"status").unwrap(), ["0"]);
+}
+
+#[test]
+fn status_preserves_dialect_pipeline_and_signal_encodings() {
+    for (dialect, name, pipeline, signal, code) in [
+        (
+            Dialect::Plan9Port,
+            "plan9port",
+            vec!["3|4"],
+            "signal: kill",
+            3,
+        ),
+        (Dialect::Rakitzis, "rakitzis", vec!["3", "4"], "sigterm", 1),
+    ] {
+        for native in [false, true] {
+            let mut shell = Shell::new(dialect, "rcrs".into(), vec![]);
+            shell.set_structured_data(native);
+            assert_eq!(
+                shell
+                    .run(b"/bin/sh -c 'exit 3' | /bin/sh -c 'exit 4'")
+                    .unwrap(),
+                code
+            );
+            assert_eq!(shell.variable(b"status").unwrap(), pipeline);
+            if native || dialect == Dialect::Rakitzis {
+                shell
+                    .run(b"fn f { /bin/sh -c 'exit 3' | /bin/sh -c 'exit 4'; return $status }")
+                    .unwrap();
+                assert_eq!(shell.run(b"f").unwrap(), code);
+                assert_eq!(shell.variable(b"status").unwrap(), pipeline);
+            }
+            assert_eq!(shell.run(b"/bin/sh -c 'kill -TERM $$'").unwrap(), 1);
+            assert_eq!(shell.variable(b"status").unwrap(), [signal]);
+            for source in [
+                "/bin/sh -c 'exit 3' | /bin/sh -c 'exit 4'; exit $status",
+                "/bin/sh -c 'exit 3' | /bin/sh -c 'exit 4'; exit",
+            ] {
+                let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                    .args([
+                        "--dialect",
+                        name,
+                        if native {
+                            "--structured-data"
+                        } else {
+                            "--rc-compat"
+                        },
+                        "-c",
+                        source,
+                    ])
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(code), "{output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plan9port_accepts_its_classic_status_strings() {
+    for native in [false, true] {
+        let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), vec![]);
+        shell.set_structured_data(native);
+        for (word, code) in [
+            ("0|0", 0),
+            ("foo", 1),
+            ("|4", 1),
+            ("03x", 3),
+            ("3|4", 3),
+            ("00", 0),
+        ] {
+            assert_eq!(
+                shell.run(format!("status='{}'", word).as_bytes()).unwrap(),
+                code
+            );
+            assert_eq!(shell.variable(b"status").unwrap(), [word]);
+        }
+    }
+}
+
+#[test]
+fn temporary_status_preserves_nonlocal_control_flow() {
+    for dialect in ["plan9port", "rakitzis"] {
+        for native in [false, true] {
+            if !native && dialect == "rakitzis" {
+                continue;
+            }
+            let run = |source: &str, flags: &[&str]| {
+                std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                    .args([
+                        "--dialect",
+                        dialect,
+                        if native {
+                            "--structured-data"
+                        } else {
+                            "--rc-compat"
+                        },
+                    ])
+                    .args(flags)
+                    .args(["-c", source])
+                    .output()
+                    .unwrap()
+            };
+            let exited = run("status=0 exit 7", &[]);
+            assert_eq!(
+                exited.status.code(),
+                Some(7),
+                "{dialect}, {native}: {exited:?}"
+            );
+            let exited = run("status=0 /usr/bin/false; printf wrong", &["-e"]);
+            assert_eq!(exited.status.code(), Some(1), "{exited:?}");
+            assert!(exited.stdout.is_empty());
+            if native {
+                let exited = run("status=0 :parse json bad; printf wrong", &["-e"]);
+                assert_eq!(exited.status.code(), Some(1), "{exited:?}");
+                assert!(exited.stdout.is_empty());
+                let returned = run("fn f { status=0 return 7 }; f || printf recovered", &[]);
+                assert!(returned.status.success(), "{returned:?}");
+                assert_eq!(returned.stdout, b"recovered");
+                let yielded = run("fn f {status=0 yield value}; status=4; f |> :to json", &[]);
+                assert!(yielded.status.success(), "{yielded:?}");
+                assert_eq!(yielded.stdout, b"\"value\"\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn classic_rakitzis_status_truth_uses_raw_wait_status() {
+    let run = |source: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--dialect", "rakitzis", "--rc-compat", "-c", source])
+            .output()
+            .unwrap()
+    };
+    for (word, code, diagnostic) in [
+        ("''", 0, false),
+        ("+3", 1, true),
+        ("-1", 1, true),
+        ("2147483648", 1, true),
+        ("18446744073709551615", 1, true),
+        ("4294967296", 0, false),
+        ("+core", 0, false),
+        ("256", 0, false),
+    ] {
+        let output = run(&format!("exit {word}"));
+        assert_eq!(output.status.code(), Some(code), "{word}: {output:?}");
+        assert_eq!(!output.stderr.is_empty(), diagnostic, "{word}: {output:?}");
+    }
+    for (word, success, visible) in [
+        ("256", false, "0"),
+        ("+core", false, "0"),
+        ("16777216", true, "0"),
+        ("4294967296", true, "0"),
+        ("''", true, "0"),
+        ("257", false, "1"),
+    ] {
+        let output = run(&format!(
+            "fn f {{return {word}}}; f && printf yes; printf '<%s>' $status"
+        ));
+        let expected = if success {
+            "yes<0>".to_owned()
+        } else {
+            format!("<{visible}>")
+        };
+        assert_eq!(output.stdout, expected.as_bytes(), "{word}: {output:?}");
+        let output = run(&format!(
+            "fn f {{return {word}}}; f || printf no; printf '<%s>' $status"
+        ));
+        let expected = if success {
+            format!("<{visible}>")
+        } else {
+            "no<0>".to_owned()
+        };
+        // printf resets $status when the right-hand command is selected.
+        assert_eq!(output.stdout, expected.as_bytes(), "{word}: {output:?}");
+    }
+}
+
+#[test]
+fn native_rakitzis_status_preserves_full_numeric_value() {
+    let mut shell = Shell::new(Dialect::Rakitzis, "rcrs".into(), vec![]);
+    shell.set_structured_data(true);
+    assert_eq!(shell.run(b"status='' && true").unwrap(), 0);
+    assert_eq!(shell.variable(b"status").unwrap(), ["0"]);
+    assert_eq!(shell.run(b"status=256 && printf wrong").unwrap(), 256);
+    assert_eq!(shell.variable(b"status").unwrap(), ["256"]);
+    assert_eq!(shell.run(b"status=(0 256) && printf wrong").unwrap(), 1);
+    assert_eq!(shell.variable(b"status").unwrap(), ["0", "256"]);
+    shell.run(b"fn f {return 256}").unwrap();
+    assert_eq!(shell.run(b"f && printf wrong").unwrap(), 256);
+    assert_eq!(shell.run(b"f || true").unwrap(), 0);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect",
+            "rakitzis",
+            "--structured-data",
+            "-c",
+            "status=256",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}"); // ABI low byte is zero.
+}
+
+#[test]
+fn adjacent_argument_groups_are_native_chains_only() {
+    for dialect in ["plan9port", "rakitzis"] {
+        for mode in ["--structured-data", "--rc-compat"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args(["--dialect", dialect, mode, "-c", "x=(a b); /bin/echo $x(1)(1); /bin/echo $x(2) (1); /bin/echo ordinary,word (1,2)"])
+                .output().unwrap();
+            assert!(output.status.success(), "{dialect} {mode}: {output:?}");
+            let expected = if mode == "--rc-compat" {
+                b"a 1\nb 1\nordinary,word 1,2\n".as_slice()
+            } else {
+                b"a\nb 1\nordinary,word 1,2\n".as_slice()
+            };
+            assert_eq!(output.stdout, expected, "{dialect} {mode}: {output:?}");
+        }
+    }
+}
+
+#[test]
+fn last_pipeline_stage_scope_by_mode() {
+    use std::process::Command;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        for native in [false, true] {
+            let run = |source| {
+                Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                    .args([
+                        "--dialect",
+                        dialect,
+                        if native {
+                            "--structured-data"
+                        } else {
+                            "--rc-compat"
+                        },
+                        "-c",
+                        source,
+                    ])
+                    .output()
+                    .unwrap()
+            };
+            let local = native || dialect == "plan9port";
+            let scope = run("x=old; true | { x=new }; @ { true | { x=isolated } }; echo $x");
+            assert!(scope.status.success(), "{scope:?}");
+            assert_eq!(scope.stdout, if local { b"new\n" } else { b"old\n" });
+            let control = run("true | exit 7; echo continued");
+            assert_eq!(control.status.code(), Some(if local { 7 } else { 0 }));
+            assert_eq!(
+                &control.stdout,
+                if local {
+                    b"".as_slice()
+                } else {
+                    b"continued\n"
+                }
+            );
+
+            if native {
+                let values = run(concat!(
+                    "v={printf '%s' '{\"port\":443}' | :read json -}; :to json $v; ",
+                    "false | :parse json 42; ",
+                    "v={false | :parse json 42} || :to json $v; ",
+                    "fn f { true | yield {{kept}}; echo wrong }; returned={f}; :to json $returned; ",
+                ));
+                assert!(values.status.success(), "{values:?}");
+                assert_eq!(
+                    values.stdout,
+                    b"{\"port\":443}\n{\"port\":443}\n[\"kept\"]\n"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn local_pipeline_keeps_raw_status_and_restores_nested_descriptors() {
+    use std::process::Command;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=plan9port", "--rc-compat", "-c",
+            "/bin/sh -c 'exit 3' | { status=ERROR }; printf '[%s]\n' $status; /bin/sh -c 'exit 3' | /bin/sh -c 'exit 5' | /bin/sh -c 'exit 7'; printf '[%s]\n' $status; /bin/sh -c 'printf payload >&2' |[4=2] { /bin/cat <[0=4] }; echo restored",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"[3|ERROR]\n[3|7]\npayloadrestored\n");
+}
+
+#[test]
+fn local_pipeline_restores_closed_destinations_and_reaps_short_producers() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::process::Command;
+
+    let file = std::fs::File::open("/dev/null").unwrap();
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 50) };
+    assert!(fd >= 50);
+    let _owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), vec![]);
+    shell.set_structured_data(true);
+    let source = format!("true |[{fd}=1] {{ true >[{fd}=] }}");
+    assert_eq!(shell.run(source.as_bytes()).unwrap(), 0);
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, libc::FD_CLOEXEC);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--structured-data", "-c",
+            "true |[8=1] { true >[8=] }; /bin/sh -c 'test ! -e /dev/fd/8' || exit 8; /usr/bin/yes x | /usr/bin/head -n 1; printf 'restored\n'",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"x\nrestored\n");
+}
+
+#[test]
+fn classic_signals_report_the_actual_wait_outcome_once() {
+    use std::process::Command;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        for source in [
+            "/bin/sh -c 'kill -TERM $$'",
+            "/bin/sh -c 'kill -TERM $$' | true",
+            "true | /bin/sh -c 'kill -TERM $$'",
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .args(["--dialect", dialect, "--rc-compat", "-c", source])
+                .output()
+                .unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            if dialect == "plan9port" {
+                let (pid, message) = diagnostic.split_once(": ").unwrap();
+                assert!(pid.parse::<u32>().is_ok(), "{diagnostic:?}");
+                assert_eq!(message, "signal: kill\n");
+            } else {
+                assert_eq!(diagnostic, "terminated\n");
+            }
+        }
+    }
+}

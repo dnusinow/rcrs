@@ -47,8 +47,8 @@ references. [Emacs Lisp Font Lock and syntax tables](https://www.gnu.org/softwar
 | Comments and strings | Mark `#` where it starts a comment. Handle single-quoted strings, doubled apostrophes, multiline quotes, and quoted `#`. |
 | Heredocs | Match the lexer’s literal terminator and quoting rules. Keep shell keywords and braces in the body from affecting navigation. Highlight variable references only where the selected dialect and delimiter allow expansion. |
 | Names and control forms | Highlight literal `fn` names, assignment names, and control keywords recognized in their grammatical positions. Apply dialect and compatibility settings when deciding which forms are active. |
-| Expansions | Identify variables and the `$#`, `$"`, and native `$_` operators, including escaped leading underscores. Recognize the classic Rakitzis spellings when selected. |
-| Native forms and operators | Distinguish `|>` from a byte pipe, and recognize `{{…}}`, `lam{…}`, and `words{…}` in their grammatical positions. Keep nested lists, command groups, and substitution bodies navigable. |
+| Expansions | Identify variables and the `$#`, `$"`, and explicit `*{...}` and `*_{...}` operators, with underscores in variable names. Recognize the classic Rakitzis spellings when selected. |
+| Native forms and operators | Distinguish `|>` from a byte pipe, and recognize `{{…}}`, `lam{…}`, and result groups in their grammatical positions. Keep nested lists, command groups, and substitution bodies navigable. |
 
 Use conservative indentation for multiline groups and lists if it falls
 out of the scanner. Keep heredoc bodies and multiline strings unchanged

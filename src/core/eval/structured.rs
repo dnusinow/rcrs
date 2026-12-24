@@ -1,11 +1,11 @@
+use super::namespaces::{self, Namespaces};
 use super::{Bytes, Field, Shell, Values, Word, glob, only_assignments, select};
-use crate::core::syntax::{Command, Op, WordKind};
+use crate::core::syntax::{Command, Op, Subscript, UnpackMode, UnpackOperand};
 use crate::core::{Dialect, Error};
 use crate::data::{Value, operations};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::rc::Rc;
 
@@ -19,8 +19,9 @@ impl Argument {
     pub(super) fn bytes(&self) -> Result<&[u8], Error> {
         match self {
             Self::Word(word) => Ok(word.as_bytes()),
-            Self::Value(value) => word_bytes(value)
-                .ok_or_else(|| Error::eval("structured value requires explicit word projection")),
+            Self::Value(value) => word_bytes(value).ok_or_else(|| {
+                Error::runtime("structured value requires explicit word projection")
+            }),
         }
     }
 }
@@ -44,22 +45,36 @@ fn value_argument(value: Value) -> Argument {
     }
 }
 
-pub(super) fn flat_words(items: &[Value]) -> Result<Values, Error> {
-    items
-        .iter()
-        .map(|value| {
-            word_bytes(value)
-                .map(<[u8]>::to_vec)
-                .ok_or_else(|| Error::eval("structured value requires explicit word projection"))
-        })
-        .collect()
-}
-
 pub(super) fn byte_arguments(slots: &[Argument]) -> Result<Values, Error> {
     let mut words = Vec::new();
     for slot in slots {
         match slot {
-            Argument::Value(Value::Vector(values)) => words.extend(flat_words(values)?),
+            Argument::Word(word) => words.push(word.as_bytes().to_vec()),
+            Argument::Value(value) => {
+                words.extend(operations::project(value).map_err(Error::runtime)?)
+            }
+        }
+    }
+    Ok(words)
+}
+
+// Separators are an explicitly word-only internal input. Retain their
+// existing scalar string / flat string list contract.
+pub(super) fn strict_word_arguments(slots: &[Argument]) -> Result<Values, Error> {
+    let mut words = Vec::new();
+    for slot in slots {
+        match slot {
+            Argument::Value(Value::Vector(items)) => {
+                for item in items {
+                    words.push(
+                        word_bytes(item)
+                            .ok_or_else(|| {
+                                Error::runtime("structured value requires explicit word projection")
+                            })?
+                            .to_vec(),
+                    );
+                }
+            }
             argument => words.push(argument.bytes()?.to_vec()),
         }
     }
@@ -80,47 +95,53 @@ pub(super) fn list_value(slots: Slots) -> Value {
     Value::Vector(slots.into_iter().map(into_value).collect())
 }
 
-fn flatten_value(value: &Value, words: &mut Values) -> Result<(), Error> {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        if let Value::Vector(items) = value {
-            pending.extend(items.iter().rev());
-        } else if let Some(word) = word_bytes(value) {
-            words.push(word.to_vec());
-        } else {
-            return Err(Error::eval("list flattening requires string leaves"));
-        }
+fn unpack_collection(value: Value) -> Result<Slots, Error> {
+    match value {
+        Value::Vector(items) => Ok(items.into_iter().map(value_argument).collect()),
+        Value::Dict(entries) => Ok(entries
+            .into_iter()
+            .map(|(key, _)| Argument::Word(key.into()))
+            .collect()),
+        _ => Err(Error::runtime(
+            "one-level unpack requires a structured collection",
+        )),
     }
-    Ok(())
 }
 
-pub(super) fn flatten_arguments(values: &[Argument]) -> Result<Values, Error> {
-    let mut words = Vec::new();
-    for slot in values {
-        match slot {
-            Argument::Word(word) => words.push(word.as_bytes().to_vec()),
-            Argument::Value(value) => flatten_value(value, &mut words)?,
-        }
+fn slot_field(slot: Argument) -> Field {
+    match slot {
+        Argument::Word(word) => Field::new(word.into_vec(), false),
+        Argument::Value(value) => match word_bytes(&value) {
+            Some(bytes) => Field::new(bytes.to_vec(), false),
+            None => Field::typed(value),
+        },
     }
-    Ok(words)
+}
+
+#[derive(Clone)]
+pub(super) struct Binding {
+    pub(super) slots: Slots,
+    explicit_sequence: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Structured {
-    pub(super) bindings: HashMap<Bytes, Slots>,
+    pub(super) bindings: HashMap<Bytes, Binding>,
+    pub(super) namespaces: Namespaces,
+    next_capture: u64,
     functions: HashMap<u64, Rc<Callable>>,
     next_function: u64,
-    command_globals: Vec<HashMap<Bytes, u64>>,
+    pub(super) named_functions: HashMap<Bytes, u64>,
+    pub(super) exported_bindings: HashSet<Bytes>,
     interactive: bool,
     result: Option<(Value, Option<String>)>,
-    result_span: Option<Range<usize>>,
     hook: Option<TypedHandler>,
 }
 
 #[derive(Clone)]
 struct Snapshot {
     words: HashMap<Bytes, Values>,
-    bindings: HashMap<Bytes, Slots>,
+    bindings: HashMap<Bytes, Binding>,
 }
 
 #[derive(Clone)]
@@ -133,17 +154,23 @@ struct Callable {
     body: Command,
     captured: Option<Snapshot>,
     name: Option<Bytes>,
+    namespace: Bytes,
+    builtin: Option<Bytes>,
 }
 
 impl Structured {
     pub(super) fn callable_name(&self, name: &[u8]) -> Option<u64> {
-        match self.bindings.get(name)?.as_slice() {
-            [Argument::Value(Value::Function(id))] => Some(*id),
-            _ => None,
-        }
+        self.named_functions.get(name).copied()
     }
 
-    fn store(&mut self, body: Command, captured: Option<Snapshot>, name: Option<Bytes>) -> Value {
+    fn store(
+        &mut self,
+        body: Command,
+        captured: Option<Snapshot>,
+        name: Option<Bytes>,
+        namespace: Bytes,
+        builtin: Option<Bytes>,
+    ) -> u64 {
         let id = self.next_function;
         self.next_function += 1;
         self.functions.insert(
@@ -152,9 +179,11 @@ impl Structured {
                 body,
                 captured,
                 name,
+                namespace,
+                builtin,
             }),
         );
-        Value::Function(id)
+        id
     }
 
     fn function(&self, id: u64) -> Result<Rc<Callable>, Error> {
@@ -181,8 +210,8 @@ impl Structured {
                 _ => {}
             }
         }
-        fn add_bindings(bindings: &HashMap<Bytes, Slots>, pending: &mut Vec<u64>) {
-            for slot in bindings.values().flatten() {
+        fn add_bindings(bindings: &HashMap<Bytes, Binding>, pending: &mut Vec<u64>) {
+            for slot in bindings.values().flat_map(|binding| &binding.slots) {
                 if let Argument::Value(value) = slot {
                     add_value(value, pending);
                 }
@@ -191,6 +220,7 @@ impl Structured {
 
         let mut pending = Vec::new();
         add_bindings(&self.bindings, &mut pending);
+        pending.extend(self.named_functions.values().copied());
         pending.extend(
             self.functions
                 .iter()
@@ -210,16 +240,17 @@ impl Structured {
         self.functions.retain(|id, _| live.contains(id));
     }
 
-    pub(super) fn named_definitions(&self) -> impl Iterator<Item = (&Bytes, &Command)> {
-        self.bindings.iter().filter_map(|(name, arguments)| {
-            let [Argument::Value(Value::Function(id))] = arguments.as_slice() else {
-                return None;
-            };
+    pub(super) fn named_definitions(
+        &self,
+    ) -> impl Iterator<Item = (&Bytes, &Command, &[u8], Option<&[u8]>)> {
+        self.named_functions.iter().filter_map(|(name, id)| {
             let function = self.functions.get(id)?;
-            (function.captured.is_none()
-                && function.name.as_ref() == Some(name)
-                && !uses_structured(&function.body))
-            .then_some((name, &function.body))
+            Some((
+                name,
+                &function.body,
+                function.namespace.as_slice(),
+                function.builtin.as_deref(),
+            ))
         })
     }
 }
@@ -246,8 +277,10 @@ impl Shell {
             for &(name, value) in super::SEPARATORS {
                 self.vars.insert(name.to_vec(), vec![value.to_vec()]);
             }
+            self.initialize_namespace_library();
             for (name, body) in functions {
-                if self.check_writable(&name).is_ok() {
+                let name = self.definition_name(name, true);
+                if !namespaces::is_library_name(&name) {
                     self.define_callable(name, body);
                 }
             }
@@ -273,7 +306,6 @@ impl Shell {
     /// Take the result and its optional presentation for the interactive prompt.
     pub fn take_data_result_with_display(&mut self) -> Option<(Value, Option<String>)> {
         let state = self.structured.as_mut()?;
-        state.result_span = None;
         state.result.take()
     }
 
@@ -285,18 +317,7 @@ impl Shell {
     /// Publish a value with alternate text used only when it reaches the prompt.
     pub fn set_data_result_with_display(&mut self, value: Value, display: Option<String>) {
         if let Some(state) = &mut self.structured {
-            state.result_span = None;
             state.result = Some((value, display));
-        }
-    }
-
-    pub(super) fn mark_data_result(&mut self, words: &[Word]) {
-        if let Some(state) = &mut self.structured
-            && state.result.is_some()
-            && state.result_span.is_none()
-            && let (Some(first), Some(last)) = (words.first(), words.last())
-        {
-            state.result_span = Some(first.span.start..last.span.end);
         }
     }
 
@@ -313,49 +334,42 @@ impl Shell {
         if let Some(state) = &mut self.structured {
             state.interactive = false;
             state.result = None;
-            state.result_span = None;
             if !inherit_builtins {
                 state.hook = None;
             }
         }
     }
 
-    pub(super) fn ensure_consumed(&mut self) -> Result<(), Error> {
-        if let Some(state) = &mut self.structured
-            && state.result.take().is_some()
-        {
-            let message =
-                "unconsumed structured value: use a data pipe, emit it, or use data discard";
-            return Err(match state.result_span.take() {
-                Some(span) => Error::new(span, message),
-                None => Error::eval(message),
-            });
-        }
-        Ok(())
-    }
-
-    pub(super) fn retain_top_level_value(&mut self) -> Result<(), Error> {
+    pub(super) fn discard_script_result(&mut self) {
         if self
             .structured
             .as_ref()
             .is_some_and(|state| !state.interactive)
         {
-            self.ensure_consumed()?;
+            self.take_data_result();
         }
-        Ok(())
     }
 
     pub(super) fn has_function(&self, name: &[u8]) -> bool {
         match &self.structured {
-            Some(state) => state.callable_name(name).is_some(),
+            Some(_) => self.selected_callable(name).is_some(),
             None => self.functions.contains_key(name),
         }
     }
 
-    pub(super) fn active_function_body(&self, name: &[u8]) -> Option<&Command> {
+    pub(super) fn active_function_definition(&self, name: &[u8]) -> Option<(&[u8], &Command)> {
         match &self.structured {
-            Some(state) => Some(&state.functions.get(&state.callable_name(name)?)?.body),
-            None => self.functions.get(name),
+            Some(state) => {
+                let function = state.functions.get(&self.selected_callable(name)?)?;
+                function
+                    .builtin
+                    .is_none()
+                    .then_some((function.name.as_deref()?, &function.body))
+            }
+            None => self
+                .functions
+                .get_key_value(name)
+                .map(|(name, body)| (name.as_slice(), body)),
         }
     }
 
@@ -367,15 +381,16 @@ impl Shell {
         let Some(state) = &self.structured else {
             return Ok(false);
         };
-        let Some(arguments) = state.bindings.get(name) else {
+        let (resolved, _) = self.resolve_name(name, false);
+        let Some(arguments) = state.bindings.get(&resolved) else {
             return Ok(false);
         };
-        if state.callable_name(name).is_some() {
-            return Ok(false);
-        }
         output.write_all(&super::format::quote_word(name))?;
         output.write_all(b"=")?;
-        for (index, argument) in arguments.iter().enumerate() {
+        if arguments.explicit_sequence {
+            output.write_all(b"(")?;
+        }
+        for (index, argument) in arguments.slots.iter().enumerate() {
             if index > 0 {
                 output.write_all(b" ")?;
             }
@@ -390,47 +405,119 @@ impl Shell {
                 }
             }
         }
+        if arguments.explicit_sequence {
+            output.write_all(b")")?;
+        }
         output.write_all(b"\n")?;
         Ok(true)
     }
 
     pub(super) fn define_callable(&mut self, name: Bytes, body: Command) {
+        let namespace = namespaces::split(&name)
+            .map(|(ns, _)| ns.to_vec())
+            .unwrap_or_default();
+        self.install_named_callable(name, body, namespace, None);
+    }
+
+    pub(super) fn install_named_callable(
+        &mut self,
+        name: Bytes,
+        body: Command,
+        namespace: Bytes,
+        builtin: Option<Bytes>,
+    ) {
         let state = self.structured.as_mut().expect("structured mode");
-        let function = state.store(body, None, Some(name.clone()));
-        self.assign_slots(name, vec![Argument::Value(function)]);
+        let id = state.store(body, None, Some(name.clone()), namespace, builtin);
+        state.named_functions.insert(name, id);
+    }
+
+    pub(super) fn define_library_callable(&mut self, name: Bytes, builtin: Bytes) {
+        self.install_named_callable(
+            name,
+            Command::List(Vec::new()),
+            b"rcrs".to_vec(),
+            Some(builtin),
+        );
     }
 
     pub(super) fn remove_callable(&mut self, name: &[u8]) {
-        if let Some(state) = &mut self.structured
-            && state.callable_name(name).is_some()
-        {
-            state.bindings.remove(name);
+        if let Some(state) = &mut self.structured {
+            state.named_functions.remove(name);
         }
+    }
+
+    pub(super) fn name_callable(&mut self, name: Bytes, value: &Word) -> Result<(), Error> {
+        let Some((slots, _)) = self.assignment_slots(value)? else {
+            return Ok(());
+        };
+        let [Argument::Value(Value::Function(id))] = slots.as_slice() else {
+            return Err(Error::runtime(
+                "fn assignment requires exactly one callable",
+            ));
+        };
+        let function = self.structured.as_ref().unwrap().function(*id)?;
+        self.set_signal_handler(&name, true)?;
+        self.invalid_functions.remove(&name);
+        if let Some(builtin) = &function.builtin {
+            self.define_library_callable(name, builtin.clone());
+        } else {
+            self.define_callable(name, function.body.clone());
+        }
+        if self.dialect == Dialect::Rakitzis {
+            self.set_status(0);
+        }
+        Ok(())
     }
 
     pub(super) fn lambda(&mut self, body: &Command) -> Value {
-        let state = self.structured.as_mut().expect("structured mode");
-        let captured = Snapshot {
-            words: self.vars.clone(),
-            bindings: state.bindings.clone(),
+        let namespace = self.namespace_active();
+        let mut captured = Snapshot {
+            words: HashMap::new(),
+            bindings: HashMap::new(),
         };
-        state.store(body.clone(), Some(captured), None)
+        for (name, key) in self.variable_capture_keys() {
+            let (words, binding) = self.binding(&key);
+            if let Some(words) = words {
+                captured.words.insert(name.clone(), words);
+            }
+            if let Some(binding) = binding {
+                captured.bindings.insert(name, binding);
+            }
+        }
+        let state = self.structured.as_mut().unwrap();
+        Value::Function(state.store(body.clone(), Some(captured), None, namespace, None))
     }
 
     fn selected_callable(&self, name: &[u8]) -> Option<u64> {
+        let (name, _) = self.resolve_name(name, true);
+        self.structured.as_ref()?.callable_name(&name)
+    }
+
+    pub(crate) fn is_library_command(&self, name: &[u8]) -> bool {
+        self.selected_callable(name)
+            .and_then(|id| self.structured.as_ref()?.functions.get(&id))
+            .is_some_and(|function| function.builtin.is_some())
+    }
+
+    fn escaped_library_callable(&self, name: &[u8]) -> Option<u64> {
         let state = self.structured.as_ref()?;
-        if state.bindings.contains_key(name) || self.vars.contains_key(name) {
-            return state.callable_name(name);
+        if namespaces::is_library_name(name) {
+            return self.selected_callable(name);
         }
-        state
-            .command_globals
-            .iter()
-            .rev()
-            .find_map(|frame| frame.get(name).copied())
+        let target = self.imported_function_key(name)?;
+        let id = state.callable_name(target)?;
+        state.functions.get(&id)?.builtin.as_ref()?;
+        Some(id)
     }
 
     pub(super) fn call_data_name(&mut self, name: &[u8], args: Slots) -> Result<bool, Error> {
         let Some(id) = self.selected_callable(name) else {
+            if self.missing_alias(name, true) {
+                return Err(Error::runtime(format!(
+                    "missing imported function member {:?}",
+                    OsStr::from_bytes(name)
+                )));
+            }
             return Ok(false);
         };
         self.call_value(id, Some(name), args)?;
@@ -463,8 +550,11 @@ impl Shell {
                 shell.take_data_result();
                 return Err(error);
             }
-            shell.require_result()
-        })
+            let value = shell.require_result()?;
+            shell.set_data_result(value);
+            Ok(())
+        })?;
+        Ok(self.take_data_result().expect("successful function result"))
     }
 
     /// Invoke a named shell callable with typed arguments and take its result.
@@ -473,7 +563,11 @@ impl Shell {
             shell.take_data_result();
             let called = shell.call_data_name(name, args);
             match called {
-                Ok(true) => shell.require_result(),
+                Ok(true) => {
+                    let value = shell.require_result()?;
+                    shell.set_data_result(value);
+                    Ok(())
+                }
                 Ok(false) => Err(Error::eval(format!(
                     "unknown function {:?}",
                     OsStr::from_bytes(name)
@@ -483,31 +577,39 @@ impl Shell {
                     Err(error)
                 }
             }
-        })
+        })?;
+        Ok(self.take_data_result().expect("successful function result"))
     }
 
     fn call_value(&mut self, id: u64, name: Option<&[u8]>, args: Slots) -> Result<(), Error> {
+        self.take_data_result();
         let function = self
             .structured
             .as_ref()
             .expect("structured mode")
             .function(id)?;
-        let snapshot = function.captured.clone().map(|captured| {
-            let words = std::mem::replace(&mut self.vars, captured.words);
-            let state = self.structured.as_mut().expect("structured mode");
-            let bindings = std::mem::replace(&mut state.bindings, captured.bindings);
-            // Bare command lookup can reach newly introduced global callables,
-            // while $name continues to read the lambda's captured bindings.
-            let globals = bindings
-                .iter()
-                .filter_map(|(name, value)| match value.as_slice() {
-                    [Argument::Value(Value::Function(id))] => Some((name.clone(), *id)),
-                    _ => None,
-                })
-                .collect();
-            state.command_globals.push(globals);
-            self.restore(b"status".to_vec(), words.get(b"status".as_slice()).cloned());
-            Snapshot { words, bindings }
+        if let Some(builtin) = &function.builtin {
+            return self.structured_builtin(builtin, &args).map(|_| ());
+        }
+        let previous_namespace = self.enter_namespace(function.namespace.clone());
+        let frame = function.captured.clone().map(|captured| {
+            let state = self.structured.as_mut().unwrap();
+            let id = state.next_capture;
+            state.next_capture += 1;
+            let prefix = [namespaces::CAPTURE_PREFIX, id.to_string().as_bytes(), b"-"].concat();
+            let previous = state
+                .namespaces
+                .capture
+                .replace((function.namespace.clone(), prefix.clone()));
+            for (name, words) in captured.words {
+                self.vars.insert([prefix.as_slice(), &name].concat(), words);
+            }
+            for (name, binding) in captured.bindings {
+                state
+                    .bindings
+                    .insert([prefix.as_slice(), &name].concat(), binding);
+            }
+            (prefix, previous)
         });
         let old_args = self.binding(b"*");
         self.assign_slots(b"*".to_vec(), args);
@@ -517,34 +619,33 @@ impl Shell {
             self.assign(b"0".to_vec(), vec![name.to_vec()]);
         }
         self.function_depth += 1;
-        self.callback_depth += usize::from(snapshot.is_some());
+        self.callback_depth += usize::from(frame.is_some());
         let evaluation = self.eval(&function.body);
-        self.callback_depth -= usize::from(snapshot.is_some());
+        self.callback_depth -= usize::from(frame.is_some());
         self.function_depth -= 1;
         self.restore_binding(b"*".to_vec(), old_args);
         if let Some(old) = old_zero {
             self.restore_binding(b"0".to_vec(), old);
         }
-        if let Some(snapshot) = snapshot {
-            let status = self.vars.get(b"status".as_slice()).cloned();
-            self.vars = snapshot.words;
-            let state = self.structured.as_mut().expect("structured mode");
-            state.bindings = snapshot.bindings;
-            state.command_globals.pop();
-            self.restore(b"status".to_vec(), status);
+        if let Some((prefix, previous)) = frame {
+            self.vars.retain(|key, _| !key.starts_with(&prefix));
+            let state = self.structured.as_mut().unwrap();
+            state.bindings.retain(|key, _| !key.starts_with(&prefix));
+            state.namespaces.capture = previous;
         }
+        self.enter_namespace(previous_namespace);
         if matches!(self.flow, super::Flow::Return) {
             self.flow = super::Flow::Normal;
         }
         evaluation
     }
 
-    fn callback(&mut self, id: u64, args: Vec<Value>) -> Result<Value, String> {
+    fn callback(&mut self, id: u64, args: Vec<Value>) -> Result<Value, Error> {
         self.callback_depth += 1;
         let result = self.call_value(id, None, args.into_iter().map(Argument::Value).collect());
         self.callback_depth -= 1;
-        result.map_err(|err| err.to_string())?;
-        self.require_result().map_err(|err| err.to_string())
+        result?;
+        self.require_result()
     }
 
     pub(super) fn lookup_slots(&self, name: &[u8]) -> Option<Slots> {
@@ -554,23 +655,29 @@ impl Shell {
             && let Some(args) = state.bindings.get(b"*".as_slice())
         {
             return Some(
-                args.get(number.saturating_sub(1))
+                args.slots
+                    .get(number.saturating_sub(1))
                     .cloned()
                     .into_iter()
                     .collect(),
             );
         }
-        state.bindings.get(name).cloned().or_else(|| {
-            self.lookup(name).map(|values| {
-                values
-                    .into_iter()
-                    .map(|bytes| Argument::Word(OsString::from_vec(bytes)))
-                    .collect()
+        let (resolved, _) = self.resolve_name(name, false);
+        state
+            .bindings
+            .get(&resolved)
+            .map(|binding| binding.slots.clone())
+            .or_else(|| {
+                self.lookup(name).map(|values| {
+                    values
+                        .into_iter()
+                        .map(|bytes| Argument::Word(OsString::from_vec(bytes)))
+                        .collect()
+                })
             })
-        })
     }
 
-    pub(super) fn binding(&self, name: &[u8]) -> (Option<Values>, Option<Slots>) {
+    pub(super) fn binding(&self, name: &[u8]) -> (Option<Values>, Option<Binding>) {
         (
             self.vars.get(name).cloned(),
             self.structured
@@ -579,7 +686,7 @@ impl Shell {
         )
     }
 
-    pub(super) fn restore_binding(&mut self, name: Bytes, old: (Option<Values>, Option<Slots>)) {
+    pub(super) fn restore_binding(&mut self, name: Bytes, old: (Option<Values>, Option<Binding>)) {
         self.restore(name.clone(), old.0);
         if let Some(state) = &mut self.structured {
             if let Some(values) = old.1 {
@@ -590,35 +697,64 @@ impl Shell {
         }
     }
 
+    pub(super) fn validate_status_slots(
+        &self,
+        name: &[u8],
+        values: &[Argument],
+    ) -> Result<(), Error> {
+        if name == b"status" {
+            self.status_slots(values)?;
+        }
+        Ok(())
+    }
+
+    fn status_slots(&self, values: &[Argument]) -> Result<Values, Error> {
+        let words = strict_word_arguments(values)?;
+        if self.dialect == Dialect::Rakitzis {
+            super::parse_status(words.iter().map(Vec::as_slice), true)
+                .map_err(|error| Error::runtime(error.message))
+        } else {
+            Ok(words)
+        }
+    }
+
     pub(super) fn assign_slots(&mut self, name: Bytes, values: Slots) {
+        self.assign_slots_with_origin(name, values, false);
+    }
+
+    fn assign_slots_with_origin(&mut self, name: Bytes, values: Slots, explicit_sequence: bool) {
+        if name == b"status" {
+            match self.status_slots(&values) {
+                Ok(words) => self.assign(name, words),
+                Err(_) => self.set_status(1),
+            }
+            return;
+        }
         if values
             .iter()
             .any(|value| matches!(value, Argument::Value(_)))
         {
-            // Retain the shape of an explicit flat list and keep its ordinary
-            // rc representation available to path lookup and environment export.
-            if name != b"*"
-                && let [Argument::Value(Value::Vector(items))] = values.as_slice()
-                && let Ok(words) = flat_words(items)
-            {
-                self.assign(name.clone(), words);
-            } else {
-                self.vars.remove(&name);
-                let pair: &[u8] = match name.as_slice() {
-                    b"path" => b"PATH",
-                    b"PATH" => b"path",
-                    _ => b"",
-                };
-                if !pair.is_empty() {
-                    self.vars.remove(pair);
-                    self.structured.as_mut().unwrap().bindings.remove(pair);
-                }
+            self.vars.remove(&name);
+            let pair: &[u8] = match name.as_slice() {
+                b"path" => b"PATH",
+                b"PATH" => b"path",
+                _ => b"",
+            };
+            if !pair.is_empty() {
+                self.vars.remove(pair);
+                self.structured.as_mut().unwrap().bindings.remove(pair);
             }
             self.structured
                 .as_mut()
                 .expect("structured mode")
                 .bindings
-                .insert(name, values);
+                .insert(
+                    name,
+                    Binding {
+                        slots: values,
+                        explicit_sequence,
+                    },
+                );
         } else {
             self.assign(
                 name,
@@ -639,15 +775,10 @@ impl Shell {
         value: &Word,
         body: Option<&Command>,
     ) -> Result<(), Error> {
-        let mut slots = self.typed_arguments(std::slice::from_ref(value))?;
-        if slots.len() != 1 || matches!(value.kind, WordKind::Variable(Op::Flatten, ..)) {
-            slots = vec![Argument::Value(list_value(slots))];
-        }
-        if name == b"*"
-            && let [Argument::Value(Value::Vector(items))] = slots.as_slice()
-        {
-            slots = items.iter().cloned().map(value_argument).collect();
-        }
+        let Some((slots, explicit_sequence)) = self.assignment_slots(value)? else {
+            return Ok(());
+        };
+        self.validate_status_slots(&name, &slots)?;
         if let Some(body) = body.filter(|body| !only_assignments(body)) {
             let previous = self.binding(&name);
             let paired = match name.as_slice() {
@@ -659,17 +790,19 @@ impl Shell {
                 let old = self.binding(&name);
                 (name, old)
             });
-            self.assign_slots(name.clone(), slots);
+            self.assign_slots_with_origin(name.clone(), slots, explicit_sequence);
             self.temporary_assignment_depth += 1;
             let result = self.eval(body);
             self.temporary_assignment_depth -= 1;
-            self.restore_binding(name, previous);
+            if self.restore_temporary_status(&name) {
+                self.restore_binding(name, previous);
+            }
             if let Some((key, old)) = paired {
                 self.restore_binding(key, old);
             }
             result?;
         } else {
-            self.assign_slots(name, slots);
+            self.assign_slots_with_origin(name, slots, explicit_sequence);
             if let Some(body) = body {
                 self.eval(body)?;
             }
@@ -678,79 +811,188 @@ impl Shell {
         Ok(())
     }
 
-    fn require_result(&mut self) -> Result<Value, Error> {
-        let value = self.take_data_result();
-        if self.status != 0 {
-            return Err(Error::eval("data call failed"));
-        }
-        value.ok_or_else(|| Error::eval("command returned no structured value"))
+    fn assignment_slots(&mut self, value: &Word) -> Result<Option<(Slots, bool)>, Error> {
+        let expanded = if let super::WordKind::ResultGroup(command) = &value.kind {
+            self.eval_mode(command, true)?;
+            // A direct return, yield, break, continue, or exit belongs to
+            // the surrounding scope. It is not a producer returning here.
+            if !matches!(self.flow, super::Flow::Normal) {
+                return Ok(None);
+            }
+            if let Some(outcome) = self.last_substitution_failure {
+                return Err(Error::substitution_failure(outcome, ""));
+            }
+            (vec![value_argument(self.require_result()?)], false)
+        } else {
+            self.arguments_with_origin(std::slice::from_ref(value))?
+        };
+        Ok(Some(expanded))
     }
 
-    pub(super) fn project_command(&mut self, command: &Command) -> Result<Vec<Field>, Error> {
-        self.eval_mode(command, true)?;
-        if let Some(outcome) = self.last_substitution_failure {
-            return Err(Error::substitution_failure(outcome, ""));
+    fn require_result(&mut self) -> Result<Value, Error> {
+        let value = self.take_data_result();
+        if !self.status_success() {
+            if let Some(mut error) = self.last_runtime_error.clone() {
+                error.runtime_failure = Some(crate::core::RuntimeFailure::Propagate);
+                return Err(error);
+            }
+            return Err(Error::failed_command());
         }
-        operations::project(&self.require_result()?)
-            .map(|words| {
-                words
-                    .into_iter()
-                    .map(|word| Field::new(word, false))
-                    .collect()
-            })
-            .map_err(Error::eval)
+        value.ok_or_else(|| Error::runtime("command returned no structured value"))
+    }
+
+    pub(super) fn unpack(
+        &mut self,
+        mode: UnpackMode,
+        operand: &UnpackOperand,
+    ) -> Result<Vec<Field>, Error> {
+        let value = match operand {
+            UnpackOperand::Value(word) => {
+                let mut slots = self.typed_arguments(std::slice::from_ref(word))?;
+                if slots.len() != 1 {
+                    return Err(Error::runtime("unpack requires exactly one value"));
+                }
+                into_value(slots.pop().unwrap())
+            }
+            UnpackOperand::Call(command) => {
+                self.eval_mode(command, true)?;
+                if let Some(outcome) = self.last_substitution_failure {
+                    return Err(Error::substitution_failure(outcome, ""));
+                }
+                self.require_result()?
+            }
+        };
+        match mode {
+            UnpackMode::OneLevel => Ok(unpack_collection(value)?
+                .into_iter()
+                .map(slot_field)
+                .collect()),
+            UnpackMode::Recursive => Ok(operations::project(&value)
+                .map_err(Error::runtime)?
+                .into_iter()
+                .map(|word| Field::new(word, false))
+                .collect()),
+        }
     }
 
     pub(super) fn expand_slots(
         &mut self,
         mut values: Slots,
         operator: Op,
-        index: Option<&[Word]>,
+        indices: Option<&[Subscript]>,
         positional_list: bool,
+        mut explicit_sequence: bool,
     ) -> Result<Vec<Field>, Error> {
-        let mut list = positional_list || values.len() > 1;
-        if !positional_list && let [Argument::Value(Value::Vector(items))] = values.as_slice() {
-            list = true;
-            values = items.iter().cloned().map(value_argument).collect();
-        }
-        if let Some(indices) = index {
-            let indices = self.arguments(indices)?;
-            list = !matches!(indices.as_slice(), [index] if !index.contains(&b'-'));
-            let mut selected = Vec::new();
-            for index in indices {
-                select(&index, &values, &mut selected)?;
+        let mut selected_count = None;
+        let mut select_positional_slots = positional_list || explicit_sequence;
+        let mut structured_traversal = false;
+        for group in indices.into_iter().flatten() {
+            let args = match group {
+                Subscript::Path(words) => {
+                    vec![Argument::Value(list_value(self.typed_arguments(words)?))]
+                }
+                Subscript::Positions(words) => self.typed_arguments(words)?,
+            };
+            let has_path = args
+                .iter()
+                .any(|arg| matches!(arg, Argument::Value(Value::Vector(_))));
+            // A true rc sequence uses classic positional subscripts even
+            // when a single slot happens to contain a structured value.
+            // Once a structured lookup has begun, subsequent groups must
+            // traverse its result as data, including a selected scalar.
+            let select_collection = !select_positional_slots
+                && matches!(values.as_slice(), [slot] if structured_traversal || has_path || matches!(slot, Argument::Value(Value::Vector(_) | Value::Dict(_) | Value::Namespace(_))));
+            if select_collection {
+                let collection = into_value(values.pop().unwrap());
+                let (value, count) = self.select_collection(&collection, args)?;
+                values = vec![value_argument(value)];
+                explicit_sequence = false;
+                structured_traversal = true;
+                selected_count = Some(count);
+            } else {
+                if matches!(group, Subscript::Path(_)) {
+                    return Err(Error::runtime("structured lookup requires a collection"));
+                }
+                let mut selected = Vec::new();
+                let positions = byte_arguments(&args)?;
+                let single_position = positions.len() == 1 && !positions[0].contains(&b'-');
+                for index in &positions {
+                    select(index, &values, &mut selected)
+                        .map_err(|error| Error::runtime(error.message))?;
+                }
+                selected_count = Some(selected.len());
+                // Keep the rc sequence provenance for iteration. Chaining a
+                // single positional lookup still traverses the intact slot.
+                explicit_sequence = true;
+                select_positional_slots = !single_position || selected.len() != 1;
+                values = selected;
             }
-            values = selected;
         }
         if operator == Op::Count {
+            let count = selected_count.unwrap_or_else(|| {
+                if !positional_list && !explicit_sequence {
+                    match values.as_slice() {
+                        [Argument::Value(Value::Vector(items))] => items.len(),
+                        [Argument::Value(Value::Dict(entries))] => entries.len(),
+                        _ => values.len(),
+                    }
+                } else {
+                    values.len()
+                }
+            });
+            return Ok(vec![Field::new(count.to_string().into_bytes(), false)]);
+        }
+        if operator == Op::Join {
             return Ok(vec![Field::new(
-                values.len().to_string().into_bytes(),
+                byte_arguments(&values)?.join(&b' '),
                 false,
             )]);
         }
-        if matches!(operator, Op::Join | Op::Flatten) {
-            let mut words = flatten_arguments(&values)?;
-            if operator == Op::Join {
-                words = vec![words.join(&b' ')];
-            }
-            return Ok(words
-                .into_iter()
-                .map(|word| Field::new(word, false))
-                .collect());
-        }
-        if list {
-            return Ok(vec![Field::typed(list_value(values))]);
-        }
         Ok(values
             .into_iter()
-            .map(|slot| match slot {
-                Argument::Word(word) => Field::new(word.into_vec(), false),
-                Argument::Value(value) => match word_bytes(&value) {
-                    Some(bytes) => Field::new(bytes.to_vec(), false),
-                    None => Field::typed(value),
-                },
+            .map(|slot| {
+                let mut field = slot_field(slot);
+                field.explicit_sequence = explicit_sequence;
+                field
             })
             .collect())
+    }
+
+    fn select_collection(&self, value: &Value, args: Slots) -> Result<(Value, usize), Error> {
+        let mut multiple = args.len() != 1;
+        let mut selected = Vec::new();
+        for arg in args {
+            let selector = into_value(arg);
+            if let Value::Vector(items) = value
+                && let Some(bytes) = word_bytes(&selector)
+                && bytes.contains(&b'-')
+            {
+                select(bytes, items, &mut selected)
+                    .map_err(|error| Error::runtime(error.message))?;
+                multiple = true;
+                continue;
+            }
+            let result = operations::select_path_with(value, &selector, None, |id, parts| {
+                self.select_namespace_path(id, parts)
+            })
+            .map_err(Error::runtime)?;
+            if operations::multiple_paths(&selector) {
+                let Value::Vector(items) = result else {
+                    unreachable!()
+                };
+                selected.extend(items);
+                multiple = true;
+            } else {
+                selected.push(result);
+            }
+        }
+        let count = selected.len();
+        let result = if multiple {
+            Value::Vector(selected)
+        } else {
+            selected.pop().unwrap()
+        };
+        Ok((result, count))
     }
 
     pub(super) fn dictionary(&mut self, pairs: &[(Word, Word)]) -> Result<Value, Error> {
@@ -759,42 +1001,54 @@ impl Shell {
         for (key, value) in pairs {
             let key_args = self.typed_arguments(std::slice::from_ref(key))?;
             let [Argument::Word(key_arg)] = key_args.as_slice() else {
-                return Err(Error::new(
+                return Err(Error::runtime_at(
                     key.span.clone(),
                     "dictionary key must be one string",
                 ));
             };
-            let key_text = key_arg
-                .to_str()
-                .ok_or_else(|| Error::new(key.span.clone(), "dictionary key must be UTF-8"))?;
+            let key_text = key_arg.to_str().ok_or_else(|| {
+                Error::runtime_at(key.span.clone(), "dictionary key must be UTF-8")
+            })?;
             if !keys.insert(key_text.to_owned()) {
-                return Err(Error::new(
+                return Err(Error::runtime_at(
                     key.span.clone(),
                     format!("duplicate dictionary key {key_text:?}"),
                 ));
             }
             let mut values = self.typed_arguments(std::slice::from_ref(value))?;
-            let value = if values.len() == 1 {
-                into_value(values.pop().unwrap())
-            } else {
-                list_value(values)
-            };
-            entries.push((key_text.to_owned(), value));
+            if values.len() != 1 {
+                return Err(Error::runtime_at(
+                    value.span.clone(),
+                    "dictionary value must produce exactly one argument",
+                ));
+            }
+            entries.push((key_text.to_owned(), into_value(values.pop().unwrap())));
         }
         Ok(Value::Dict(entries))
     }
 
+    pub(super) fn is_explicit_sequence(&self, name: &[u8]) -> bool {
+        let (resolved, _) = self.resolve_name(name, false);
+        let name = resolved.as_slice();
+        name == b"*"
+            || self
+                .structured
+                .as_ref()
+                .and_then(|state| state.bindings.get(name))
+                .is_some_and(|binding| binding.explicit_sequence)
+    }
+
     pub(super) fn iteration_arguments(&mut self, words: &[Word]) -> Result<Slots, Error> {
-        let mut args = Vec::new();
-        for argument in self.typed_arguments(words)? {
-            match argument {
-                Argument::Value(Value::Vector(items)) => {
-                    args.extend(items.into_iter().map(value_argument))
-                }
-                other => args.push(other),
-            }
+        let (mut arguments, explicit_sequence) = self.arguments_with_origin(words)?;
+        if !explicit_sequence
+            && matches!(
+                arguments.as_slice(),
+                [Argument::Value(Value::Vector(_) | Value::Dict(_))]
+            )
+        {
+            return unpack_collection(into_value(arguments.pop().unwrap()));
         }
-        Ok(args)
+        Ok(arguments)
     }
 
     pub(super) fn shift_data(&mut self, count: usize) -> Result<bool, Error> {
@@ -805,18 +1059,24 @@ impl Shell {
         else {
             return Ok(false);
         };
-        if count > args.len() {
-            return Err(Error::eval("cannot shift"));
+        if count > args.slots.len() {
+            return Err(Error::runtime("cannot shift"));
         }
-        args.drain(..count);
+        args.slots.drain(..count);
         self.set_status(0);
         Ok(true)
     }
 
     pub(super) fn typed_arguments(&mut self, words: &[Word]) -> Result<Slots, Error> {
+        Ok(self.arguments_with_origin(words)?.0)
+    }
+
+    fn arguments_with_origin(&mut self, words: &[Word]) -> Result<(Slots, bool), Error> {
         let dotfiles = self.dialect == Dialect::Plan9Port;
         let mut arguments = Vec::new();
+        let mut explicit_sequence = words.len() != 1;
         for field in self.fields(words)? {
+            explicit_sequence |= field.explicit_sequence;
             if let Some(value) = field.value {
                 arguments.push(Argument::Value(value));
             } else {
@@ -827,36 +1087,20 @@ impl Shell {
                 );
             }
         }
-        Ok(arguments)
+        explicit_sequence |= arguments.len() > 1;
+        Ok((arguments, explicit_sequence))
     }
 
     pub(super) fn execute_data(&mut self, arguments: &[Argument], tail: bool) -> Result<(), Error> {
-        let normalized;
-        let arguments = if matches!(arguments.first(), Some(Argument::Value(Value::Vector(_)))) {
-            let mut operands = arguments.iter();
-            let mut command = Vec::new();
-            for first in operands.by_ref() {
-                match first {
-                    Argument::Value(Value::Vector(items)) => {
-                        command.extend(
-                            flat_words(items)?
-                                .into_iter()
-                                .map(|word| Argument::Word(OsString::from_vec(word))),
-                        );
-                        if command.is_empty() {
-                            continue;
-                        }
-                    }
-                    first => command.push(first.clone()),
-                }
-                break;
-            }
-            command.extend(operands.cloned());
-            normalized = command;
-            &normalized
-        } else {
-            arguments
-        };
+        self.dispatch_data(arguments, tail, None)
+    }
+
+    fn dispatch_data(
+        &mut self,
+        arguments: &[Argument],
+        tail: bool,
+        projection: Option<&str>,
+    ) -> Result<(), Error> {
         let Some((command, args)) = arguments.split_first() else {
             return Ok(());
         };
@@ -864,13 +1108,28 @@ impl Shell {
             Argument::Value(Value::Function(id)) => {
                 return self.call_value(*id, None, args.to_vec());
             }
+            Argument::Value(value) if args.is_empty() => {
+                self.set_data_result(value.clone());
+                self.set_status(0);
+                return Ok(());
+            }
             Argument::Value(_) => {
-                return Err(Error::eval("value in command position must be a function"));
+                return Err(Error::runtime(
+                    "a non-callable structured value in command position cannot take arguments",
+                ));
             }
             Argument::Word(word) => word.as_bytes(),
         };
-        if self.call_data_name(command, args.to_vec())? {
-            return Ok(());
+        if !command.contains(&b'/') {
+            if self.call_data_name(command, args.to_vec())? {
+                return Ok(());
+            }
+            if namespaces::split(command).is_some() {
+                return Err(Error::runtime(format!(
+                    "unknown namespace function {:?}",
+                    OsStr::from_bytes(command)
+                )));
+            }
         }
         if let Some(mut hook) = self.structured.as_mut().and_then(|state| state.hook.take()) {
             let outcome = hook(self, arguments);
@@ -884,18 +1143,70 @@ impl Shell {
         }
         if command == b"builtin"
             && let Some((Argument::Word(name), args)) = args.split_first()
-            && self.structured_builtin(name.as_bytes(), args)?
         {
-            return Ok(());
+            if let Some(id) = self.escaped_library_callable(name.as_bytes()) {
+                return self.call_value(id, None, args.to_vec());
+            }
+            match name.as_bytes() {
+                b"yield" => {
+                    self.structured_builtin(b"yield", args)?;
+                    return Ok(());
+                }
+                b"namespace" => return self.namespace_command(args),
+                b"import" => return self.import_namespace(args),
+                _ => {}
+            }
         }
-        if self.structured_builtin(command, args)? {
-            return Ok(());
+        match command {
+            b"yield" => {
+                self.structured_builtin(command, args)?;
+                return Ok(());
+            }
+            b"namespace" => return self.namespace_command(args),
+            b"import" => return self.import_namespace(args),
+            _ => {}
         }
         let words = byte_arguments(arguments)?;
-        self.execute(&words, tail)
+        self.execute_projected(&words, tail, projection)
     }
 
-    pub(super) fn eval_data_pipe(&mut self, command: &Command) -> Result<(), Error> {
+    pub(super) fn apply_byte_result(
+        &mut self,
+        boundary: &super::ByteOutputBoundary,
+    ) -> Result<(), Error> {
+        if self.result_consumers != 0 {
+            return Ok(());
+        }
+        while !self.check_pipeline_interrupt()
+            && matches!(self.flow, super::Flow::Normal)
+            && self.status_success()
+        {
+            let Some(value) = self.take_data_result() else {
+                break;
+            };
+            let words = operations::project(&value).map_err(Error::runtime)?;
+            if words.is_empty() {
+                break;
+            }
+            let preview = projected_arguments(boundary, &words);
+            let arguments = words
+                .into_iter()
+                .map(|word| Argument::Word(OsString::from_vec(word)))
+                .collect::<Vec<_>>();
+            self.dispatch_data(&arguments, false, Some(&preview))
+                .map_err(|mut error| {
+                    error.message = format!("{preview}: {}", error.message);
+                    error
+                })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn eval_data_pipe(
+        &mut self,
+        command: &Command,
+        output: Option<&super::ByteOutputBoundary>,
+    ) -> Result<(), Error> {
         fn stages<'a>(command: &'a Command, out: &mut Vec<&'a Command>) {
             if let Command::DataPipe(left, right) = command {
                 stages(left, out);
@@ -909,36 +1220,56 @@ impl Shell {
         let mut incoming = None;
         let last = commands.len() - 1;
         for (index, stage) in commands.into_iter().enumerate() {
+            self.take_data_result();
+            self.last_runtime_error = None;
+            self.last_substitution_failure = None;
             let Command::Simple(words, redirections) = stage else {
                 return Err(Error::eval("data pipe requires simple commands"));
             };
+            let caller = if index != last {
+                self.data_producer_stdout(output)?
+            } else {
+                super::RestoreFds(Vec::new())
+            };
             let mut arguments = self.typed_arguments(words)?;
-            if arguments.iter().all(|argument| {
-                matches!(argument, Argument::Value(Value::Vector(items)) if items.is_empty())
-            }) {
-                return Err(Error::eval("data pipe stage has no command"));
+            if arguments.is_empty() {
+                return Err(Error::runtime("data pipe stage has no command"));
             }
             if let Some(value) = incoming.take() {
                 arguments.push(value_argument(value));
             }
             let saved = self.redirect(redirections)?;
             let previous = std::mem::replace(&mut self.data_pipe_stage, true);
+            self.result_consumers += usize::from(index != last);
             let result = self.execute_data(&arguments, false);
+            self.result_consumers -= usize::from(index != last);
             self.data_pipe_stage = previous;
-            result?;
-            self.mark_data_result(words);
-            drop(saved);
+            self.finish_runtime_failure(result)?;
+            if index == last
+                && let Some(boundary) = self.redirected_output(redirections, output)
+            {
+                let result = self.apply_byte_result(boundary);
+                self.finish_runtime_failure(result)?;
+            }
             self.errexit();
             if !matches!(self.flow, super::Flow::Normal) {
                 break;
             }
             if index != last {
-                if self.status != 0 {
+                if !self.status_success() {
                     self.take_data_result();
                     break;
                 }
-                incoming = Some(self.require_result()?);
+                match self.require_result() {
+                    Ok(value) => incoming = Some(value),
+                    Err(error) => {
+                        self.finish_runtime_failure(Err(error))?;
+                        break;
+                    }
+                }
             }
+            drop(saved);
+            drop(caller);
         }
         Ok(())
     }
@@ -950,37 +1281,81 @@ impl Shell {
                     return Err(Error::eval("yield outside a function"));
                 }
                 let [argument] = args else {
-                    return Err(Error::eval("yield requires one value"));
+                    return Err(Error::runtime("yield requires one value"));
                 };
-                let value = operations::as_value(argument).map_err(Error::eval)?;
+                let value = operations::as_value(argument).map_err(Error::runtime)?;
                 self.set_data_result(value);
                 self.set_status(0);
                 self.flow = super::Flow::Return;
             }
-            b"data" => self.data_command(args)?,
-            b"emit" => match args {
-                [value] => self.emit_document(Some("rcrs"), value)?,
-                [Argument::Word(option), value] if option == "--pretty" => {
-                    self.emit_document(None, value)?;
-                }
+            b"ref" => {
+                let [Argument::Word(name)] = args else {
+                    return Err(Error::runtime("usage: ref NAME"));
+                };
+                let id = self
+                    .selected_callable(name.as_bytes())
+                    .ok_or_else(|| Error::runtime(format!("unknown function {:?}", name)))?;
+                self.set_data_result(Value::Function(id));
+                self.set_status(0);
+            }
+            b"to" => match args {
                 [Argument::Word(format), value] => {
-                    self.emit_document(Some(utf8(format)?), value)?
+                    self.write_document(utf8(format)?, false, value)?;
+                }
+                [Argument::Word(option), Argument::Word(format), value]
+                    if option == "--pretty" && format == "rcrs" =>
+                {
+                    self.write_document("rcrs", true, value)?;
                 }
                 _ => {
-                    return Err(Error::eval(
-                        "usage: emit [FORMAT] VALUE | emit --pretty VALUE",
+                    return Err(Error::runtime(
+                        "usage: to FORMAT VALUE | to --pretty rcrs VALUE",
                     ));
                 }
             },
+            b"get" => {
+                let values = arguments_to_values(args)?;
+                let [path, default @ .., value] = values.as_slice() else {
+                    return Err(Error::runtime("usage: get PATH [DEFAULT] VALUE"));
+                };
+                if default.len() > 1 {
+                    return Err(Error::runtime("usage: get PATH [DEFAULT] VALUE"));
+                }
+                let result =
+                    operations::select_path_with(value, path, default.first(), |id, parts| {
+                        self.select_namespace_path(id, parts)
+                    })
+                    .map_err(Error::runtime)?;
+                self.set_data_result(result);
+                self.set_status(0);
+            }
+            b"has?" if let [path, value] = args => {
+                let (path, value) = (into_value(path.clone()), into_value(value.clone()));
+                let result = operations::has_with(&value, &path, |id, parts| {
+                    self.select_namespace_path(id, parts)
+                })
+                .map_err(Error::runtime)?;
+                self.set_data_result(Value::Bool(result));
+                self.set_status(0);
+            }
             _ if operations::is_operation(command) => {
+                let mut callback_error = None;
                 let result = if command == b"read" {
                     operations::evaluate(command, args).expect("read operation registered")
                 } else {
                     let values = arguments_to_values(args)?;
-                    operations::operate(command, values, |id, args| self.callback(id, args))
+                    operations::operate(command, values, |id, args| {
+                        self.callback(id, args).map_err(|error| {
+                            let message = error.to_string();
+                            callback_error = Some(error);
+                            message
+                        })
+                    })
+                };
+                if let Some(error) = callback_error {
+                    return Err(error);
                 }
-                .map_err(Error::eval)?;
-                self.set_data_result(result);
+                self.set_data_result(result.map_err(Error::runtime)?);
                 self.set_status(0);
             }
             _ => return Ok(false),
@@ -988,145 +1363,48 @@ impl Shell {
         Ok(true)
     }
 
-    fn emit_document(&mut self, format: Option<&str>, argument: &Argument) -> Result<(), Error> {
-        let value = operations::as_value(argument).map_err(Error::eval)?;
-        let document = match format {
-            Some(format) => crate::data::encode(format, &value),
-            None => crate::data::encode_pretty(&value),
+    fn write_document(
+        &mut self,
+        format: &str,
+        pretty: bool,
+        argument: &Argument,
+    ) -> Result<(), Error> {
+        let value = operations::as_value(argument).map_err(Error::runtime)?;
+        let document = if pretty {
+            crate::data::encode_pretty_document(&value)
+        } else {
+            crate::data::encode_document(format, &value)
         }
-        .map_err(Error::eval)?;
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(document.strip_suffix('\n').unwrap_or(&document).as_bytes())?;
-        stdout.write_all(b"\n")?;
-        stdout.flush()?;
+        .map_err(Error::runtime)?;
+        let output_error = |error: io::Error| Error::runtime(format!("to: {error}"));
+        // Write through an owned duplicate of the active stdout descriptor.
+        // Rust's global stdout stream silently accepts writes to a closed fd.
+        let descriptor = super::process::duplicate_above(libc::STDOUT_FILENO, 3)
+            .map_err(output_error)?
+            .ok_or_else(|| Error::runtime("to: stdout is closed"))?;
+        let mut stdout = std::fs::File::from(descriptor);
+        stdout
+            .write_all(document.strip_suffix('\n').unwrap_or(&document).as_bytes())
+            .map_err(output_error)?;
+        stdout.write_all(b"\n").map_err(output_error)?;
+        self.take_data_result();
         self.set_status(0);
-        Ok(())
-    }
-
-    fn data_command(&mut self, args: &[Argument]) -> Result<(), Error> {
-        match args {
-            [Argument::Word(operation), Argument::Word(format), value] if operation == "emit" => {
-                self.emit_document(Some(utf8(format)?), value)?;
-            }
-            [Argument::Word(operation), call @ ..]
-                if operation == "discard" && !call.is_empty() =>
-            {
-                let result = self.execute_data(call, false);
-                self.take_data_result();
-                result?;
-            }
-            [Argument::Word(operation), call @ ..] if operation == "test" && !call.is_empty() => {
-                let result = self
-                    .execute_data(call, false)
-                    .and_then(|()| self.require_result());
-                match result {
-                    Ok(Value::Bool(value)) => self.set_status(i32::from(!value)),
-                    Ok(_) => {
-                        eprintln!("rcrs: data test requires a boolean result");
-                        self.set_status(2);
-                    }
-                    Err(error) => {
-                        eprintln!("rcrs: {error}");
-                        self.set_status(2);
-                    }
-                }
-            }
-            _ => {
-                return Err(Error::eval(
-                    "usage: data emit FORMAT VALUE | data test COMMAND ... | data discard COMMAND ...",
-                ));
-            }
-        }
         Ok(())
     }
 }
 
 fn utf8(word: &OsStr) -> Result<&str, Error> {
     word.to_str()
-        .ok_or_else(|| Error::eval("format must be UTF-8"))
+        .ok_or_else(|| Error::runtime("format must be UTF-8"))
 }
 
 fn arguments_to_values(args: &[Argument]) -> Result<Vec<Value>, Error> {
     args.iter()
-        .map(|arg| operations::as_value(arg).map_err(Error::eval))
+        .map(|arg| operations::as_value(arg).map_err(Error::runtime))
         .collect()
 }
 
 // Conventional function environment entries are parsed by a legacy rc reader.
-fn uses_structured(command: &Command) -> bool {
-    fn word_depends_on_data(word: &Word) -> bool {
-        use super::WordKind::*;
-        match &word.kind {
-            Data(_) | Dict(_) | Lambda(_) | Words(_) | Home(_) => true,
-            Literal(..) => false,
-            List(words) => words
-                .iter()
-                .any(|word| matches!(word.kind, List(_)) || word_depends_on_data(word)),
-            Concat(left, right) => word_depends_on_data(left) || word_depends_on_data(right),
-            Variable(operator, name, indices) => {
-                *operator == Op::Flatten
-                    || word_depends_on_data(name)
-                    || indices.iter().flatten().any(word_depends_on_data)
-            }
-            Substitute(separator, body) => {
-                separator.as_deref().is_some_and(word_depends_on_data) || uses_structured(body)
-            }
-            ProcessSubstitute(_, body) => uses_structured(body),
-        }
-    }
-
-    let words = |words: &[Word]| words.iter().any(word_depends_on_data);
-    let redirects = |redirects: &super::Redirections| {
-        redirects
-            .iter()
-            .filter_map(|(_, target)| target.as_ref())
-            .any(word_depends_on_data)
-    };
-    let optional_command =
-        |body: &Option<Box<Command>>| body.as_deref().is_some_and(uses_structured);
-    match command {
-        Command::DataPipe(..) => true,
-        Command::Simple(args, redirs) => {
-            let typed_builtin = |word: &Word| {
-                matches!(&word.kind, super::WordKind::Literal(name, _) if
-                    matches!(name.as_slice(), b"data" | b"emit" | b"yield") || operations::is_operation(name))
-            };
-            args.first().is_some_and(typed_builtin)
-                || matches!(args.as_slice(), [first, second, ..] if
-                    matches!(&first.kind, super::WordKind::Literal(name, _) if name == b"builtin")
-                    && typed_builtin(second))
-                || words(args)
-                || redirects(redirs)
-        }
-        Command::List(commands) => commands.iter().any(uses_structured),
-        Command::Assign(name, value, body) => {
-            word_depends_on_data(name) || word_depends_on_data(value) || optional_command(body)
-        }
-        Command::Redirect(body, redirs) => uses_structured(body) || redirects(redirs),
-        Command::If(test, yes, no) => {
-            uses_structured(test) || uses_structured(yes) || optional_command(no)
-        }
-        Command::For(name, args, body) => {
-            word_depends_on_data(name)
-                || args.as_deref().is_some_and(words)
-                || uses_structured(body)
-        }
-        Command::Switch(subject, cases) => {
-            word_depends_on_data(subject) || cases.iter().any(uses_structured)
-        }
-        Command::Function(names, body, _) => words(names) || optional_command(body),
-        Command::Match(subject, patterns) => word_depends_on_data(subject) || words(patterns),
-        Command::And(left, right)
-        | Command::Or(left, right)
-        | Command::While(left, right)
-        | Command::Pipe(left, _, _, right) => uses_structured(left) || uses_structured(right),
-        Command::IfNot(body)
-        | Command::Not(body)
-        | Command::Subshell(body)
-        | Command::Background(body) => uses_structured(body),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,7 +1414,7 @@ mod tests {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let mut shell = Shell::new(dialect, "rcrs".into(), Vec::new());
             shell.set_structured_data(true);
-            shell.run(b"fn prompt-value { yield ($1 $2) }; fn final-value { get cwd $1 }; fn no-value { true }").unwrap();
+            shell.run(b"fn prompt-value { yield {{$1, $2}} }; fn final-value { :get cwd $1 }; fn no-value { true }").unwrap();
             let path = Value::Bytes(b"/tmp/path \xff".to_vec());
             let context = Value::Dict(vec![("cwd".into(), path.clone())]);
             assert_eq!(
@@ -1164,13 +1442,23 @@ mod tests {
         let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
         shell.set_structured_data(true);
         shell
-            .run(b"f=lam{ yield kept }; outer=lam{ yield lam{ value=$f; yield $value } }; fn keep { alias=$1 }; outer |> keep")
+            .run(b"f=lam{ yield kept }; outer=lam{ yield lam{ value=$f; yield $value } }; fn keep { alias=$1 }; $outer |> keep")
             .unwrap();
-        assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 4);
-        shell.run(b"outer=(); f=(); keep=()").unwrap();
-        assert_eq!(shell.structured.as_ref().unwrap().functions.len(), 2);
+        let library_count = namespaces::library_members().count();
+        assert_eq!(
+            shell.structured.as_ref().unwrap().functions.len(),
+            library_count + 4
+        );
+        shell.run(b"outer=(); f=(); fn keep").unwrap();
+        assert_eq!(
+            shell.structured.as_ref().unwrap().functions.len(),
+            library_count + 2
+        );
         shell.run(b"alias=()").unwrap();
-        assert!(shell.structured.as_ref().unwrap().functions.is_empty());
+        assert_eq!(
+            shell.structured.as_ref().unwrap().functions.len(),
+            library_count
+        );
     }
 
     #[test]
@@ -1191,4 +1479,36 @@ mod tests {
             Value::String("new".into())
         );
     }
+}
+
+fn projected_arguments(boundary: &super::ByteOutputBoundary, words: &[Bytes]) -> String {
+    fn preview(word: &[u8]) -> String {
+        let (prefix, suffix) = if word.len() > 64 {
+            (&word[..64], "…")
+        } else {
+            (word, "")
+        };
+        format!(
+            "'{}{suffix}'",
+            super::super::display_text(prefix).replace("'", "''")
+        )
+    }
+
+    let mut arguments = words
+        .iter()
+        .take(4)
+        .map(|word| preview(word))
+        .collect::<Vec<_>>();
+    if words.len() > 4 {
+        arguments.push("…".into());
+    }
+    let place = match boundary {
+        super::ByteOutputBoundary::Pipe(_) => "stdout pipe",
+        super::ByteOutputBoundary::Redirect => "stdout redirection",
+    };
+    format!(
+        "{place} projected a structured value and tried to execute {} with argv ({}). Use :to json or printf to send data",
+        arguments[0],
+        arguments.join(" ")
+    )
 }

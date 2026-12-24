@@ -71,11 +71,11 @@ for (argument in $comp_args) {
         }
         if not {
             if (~ $after_options no && ~ $argument -?*) {
-                flags=words{comp-drop-prefix - $argument}
+                flags=*_{comp-drop-prefix - $argument}
                 scanning=yes
-                for (flag in words{comp-characters $flags}) {
+                for (flag in *_{comp-characters $flags}) {
                     if (~ $scanning yes) {
-                        flags=words{comp-drop-prefix $flag $flags}
+                        flags=*_{comp-drop-prefix $flag $flags}
                         if (~ $value_flags *^$flag^*) {
                             scanning=no
                             if (~ $flags '') pending=$flag
@@ -102,7 +102,7 @@ attached=''
 jump=no
 if (~ $after_options no && ~ $pending '' && ~ $prefix -J?*) {
     attached=-J
-    prefix=words{comp-drop-prefix -J $prefix}
+    prefix=*_{comp-drop-prefix -J $prefix}
     jump=yes
 }
 if (~ $after_options no && ~ $pending '' && ~ $attached '' && ~ $prefix -*) {
@@ -119,13 +119,13 @@ if (~ $comp_command scp && ~ $jump no && ! ~ $prefix *^'@'^*) comp-paths
 
 jump_prefix=''
 if (~ $jump yes && ~ $prefix *,*) {
-    parts=words{comp-split-last , $prefix}
+    parts=*_{comp-split-last , $prefix}
     jump_prefix=$parts(1)^,
     prefix=$parts(2)
 }
 user=''
 if (~ $prefix *^'@'^*) {
-    parts=words{comp-split-last '@' $prefix}
+    parts=*_{comp-split-last '@' $prefix}
     user=$parts(1)^'@'
 }
 ending=''
@@ -135,7 +135,7 @@ if (~ $comp_command scp && ~ $jump no) {
     ending=:
     suffix=none
 }
-for (name in words{comp-ssh-config $_config}) {
+for (name in *_{comp-ssh-config $config}) {
     if (! ~ $name '' '!'* -* *^'*'^* *^'?'^* *^'['^* *^']'^* *%* *^'@'^* *:* */* && comp-clean-word $name)
         comp-item $attached^$jump_prefix^$user^$name^$ending 'SSH hosts' '' $suffix
 }

@@ -58,7 +58,7 @@ impl Shell {
             return Ok(());
         }
         self.hook_directory = Some(current.clone());
-        let status = self.status;
+        let status = self.status();
         let words = self.variable(b"status").unwrap_or_default();
         let result = self.run_function(b"rcrs_chpwd", &[current.into_os_string()]);
         self.restore_status(status, words);
@@ -85,13 +85,16 @@ impl Shell {
 
     pub(super) fn cd(&mut self, args: &[Bytes]) -> Result<(), Error> {
         if args.len() > 1 {
-            return Err(Error::eval("too many arguments to cd"));
+            return Err(Error::runtime("too many arguments to cd"));
         }
         let target = args
             .first()
             .cloned()
             .or_else(|| self.lookup(b"home")?.into_iter().next())
             .unwrap_or_default();
+        if self.structured_data() && target.contains(&0) {
+            return Err(Error::runtime("NUL in directory pathname"));
+        }
         let path = Path::new(OsStr::from_bytes(&target));
         let success = self.change_using_cdpath(path, true);
         if !success {
@@ -145,9 +148,9 @@ impl Shell {
             (b"pushd", []) => self.back_to_saved_directory(true),
             (b"popd", []) => self.back_to_saved_directory(false),
             (b"dirs", []) => self.print_directory_stack(),
-            (b"pushd", _) => return Err(Error::eval("usage: pushd [DIRECTORY]")),
-            (b"popd", _) => return Err(Error::eval("usage: popd")),
-            (b"dirs", _) => return Err(Error::eval("usage: dirs")),
+            (b"pushd", _) => return Err(Error::runtime("usage: pushd [DIRECTORY]")),
+            (b"popd", _) => return Err(Error::runtime("usage: popd")),
+            (b"dirs", _) => return Err(Error::runtime("usage: dirs")),
             _ => unreachable!(),
         };
         if let Err(error) = &result {

@@ -77,14 +77,14 @@ if (~ $comp_prefix -*) exit 0
 
 switch ($subcommand) {
 case start
-    for (name in words{comp-flaws stopped})
+    for (name in *_{comp-flaws stopped})
         comp-item $name instances 'Stopped Flaws instance' space
 case stop hibernate ssh web
-    for (name in words{comp-flaws running})
+    for (name in *_{comp-flaws running})
         comp-item $name instances 'Running Flaws instance' space
 case terminate scp
     if (~ $subcommand scp && ~ $comp_prefix *:*) exit 0
-    for (name in words{comp-flaws any}) {
+    for (name in *_{comp-flaws any}) {
         if (~ $subcommand scp)
             comp-item $name^: instances 'Flaws instance' none
         if not

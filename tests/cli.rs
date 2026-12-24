@@ -59,6 +59,82 @@ fn initializes_an_rc_file_and_preserves_user_edits() {
 }
 
 #[test]
+fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
+    let root = std::env::temp_dir().join(format!("rcrs-migrate-test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let original = root.join("rc");
+    let before = b"# keep invalid UTF-8: \xff\r\nv={{x old}}\r\necho executed >marker\r\n";
+    let after = b"\r\nfn old { echo {{x old}} |> get x }\r\necho finish # keep\xff\r\n";
+    let legacy = b"config preferences {{ version 1 unknown ({{}} () '`{touch marker}') }}";
+    let bytes = [before.as_slice(), legacy, after].concat();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(&original, &bytes).unwrap();
+    std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o640)).unwrap();
+    for dialect in ["plan9port", "rakitzis"] {
+        let run = |path: &std::path::Path| {
+            Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                .current_dir(&root)
+                .args(["--dialect", dialect, "--migrate-profile"])
+                .arg(path)
+                .output()
+                .unwrap()
+        };
+        let migrated = run(&original);
+        assert!(migrated.status.success(), "{dialect}: {migrated:?}");
+        assert!(migrated.stderr.is_empty(), "{migrated:?}");
+        assert_eq!(migrated.stdout, [before.as_slice(), b"config preferences {{ version: 2, unknown: {{{{:}}, {{}}, '`{touch marker}',}}, }}", after].concat());
+        assert_eq!(std::fs::read(&original).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&original).unwrap().permissions().mode() & 0o777,
+            0o640,
+        );
+        assert!(!root.join("marker").exists());
+        let copy = root.join("copy");
+        std::fs::write(&copy, &migrated.stdout).unwrap();
+        let repeated = run(&copy);
+        assert!(repeated.status.success(), "{repeated:?}");
+        assert_eq!(repeated.stdout, migrated.stdout);
+        let check = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .current_dir(&root)
+            .args(["--dialect", dialect, "--structured-data", "--check"])
+            .arg(&copy)
+            .output()
+            .unwrap();
+        assert!(
+            !check.status.success(),
+            "obsolete executable syntax must not become runnable: {check:?}"
+        );
+        assert!(!root.join("marker").exists());
+        let invalid = root.join("invalid");
+        for declaration in [
+            b"config preferences {{ version: 2, value: `{touch marker} }}".as_slice(),
+            b"config preferences {{ version 1 value `{touch marker} }}",
+            b"config preferences {{ version: 2 unknown true }}",
+            b"config preferences {{'x': version, 1 : val, version: 2}}",
+            b"config preferences {{ version 8 }}",
+            b"config preferences {{ name: Alice }}",
+            b"if (true)\nconfig preferences {{ version 1 unknown yes }}",
+            b"config preferences {{ version 1 unknown yes }} && echo unexpected",
+            b"config preferences {{ version 1 }}\nconfig preferences {{ version 1 }}",
+        ] {
+            std::fs::write(&invalid, [before.as_slice(), declaration, after].concat()).unwrap();
+            let failed = run(&invalid);
+            assert!(!failed.status.success(), "{failed:?}");
+            assert!(failed.stdout.is_empty(), "{failed:?}");
+            assert!(!failed.stderr.is_empty(), "{failed:?}");
+            assert!(!root.join("marker").exists());
+        }
+    }
+}
+
+#[test]
 fn clean_invocation_ignores_environment_functions_in_both_dialects() {
     for (dialect, function) in [("plan9port", "fn#sigexit"), ("rakitzis", "fn_sigexit")] {
         let run = |clean: bool| {
@@ -280,4 +356,154 @@ fn interactive_shell_exports_its_executable_as_shell() {
         .unwrap();
     assert!(script.status.success(), "{script:?}");
     assert_eq!(script.stdout, b"/bin/zsh\n");
+}
+
+#[test]
+fn interactive_prompt_displays_only_final_successful_structured_results() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for dialect in ["plan9port", "rakitzis"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args(["--dialect", dialect, "--structured-data", "-p", "-i"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                b":parse json true; :parse json false\n:parse json null\n:parse json bad\nprintf ok\n",
+            )
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"ok");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("false\n") && stderr.contains("null\n"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("true\n"), "{stderr}");
+        assert_eq!(stderr.matches("json:").count(), 1, "{stderr}");
+    }
+}
+
+#[test]
+fn native_child_record_is_mode_checked_passively_and_ignored_in_classic() {
+    use serde_json::json;
+
+    for (dialect, other) in [("plan9port", "rakitzis"), ("rakitzis", "plan9port")] {
+        let bytes = |value: &str| value.as_bytes().to_vec();
+        let payload = |version, mode, tag, source: &str, value| {
+            json!({
+            "version": version, "mode": mode, "dialect": tag,
+            "state": {
+                "namespaces": [], "function_imports": [], "variable_imports": [],
+                "functions": [{"name": bytes("sigexit"), "namespace": [], "body": {"source": bytes(source)}}],
+                "exports": [{"name": bytes("cfg"), "value": value}]
+            }
+        }).to_string()
+        };
+        let run = |transport: &str, mode: &str, clean: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("rcrs#child", transport)
+                .args(["--dialect", dialect, mode]);
+            if clean {
+                command.arg("--clean");
+            }
+            command
+                .args(["-c", "printf '%s\\n' body $#cfg"])
+                .output()
+                .unwrap()
+        };
+        let valid = payload(
+            1,
+            "native",
+            dialect,
+            "{ printf '%s\\n' hook }",
+            "{{port: 3}}",
+        );
+        let normal = run(&valid, "--structured-data", false);
+        assert!(normal.status.success(), "{normal:?}");
+        assert_eq!(normal.stdout, b"body\n1\nhook\n");
+        assert!(normal.stderr.is_empty(), "{normal:?}");
+        for (output, expected) in [
+            (run(&valid, "--structured-data", true), b"body\n1\n"),
+            (run(&valid, "--rc-compat", false), b"body\n0\n"),
+        ] {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(&output.stdout, expected);
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
+        for record in [
+            payload(2, "native", dialect, "{ true }", "{{port: 3}}"),
+            payload(1, "classic", dialect, "{ true }", "{{port: 3}}"),
+            payload(1, "native", other, "{ true }", "{{port: 3}}"),
+            payload(
+                1,
+                "native",
+                dialect,
+                "{ true }; printf unexpected",
+                "{{port: 3}}",
+            ),
+            payload(
+                1,
+                "native",
+                dialect,
+                "{ true }",
+                "{{port: `{printf unexpected}}}",
+            ),
+            "{broken".into(),
+        ] {
+            let rejected = run(&record, "--structured-data", false);
+            assert!(!rejected.status.success(), "{rejected:?}");
+            assert!(rejected.stdout.is_empty(), "{rejected:?}");
+            assert!(
+                String::from_utf8_lossy(&rejected.stderr).contains("native child environment"),
+                "{rejected:?}"
+            );
+        }
+        let invalid_body = payload(1, "native", dialect, "{", "{{port: 3}}");
+        let mut invalid_fields: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        invalid_fields["state"]["functions"] = json!({"unexpected": "callable shape"});
+        invalid_fields["state"]["function_imports"] = json!([false]);
+        let invalid_fields = invalid_fields.to_string();
+        assert!(
+            !run(&invalid_fields, "--structured-data", false)
+                .status
+                .success()
+        );
+        for record in [invalid_body, invalid_fields] {
+            let clean = run(&record, "--structured-data", true);
+            assert!(clean.status.success(), "{clean:?}");
+            assert_eq!(clean.stdout, b"body\n1\n");
+            assert!(clean.stderr.is_empty(), "{clean:?}");
+        }
+    }
+}
+
+#[test]
+fn classic_environment_keeps_transport_like_word_keys() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_clear()
+            .env("rcrs#child", "root")
+            .env("rcrs#child.0", "chunk")
+            .env("rcrs#child#rcrs#child", "escape")
+            .args([
+                "--dialect", dialect, "--rc-compat", "-c",
+                "$0 -c 'printf ''%s\n'' $''rcrs#child'' $''rcrs#child.0'' $''rcrs#child#rcrs#child'''",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"root\nchunk\nescape\n", "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
 }

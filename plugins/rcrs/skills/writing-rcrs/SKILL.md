@@ -42,7 +42,7 @@ files or the login shell.
 Use the target executable for checks. From an ordinary host shell, run
 `rcrs --check file.rc` for parsing and `rcrs --analyze file.rc` for JSON
 diagnostics. Look up actual signatures with
-`rcrs --clean -c 'help get |> emit json'`. If the executable is unavailable,
+`rcrs --clean -c 'help :get |> :to json'`. If the executable is unavailable,
 say which checks remain unverified.
 
 Use host-provided rcrs diagnostics, hover, and go-to-definition when

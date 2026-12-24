@@ -13,15 +13,15 @@ fn poetry-options {
 }
 
 fn poetry-environments {
-    for (line in words{comp-run line poetry env list --full-path}) {
-        name=words{comp-first-field $line}
+    for (line in *_{comp-run line poetry env list --full-path}) {
+        name=*_{comp-first-field $line}
         if (! ~ $name '') comp-item $name environments 'Poetry environment' space
     }
 }
 
 fn poetry-packages {
-    for (line in words{comp-run line poetry show --only main --no-ansi}) {
-        name=words{comp-first-field $line}
+    for (line in *_{comp-run line poetry show --only main --no-ansi}) {
+        name=*_{comp-first-field $line}
         if (! ~ $name '') comp-item $name packages 'Poetry package' space
     }
 }

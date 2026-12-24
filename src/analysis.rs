@@ -1,5 +1,6 @@
 //! Read-only source analysis used by the shell and external clients.
 mod flow;
+mod lint;
 
 use crate::completion::{self, Context, Position};
 use crate::core::{Dialect, Error, syntax};
@@ -107,6 +108,8 @@ pub struct Analysis {
 pub fn analyze(source: &[u8], options: Options, input: Input) -> Analysis {
     let (tree, errors) = syntax::parse_for_analysis(source, options.dialect, !options.rc_compat);
     let mut index = Index::default();
+    index.native = !options.rc_compat;
+    index.dialect = options.dialect;
     let flow = index.compile(&tree);
     index.symbols.sort_by_key(|symbol| symbol.definition.start);
     let mut diagnostics = Vec::new();
@@ -119,6 +122,10 @@ pub fn analyze(source: &[u8], options: Options, input: Input) -> Analysis {
         } else {
             diagnostics.push(diagnostic);
         }
+    }
+    if !options.rc_compat {
+        diagnostics.extend(lint::diagnostics(&tree, input));
+        diagnostics.sort_by_key(|diagnostic| diagnostic.range.start);
     }
     Analysis {
         version: 1,
@@ -310,7 +317,7 @@ fn syntax_topic(source: &str, cursor: usize, options: Options) -> Option<(Entry,
         TokenKind::DataPipe => "data-pipe",
         TokenKind::Pipe(..) => "byte-pipe",
         TokenKind::Redirect(_) => "redirection",
-        TokenKind::Op(Op::Flatten | Op::Join) => "list-splicing",
+        TokenKind::Unpack(_) | TokenKind::Op(Op::Join) => "list-splicing",
         TokenKind::Op(Op::Substitute | Op::SplitSubstitute) => "command-substitution",
         TokenKind::Word(ref text, false)
             if text == b"fn"
@@ -410,7 +417,19 @@ pub fn static_completions(
     } else if context.position == Position::Argument
         && !options.rc_compat
         && args.is_empty()
-        && matches!(context.command.as_deref(), Some("emit" | "read" | "parse"))
+        && matches!(
+            context.command.as_deref(),
+            Some(
+                ":to"
+                    | ":encode"
+                    | ":read"
+                    | ":parse"
+                    | "rcrs:to"
+                    | "rcrs:encode"
+                    | "rcrs:read"
+                    | "rcrs:parse"
+            )
+        )
     {
         let topic = context
             .command

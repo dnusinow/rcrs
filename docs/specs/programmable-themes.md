@@ -33,31 +33,31 @@ arguments receives the context in `$1`.
 
 ```rc
 fn demo-prompt {
-    directory=words{get cwd $1}
+    directory={:get cwd $1}
     clock=`{date '+%H:%M'}
     accent=ok
-    if (data test get (status failed) $1)
+    if (~ *_{:get {{status, failed}} $1} true)
         accent=error
 
     yield {{
-        primary (
-            {{text $directory style directory}}
-            {{kind line_break}}
-            {{text '❯ ' style $accent}}
-        )
-        right ({{text $clock style muted}})
-        right_line 1
-        continuation ({{text '> ' style muted}})
+        primary: {{
+            {{text: $directory, style: directory}},
+            {{kind: line_break}},
+            {{text: '❯ ', style: $accent}},
+        }},
+        right: {{{{text: $clock, style: muted}}}},
+        right_line: 1,
+        continuation: {{{{text: '> ', style: muted}}}},
     }}
 }
 
-layout=(
-    {{record style name directory fg cyan attrs (bold)}}
-    {{record style name ok fg green}}
-    {{record style name error fg bright-red attrs (bold)}}
-    {{record style name muted fg cyan attrs (dim)}}
-    {{record prompt name demo-prompt}}
-)
+layout={{
+    {{record: style, name: directory, fg: cyan, attrs: {{bold}}}},
+    {{record: style, name: ok, fg: green}},
+    {{record: style, name: error, fg: bright-red, attrs: {{bold}}}},
+    {{record: style, name: muted, fg: cyan, attrs: {{dim}}}},
+    {{record: prompt, name: demo-prompt}},
+}}
 theme define demo $layout
 theme use demo
 ```
@@ -82,9 +82,9 @@ the same fields as the callback argument. It uses the current shell status
 and the editor mode a fresh prompt starts in. Its `preview` field is false.
 
 ```rc
-theme context |> emit json
-theme context |> get (status code)
-{theme context |> emit json} | jq .
+theme context |> :to json
+theme context |> :get {{status, code}}
+theme context |> :to json | jq .
 ```
 
 | Field | Type and meaning |

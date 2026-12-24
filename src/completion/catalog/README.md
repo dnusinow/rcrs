@@ -19,8 +19,8 @@ description or suffix. The suffix can be `space`, `slash`, or `none`.
 Candidates are literal values. The editor handles prefix matching, ordering,
 deduplication, and quoting on insertion.
 
-Dynamic providers can use `words{comp-run line PROGRAM ARG ...}` or
-`words{comp-run nul PROGRAM ARG ...}` for bounded subprocess output. The
+Dynamic providers can use `*_{comp-run line PROGRAM ARG ...}` or
+`*_{comp-run nul PROGRAM ARG ...}` for bounded subprocess output. The
 process runs in the request's working directory and uses its command search
 path, only if the current directory is covered by `completion.trusted-directories`. Trusted tool probes may use credentials and load project configuration. `comp-paths` offers local path completions. `comp-ssh-config` reads
 OpenSSH `Host` operands and expands `Include` files. `comp-json-field` extracts
