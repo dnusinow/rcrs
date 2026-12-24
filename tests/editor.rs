@@ -2002,7 +2002,7 @@ fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
 fn menu_frontend_accept_from_loading_is_consumed() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn slow-match { sleep 0.04; yield {{c1}} }; fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default, match: slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
+            tty.write_all(b"fn slow-match { sleep 0.15; yield {{c1}} }; fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default, match: slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
             wait_for_keys_prompt(tty, received);
             tty.write_all(b"echo program\t\x14").unwrap();
             read_until(tty, received, "Filter (1)");

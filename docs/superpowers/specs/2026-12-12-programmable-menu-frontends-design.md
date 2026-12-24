@@ -322,7 +322,7 @@ Preserve file marks across scans by exact
 path within the original directory. Clear provider marks on a new request,
 as the provider contract supplies no stable identity across replies.
 
-Proposed initial limits are 100 ms per automatic callback, 64 KiB per
+The initial limits are 500 ms per automatic callback, 64 KiB per
 encoded reply and 1 MiB per candidate snapshot. Measure typing latency on
 large directories before freezing those limits. Never silently truncate a
 candidate set to fit. A missing function, timeout, malformed result,
