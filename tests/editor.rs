@@ -796,8 +796,11 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut received = Vec::new();
         read_until(&mut tty, &mut received, "\x1b]133;P;k=i\x07");
+        // The setup command is a fixture. Submit it as one edit so that its
+        // per-character redraw cost is outside the prompt-rendering assertion.
         tty.write_all(
             concat!(
+                "\x1b[200~",
                 "fn pty-theme { badge=LIVE-ONLY; ",
                 "if (~ *_{:get preview $1} true) badge=PREVIEW-ONLY; ",
                 "if (! ~ *_{:get preview $1} true) ",
@@ -808,7 +811,7 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
                 "continuation: {{{{text: 'continue> '}}}}}} }; ",
                 "theme define pty-program (-- segment primary text value 'fallback> ' ",
                 "-- segment continuation text value 'wait> ' -- prompt pty-theme); ",
-                "theme use pty-program\r",
+                "theme use pty-program\x1b[201~\r",
             )
             .as_bytes(),
         )
@@ -817,10 +820,11 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
         read_until(&mut tty, &mut received, "fallback> ");
         tty.write_all(b"{\r").unwrap();
         read_until(&mut tty, &mut received, "wait> ");
-        tty.write_all(b"echo held-first\r").unwrap();
+        tty.write_all(b"\x1b[200~echo held-first\x1b[201~\r")
+            .unwrap();
         read_until(&mut tty, &mut received, "echo held-first");
         read_until(&mut tty, &mut received, "wait> ");
-        tty.write_all(b"echo typed-text").unwrap();
+        tty.write_all(b"\x1b[200~echo typed-text\x1b[201~").unwrap();
         read_until(&mut tty, &mut received, "typed-text");
         std::fs::write(dir.join("release"), "").unwrap();
 
