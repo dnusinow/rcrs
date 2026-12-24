@@ -228,6 +228,13 @@ fn editor_pty() -> (File, File) {
     unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
 
+// Fixture commands configure the shell in one edit. Keep individual key events
+// for the interaction that the test exercises.
+fn submit_setup(tty: &mut File, received: &mut Vec<u8>, source: &str) {
+    write!(tty, "\x1b[200~{source}\x1b[201~\r").unwrap();
+    wait_for_keys_prompt(tty, received);
+}
+
 fn wait_for_keys_prompt(tty: &mut File, received: &mut Vec<u8>) {
     read_until(tty, received, "\x1b[?2004l");
     read_until(tty, received, "\x1b[?2004h");
@@ -484,7 +491,6 @@ fn pty_preserves_paste_and_restores_terminal_modes() {
         read_until(&mut tty, &mut received, "Filter (1): option-b");
         tty.write_all(b"\x07").unwrap();
         tty.write_all(b"\x1b").unwrap();
-        std::thread::sleep(Duration::from_millis(70));
         read_until(&mut tty, &mut received, "ViNormal> ");
         tty.write_all(b"Hxi x").unwrap();
         tty.write_all(b"\x01\x04\r").unwrap();
@@ -1563,8 +1569,11 @@ fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
                 .env_remove("COLORTERM");
         },
         |tty, received| {
-            tty.write_all(b"theme define live-color -- style accent fg '#123456' -- role command accent -- role completion_selected accent -- segment primary text value 'keys> ' style accent; theme use live-color; bind emacs ctrl-o editor preferences\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "theme define live-color -- style accent fg '#123456' -- role command accent -- role completion_selected accent -- segment primary text value 'keys> ' style accent; theme use live-color; bind emacs ctrl-o editor preferences",
+            );
 
             tty.write_all(b"\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
@@ -1947,8 +1956,11 @@ fn alternative_menu_examples_work_in_the_editor() {
 fn menu_frontend_renders_completion_and_editor_actions() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn ui-ribbon { yield {{rows: {{ {{ {{text: 'RIBBON '}}, {{text: *_{:get context $1} }}, {{text: ' '}}, {{text: *_{:get query $1} }} }} }} }} }; menu define ribbon {{offer: query, render: ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn ui-ribbon { yield {{rows: {{ {{ {{text: 'RIBBON '}}, {{text: *_{:get context $1} }}, {{text: ' '}}, {{text: *_{:get query $1} }} }} }} }} }; menu define ribbon {{offer: query, render: ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "RIBBON completion.argument");
             tty.write_all(b"only").unwrap();
@@ -1968,8 +1980,11 @@ fn menu_frontend_renders_completion_and_editor_actions() {
 fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn ribbon-key { if (~ *_{:get {{event, name}} '' $1} cancel && ! ~ *_{:get query $1} '') yield {{action: set-query, query: ''}}; yield {{action: default}} }; fn ribbon-choice { yield {{action: accept, id: c1}} }; menu define ribbon {{offer: query, update: ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn ribbon-key { if (~ *_{:get {{event, name}} '' $1} cancel && ! ~ *_{:get query $1} '') yield {{action: set-query, query: ''}}; yield {{action: default}} }; fn ribbon-choice { yield {{action: accept, id: c1}} }; menu define ribbon {{offer: query, update: ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "Filter (2)");
             tty.write_all(b"east").unwrap();
@@ -1991,8 +2006,11 @@ fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
 fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn stop-enter { if (~ *_{:get {{event, name}} '' $1} accept) yield {{action: stay}}; yield {{action: default}} }; fn show-note { yield {{c0: 'ROW-NOTE'}} }; menu define ribbon {{offer: query, update: stop-enter, annotate: show-note}}; menu use completion ribbon; complete static echo -- program-east\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn stop-enter { if (~ *_{:get {{event, name}} '' $1} accept) yield {{action: stay}}; yield {{action: default}} }; fn show-note { yield {{c0: 'ROW-NOTE'}} }; menu define ribbon {{offer: query, update: stop-enter, annotate: show-note}}; menu use completion ribbon; complete static echo -- program-east",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "ROW-NOTE");
             tty.write_all(b"\r\x07\r").unwrap();
@@ -2006,8 +2024,11 @@ fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
 fn menu_frontend_accept_from_loading_is_consumed() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn slow-match { sleep 0.15; yield {{c1}} }; fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default, match: slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn slow-match { sleep 0.15; yield {{c1}} }; fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default, match: slow-match}}; menu bind ribbon ctrl-t accept; menu use completion ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t\x14").unwrap();
             read_until(tty, received, "Filter (1)");
             tty.write_all(b"\x07").unwrap();
@@ -2023,8 +2044,11 @@ fn menu_frontend_accept_from_loading_is_consumed() {
 fn menu_frontend_replay_uses_the_original_key() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default}}; menu bind ribbon ctrl-t replay; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn menu-default { yield {{action: default}} }; menu define ribbon {{offer: query, update: menu-default}}; menu bind ribbon ctrl-t replay; menu use completion ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "Filter (2)");
             tty.write_all(b"w\x14x").unwrap();
@@ -2112,8 +2136,11 @@ fn menu_frontend_foreground_stop_resume_and_interrupt_restore_the_terminal() {
 fn menu_frontend_timeout_falls_back_to_stock_once() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn slow-render { sleep 1; yield {{rows: {{ {{ {{text: 'STALE-MENU-RENDER'}} }} }} }} }; menu define ribbon {{offer: query, render: slow-render}}; menu use completion ribbon; complete static echo -- program-east program-west\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn slow-render { sleep 1; yield {{rows: {{ {{ {{text: 'STALE-MENU-RENDER'}} }} }} }} }; menu define ribbon {{offer: query, render: slow-render}}; menu use completion ribbon; complete static echo -- program-east program-west",
+            );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "timed out");
             read_until(tty, received, "Filter (2)");
@@ -2188,8 +2215,11 @@ fn command_picker_shows_current_bindings_and_hides_replaced_shortcuts() {
 fn describe_key_inspects_a_chord_and_completion_fallback_without_running_commands() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"touched=no; fn observed { touched=yes; echo unexpected }; bind emacs ctrl-v observed; bind emacs ctrl-o editor describe-key; bind completion ctrl-o editor describe-key; bind chord emacs 'k j' observed; complete static echo -- alpha omega\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "touched=no; fn observed { touched=yes; echo unexpected }; bind emacs ctrl-v observed; bind emacs ctrl-o editor describe-key; bind completion ctrl-o editor describe-key; bind chord emacs 'k j' observed; complete static echo -- alpha omega",
+            );
 
             tty.write_all(b"echo draft\x0f").unwrap();
             read_until(tty, received, "Describe key (emacs)");
@@ -2679,10 +2709,11 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
 fn programmable_preference_value_picker_returns_a_preview_before_apply() {
     with_keys_prompt(
         |tty, received| {
-            // Paste the setup in one edit so slow terminals need only one redraw.
-            tty.write_all(b"\x1b[200~fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: *_{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences\x1b[201~\r")
-                .unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: *_{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences",
+            );
 
             tty.write_all(b"\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
@@ -2724,8 +2755,11 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
 fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draft() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn sample-render { if (~ *_{:get preview $1} true) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: *_{:get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences\r").unwrap();
-            wait_for_keys_prompt(tty, received);
+            submit_setup(
+                tty,
+                received,
+                "fn sample-render { if (~ *_{:get preview $1} true) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: *_{:get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences",
+            );
             tty.write_all(b"echo original draft\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");
             tty.write_all(b"/menu.route.completion.git.branch\r")
