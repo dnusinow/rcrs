@@ -119,12 +119,14 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
         expect_pty(&mut master, &mut transcript, b"RECOVERED")
     })();
 
-    drop(master);
     if exercise.is_err() {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
     let mut status = 0;
+    // Keep the controlling terminal open until the session leader exits.
+    // Closing the PTY master can deliver SIGHUP after RECOVERED is written.
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    drop(master);
     assert!(
         exercise.is_ok() && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
         "{exercise:?}, wait status {status}, transcript {}",
