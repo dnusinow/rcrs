@@ -12,18 +12,18 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use structured::Structured;
 pub use structured::{Argument, PinnedFunction};
 
-use crate::jobs::{Jobs, Started, WaitOutcome};
+use crate::jobs::{self, ForegroundPipeline, Jobs, PipelineInterrupt, Started, WaitOutcome};
 
 type Bytes = Vec<u8>;
 type Values = Vec<Bytes>;
@@ -82,6 +82,8 @@ impl Field {
 enum Flow {
     Normal,
     Exit,
+    Errexit,
+    Interrupted(i32),
     Return,
     Break,
     Continue,
@@ -114,6 +116,8 @@ pub struct Shell {
     handler_names: HashSet<Bytes>,
     children: Vec<(i32, Option<Outcome>)>,
     substitutions: Vec<(i32, OwnedFd)>,
+    saved_fds: Vec<Weak<RefCell<OwnedFd>>>,
+    parent_pipeline_stage: bool,
     test_depth: usize,
     function_depth: usize,
     temporary_assignment_depth: usize,
@@ -121,6 +125,7 @@ pub struct Shell {
     loop_depth: usize,
     in_child: bool,
     jobs: Option<Jobs>,
+    foreground_pipeline: Option<ForegroundPipeline>,
     inherited_job_counts: (usize, usize),
     current_source: String,
     conditional: Option<bool>,
@@ -268,6 +273,8 @@ impl Shell {
             handler_names: HashSet::new(),
             children: Vec::new(),
             substitutions: Vec::new(),
+            saved_fds: Vec::new(),
+            parent_pipeline_stage: false,
             test_depth: 0,
             function_depth: 0,
             temporary_assignment_depth: 0,
@@ -275,6 +282,7 @@ impl Shell {
             loop_depth: 0,
             in_child: false,
             jobs: None,
+            foreground_pipeline: None,
             inherited_job_counts: (0, 0),
             current_source: String::new(),
             conditional: None,
@@ -427,7 +435,11 @@ impl Shell {
     // A temporary status is ordinary scoped state except when return, yield,
     // exit or errexit has selected the outcome which must leave this scope.
     fn restore_temporary_status(&self, name: &[u8]) -> bool {
-        name != b"status" || !matches!(self.flow, Flow::Return | Flow::Exit)
+        name != b"status"
+            || !matches!(
+                self.flow,
+                Flow::Return | Flow::Exit | Flow::Errexit | Flow::Interrupted(_)
+            )
     }
 
     /// Restore the dialect's original status binding. The numeric argument is
@@ -450,6 +462,10 @@ impl Shell {
 
     fn enter_subshell(&mut self, inherit_builtins: bool) {
         self.inherited_job_counts = (self.job_count(), self.stopped_job_count());
+        if let Some(pipeline) = self.foreground_pipeline.take() {
+            pipeline.disown_in_child();
+        }
+        self.parent_pipeline_stage = false;
         self.jobs = None;
         if !inherit_builtins {
             self.hook = None;
@@ -597,7 +613,7 @@ impl Shell {
     }
 
     pub fn exited(&self) -> bool {
-        matches!(self.flow, Flow::Exit)
+        matches!(self.flow, Flow::Exit | Flow::Errexit)
     }
 
     pub fn finish(&mut self) -> Result<i32, Error> {
@@ -738,7 +754,11 @@ impl Shell {
     ) -> Result<i32, Error> {
         self.run_entry(|shell| {
             shell.take_data_result();
-            if let Err(error) = operation(shell) {
+            let result = operation(shell);
+            if shell.entry_depth == 1 && matches!(shell.flow, Flow::Interrupted(_)) {
+                shell.flow = Flow::Normal;
+            }
+            if let Err(error) = result {
                 shell.take_data_result();
                 if shell.structured_data() {
                     shell.set_status(1);
@@ -930,19 +950,55 @@ impl Shell {
     fn update_status(&mut self, outcomes: Vec<Outcome>) {
         self.last_substitution_failure = None;
         self.last_runtime_error = None;
-        let values: Values = outcomes
+        let values = outcomes
             .into_iter()
-            .map(|outcome| match outcome {
-                Outcome::Exit(0) if self.dialect == Dialect::Plan9Port => Vec::new(),
-                Outcome::Exit(code) => code.to_string().into_bytes(),
-                Outcome::Signal(signal) if self.dialect == Dialect::Plan9Port => {
-                    plan9_signal_status(signal).into_bytes()
-                }
-                Outcome::Signal(signal) => known_signal_name(signal)
-                    .map_or_else(|| format!("-{signal}"), str::to_owned)
-                    .into_bytes(),
-            })
+            .map(|outcome| self.report_outcome(outcome))
             .collect();
+        self.assign_pipeline_status(values);
+    }
+
+    fn report_outcome(&self, outcome: Outcome) -> Bytes {
+        match outcome {
+            Outcome::Exit(0) if self.dialect == Dialect::Plan9Port => Vec::new(),
+            Outcome::Exit(code) => code.to_string().into_bytes(),
+            Outcome::Signal {
+                signal,
+                pid,
+                core_dump,
+            } => match self.dialect {
+                Dialect::Plan9Port => {
+                    let mut status = plan9_signal_status(signal);
+                    if core_dump {
+                        status.push_str(" (core dumped)");
+                    }
+                    if !self.structured_data()
+                        && let Some(pid) = pid
+                    {
+                        eprintln!("{pid}: {status}");
+                    }
+                    status.into_bytes()
+                }
+                Dialect::Rakitzis => {
+                    if !self.structured_data()
+                        && pid.is_some()
+                        && (core_dump || !matches!(signal, libc::SIGINT | libc::SIGPIPE))
+                    {
+                        let message = rakitzis_signal_message(signal);
+                        let suffix = if core_dump { "--core dumped" } else { "" };
+                        eprintln!("{message}{suffix}");
+                    }
+                    let mut status = known_signal_name(signal)
+                        .map_or_else(|| format!("-{signal}"), str::to_owned);
+                    if core_dump {
+                        status.push_str("+core");
+                    }
+                    status.into_bytes()
+                }
+            },
+        }
+    }
+
+    fn assign_pipeline_status(&mut self, values: Values) {
         let values = if self.dialect == Dialect::Plan9Port {
             vec![values.join(&b'|')]
         } else {
@@ -987,7 +1043,7 @@ impl Shell {
             && self.test_depth == 0
             && matches!(self.flow, Flow::Normal)
         {
-            self.flow = Flow::Exit;
+            self.flow = Flow::Errexit;
         }
     }
 
@@ -999,6 +1055,9 @@ impl Shell {
         self.take_data_result();
         self.last_substitution_failure = None;
         self.last_runtime_error = None;
+        if self.check_pipeline_interrupt() {
+            return Ok(());
+        }
         let resource_base = self.substitutions.len();
         let result = self.eval_inner(command, bind_result);
         for (pid, descriptor) in self.substitutions.drain(resource_base..) {
@@ -1012,7 +1071,29 @@ impl Shell {
         self.finish_expansion(result)
     }
 
+    fn check_pipeline_interrupt(&mut self) -> bool {
+        if matches!(self.flow, Flow::Interrupted(_)) {
+            return true;
+        }
+        if self.parent_pipeline_stage
+            && let Some(signal) = jobs::pipeline_interrupt()
+        {
+            self.interrupt_pipeline(signal);
+            return true;
+        }
+        false
+    }
+
+    fn interrupt_pipeline(&mut self, signal: i32) {
+        self.flow = Flow::Interrupted(signal);
+        self.update_status(vec![Outcome::signal(signal)]);
+        self.take_data_result();
+    }
+
     fn finish_runtime_failure(&mut self, result: Result<(), Error>) -> Result<(), Error> {
+        if self.check_pipeline_interrupt() {
+            return Ok(());
+        }
         if let Err(error) = &result {
             self.take_data_result();
             if self.structured_data()
@@ -1334,15 +1415,20 @@ impl Shell {
                 }
             }
             Command::Pipe(..) => {
-                self.pipeline(command)?;
-                self.errexit();
+                self.pipeline(command, bind_result)?;
+                if self.structured_data() || self.dialect == Dialect::Rakitzis {
+                    self.errexit();
+                }
             }
         }
         Ok(())
     }
 
     fn redirect_runs_in_child(&self, bind_result: bool) -> bool {
-        self.dialect == Dialect::Rakitzis && !self.in_child && !bind_result
+        self.dialect == Dialect::Rakitzis
+            && !self.in_child
+            && !self.parent_pipeline_stage
+            && !bind_result
     }
 
     fn eval_redirected_child(&mut self, command: &Command) -> Result<(), Error> {
@@ -1464,7 +1550,7 @@ impl Shell {
         conditional: &mut Option<bool>,
     ) -> Result<(), Error> {
         for command in commands {
-            if !matches!(self.flow, Flow::Normal) {
+            if self.check_pipeline_interrupt() || !matches!(self.flow, Flow::Normal) {
                 break;
             }
             // A skipped if-not branch is part of the preceding conditional.
@@ -1781,27 +1867,53 @@ impl Shell {
         Ok(fields)
     }
 
+    fn reserve_descriptors(&mut self, fds: &[i32]) -> io::Result<i32> {
+        let minimum = private_descriptor_minimum(fds.iter().copied())?;
+        if let Some(jobs) = &self.jobs {
+            jobs.reserve_terminal(fds, minimum)?;
+        }
+        if let Some(pipeline) = &self.foreground_pipeline {
+            pipeline.reserve_descriptors(fds, minimum)?;
+        }
+        jobs::reserve_interrupt_descriptors(fds, minimum)?;
+        self.saved_fds.retain(|saved| saved.strong_count() != 0);
+        for saved in self.saved_fds.iter().filter_map(Weak::upgrade) {
+            let mut saved = saved.borrow_mut();
+            if fds.contains(&saved.as_raw_fd()) {
+                *saved = process::duplicate_above(saved.as_raw_fd(), minimum)?
+                    .ok_or_else(|| io::Error::other("saved descriptor disappeared"))?;
+            }
+        }
+        Ok(minimum)
+    }
+
+    fn save_descriptor(
+        &mut self,
+        restore: &mut RestoreFds,
+        fd: i32,
+        minimum: i32,
+    ) -> io::Result<()> {
+        let mut saved = None;
+        if let Some(flags) = process::descriptor_flags(fd)? {
+            let copy = process::duplicate_above(fd, minimum)?
+                .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?;
+            let copy = Rc::new(RefCell::new(copy));
+            self.saved_fds.push(Rc::downgrade(&copy));
+            saved = Some((copy, flags));
+        }
+        restore.0.push((fd, saved));
+        Ok(())
+    }
+
     fn redirect(&mut self, redirects: &Redirections) -> Result<RestoreFds, Error> {
-        let mut saved = RestoreFds(Vec::new());
-        let minimum = redirects
+        let fds: Vec<_> = redirects
             .iter()
             .flat_map(|(redirect, _)| [redirect.fd, redirect.source.unwrap_or(0)])
-            .max()
-            .unwrap_or(2)
-            .max(2)
-            .checked_add(1)
-            .ok_or_else(|| Error::eval("descriptor too large"))?;
+            .collect();
+        let minimum = self.reserve_descriptors(&fds)?;
+        let mut saved = RestoreFds(Vec::new());
         for (redirect, word) in redirects {
-            let flags = process::descriptor_flags(redirect.fd)?;
-            let initial = match flags {
-                Some(flags) => Some((
-                    process::duplicate_above(redirect.fd, minimum)?
-                        .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?,
-                    flags,
-                )),
-                None => None,
-            };
-            saved.0.push((redirect.fd, initial));
+            self.save_descriptor(&mut saved, redirect.fd, minimum)?;
             match redirect.kind {
                 RedirectKind::Close => process::close_fd(redirect.fd),
                 RedirectKind::Dup => process::replace(redirect.source.unwrap(), redirect.fd)?,
@@ -1914,9 +2026,31 @@ impl Shell {
     }
 
     fn run_job(&mut self, body: &Command, background: bool) -> Result<(), Error> {
-        let mut launch = self.jobs.as_ref().unwrap().prepare_launch()?;
+        let jobs = self.jobs.as_ref().unwrap();
+        let mut launch = match &self.foreground_pipeline {
+            Some(pipeline) if !background => pipeline.prepare_stage(jobs)?,
+            _ => jobs.prepare_launch()?,
+        };
         let child = self.fork_eval(body, || launch.in_child())?;
         launch.add_child(child)?;
+        if let Some(pipeline) = self.foreground_pipeline.as_mut().filter(|_| !background) {
+            match pipeline.wait_stage(launch)? {
+                Some(WaitOutcome::Stopped(signal)) => self.interrupt_pipeline(signal),
+                Some(WaitOutcome::Signaled {
+                    signal: libc::SIGINT,
+                    ..
+                }) if self.jobs.as_ref().is_some_and(Jobs::has_terminal)
+                    && !self.signal_handlers.contains_key(&libc::SIGINT) =>
+                {
+                    self.interrupt_pipeline(libc::SIGINT);
+                }
+                Some(outcome) => self.update_status(job_outcomes(vec![outcome])),
+                None => {
+                    self.check_pipeline_interrupt();
+                }
+            }
+            return Ok(());
+        }
         let started =
             self.jobs
                 .as_mut()
@@ -1940,6 +2074,7 @@ impl Shell {
         io::stderr().flush()?;
         let pid = process::spawn()?;
         if pid == 0 {
+            jobs::reset_pipeline_interrupt_in_child();
             self.enter_subshell(true);
             self.function_depth = 0;
             self.loop_depth = 0;
@@ -1978,13 +2113,15 @@ impl Shell {
         })?;
         drop(write);
         let mut output = Vec::new();
-        let result = File::from(read).read_to_end(&mut output);
-        let outcome = process::wait(child, false)?.unwrap();
-        result?;
+        let mut children = process::Children::default();
+        children.add(child);
+        let fd = read.as_raw_fd();
+        process::read_pipeline_input(File::from(read), fd, &mut output, usize::MAX)?;
+        let outcome = children.wait()?.remove(0);
         Ok((output, outcome))
     }
 
-    fn pipeline(&mut self, command: &Command) -> Result<(), Error> {
+    fn pipeline(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
         fn flatten<'a>(
             command: &'a Command,
             stages: &mut Vec<&'a Command>,
@@ -1998,38 +2135,61 @@ impl Shell {
                 stages.push(command);
             }
         }
+
+        let local_tail = self.structured_data() || self.dialect == Dialect::Plan9Port;
         let mut stages = Vec::new();
         let mut connections = Vec::new();
-        flatten(command, &mut stages, &mut connections);
-        let minimum = connections
+        if local_tail && !self.structured_data() {
+            // Classic Plan9Port waits for the left subtree as one process.
+            let Command::Pipe(left, from, to, right) = command else {
+                unreachable!()
+            };
+            stages.extend([left.as_ref(), right.as_ref()]);
+            connections.push((*from, *to));
+        } else {
+            flatten(command, &mut stages, &mut connections);
+        }
+        let fds: Vec<_> = connections
             .iter()
             .flat_map(|&(from, to)| [from, to])
-            .max()
-            .unwrap_or(2)
-            .max(2)
-            .checked_add(1)
-            .ok_or_else(|| Error::eval("descriptor too large"))?;
+            .collect();
+        let _interrupt = if local_tail
+            && !self.parent_pipeline_stage
+            && self.jobs.as_ref().is_some_and(Jobs::has_terminal)
+        {
+            Some(PipelineInterrupt::install(
+                self.signal_handlers.contains_key(&libc::SIGINT),
+            )?)
+        } else {
+            None
+        };
+        let minimum = self.reserve_descriptors(&fds)?;
+        let (mut launch, mut relay) = match &self.jobs {
+            Some(jobs) if local_tail => {
+                let (launch, relay) = jobs.prepare_pipeline()?;
+                (Some(launch), relay)
+            }
+            Some(jobs) => (Some(jobs.prepare_launch()?), None),
+            None => (None, None),
+        };
+        if let Some(relay) = &relay {
+            relay.reserve_descriptors(&fds, minimum)?;
+        }
         let pipes = (0..connections.len())
-            .map(|_| {
-                let (read, write) = process::channel()?;
-                let relocate = |fd: OwnedFd| {
-                    if fd.as_raw_fd() < minimum {
-                        process::duplicate_above(fd.as_raw_fd(), minimum)?
-                            .ok_or_else(|| io::Error::other("pipe descriptor became invalid"))
-                    } else {
-                        Ok(fd)
-                    }
-                };
-                Ok((relocate(read)?, relocate(write)?))
-            })
+            .map(|_| process::channel_above(minimum))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut children = Vec::new();
-        let mut launch_error = None;
-        let mut launch = self.jobs.as_ref().map(Jobs::prepare_launch).transpose()?;
-        for (i, stage) in stages.iter().enumerate() {
-            let process = self.fork_eval(stage, || {
+        let mut children = process::Children::default();
+        let forked_count = stages.len() - usize::from(local_tail);
+        for (i, stage) in stages[..forked_count].iter().enumerate() {
+            let pid = self.fork_eval(stage, || {
+                if let Some(relay) = relay.take() {
+                    relay.disown_in_child();
+                }
                 if let Some(launch) = &mut launch {
                     launch.in_child()?;
+                } else {
+                    // Rust ignores SIGPIPE in the shell process.
+                    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
                 }
                 if i > 0 {
                     process::replace(pipes[i - 1].0.as_raw_fd(), connections[i - 1].1)?;
@@ -2042,46 +2202,94 @@ impl Shell {
                     process::close_fd(write.as_raw_fd());
                 }
                 Ok(())
-            });
-            match process {
-                Ok(pid) => {
-                    if let Some(launch) = &mut launch {
-                        launch.add_child(pid)?;
-                    } else {
-                        children.push(pid);
-                    }
-                }
-                Err(error) => {
-                    launch_error = Some(error);
-                    break;
-                }
+            })?;
+            if let Some(launch) = &mut launch {
+                launch.add_child(pid)?;
+            } else {
+                children.add(pid);
             }
         }
-        drop(pipes);
-        if let Some(launch) = launch {
-            if let Some(error) = launch_error {
-                return Err(error);
+
+        if local_tail {
+            let fd = connections.last().unwrap().1;
+            let mut saved = RestoreFds(Vec::new());
+            self.save_descriptor(&mut saved, fd, minimum)?;
+            process::replace(pipes.last().unwrap().0.as_raw_fd(), fd)?;
+            drop(pipes);
+            let pipeline = launch
+                .map(|launch| {
+                    self.jobs.as_ref().unwrap().start_pipeline(
+                        launch,
+                        relay,
+                        self.current_source.clone(),
+                    )
+                })
+                .transpose()?;
+            let surrounding = std::mem::replace(&mut self.foreground_pipeline, pipeline);
+            let previous_stage = std::mem::replace(&mut self.parent_pipeline_stage, true);
+            let evaluation = self.eval_mode(stages.last().unwrap(), bind_result);
+            self.check_pipeline_interrupt();
+            self.parent_pipeline_stage = previous_stage;
+            let pipeline = std::mem::replace(&mut self.foreground_pipeline, surrounding);
+            drop(saved);
+            evaluation?;
+
+            if matches!(self.flow, Flow::Exit) {
+                return Ok(());
             }
-            let Started::Foreground(statuses) =
-                self.jobs
-                    .as_mut()
-                    .unwrap()
-                    .start(launch, self.current_source.clone(), false)?
-            else {
-                unreachable!()
+            let signal = match self.flow {
+                Flow::Interrupted(signal) => Some(signal),
+                _ => None,
             };
-            self.update_status(job_outcomes(statuses));
-            return Ok(());
+            let outcomes = if let Some(pipeline) = pipeline {
+                job_outcomes(
+                    self.jobs
+                        .as_mut()
+                        .unwrap()
+                        .finish_pipeline(pipeline, signal)?,
+                )
+            } else {
+                children.wait()?
+            };
+            if let Some(signal) = jobs::pipeline_interrupt().or(signal) {
+                self.interrupt_pipeline(signal);
+            } else {
+                self.finish_local_pipeline(outcomes);
+            }
+        } else {
+            drop(pipes);
+            let outcomes = if let Some(launch) = launch {
+                let Started::Foreground(statuses) = self.jobs.as_mut().unwrap().start(
+                    launch,
+                    self.current_source.clone(),
+                    false,
+                )?
+                else {
+                    unreachable!()
+                };
+                job_outcomes(statuses)
+            } else {
+                children.wait()?
+            };
+            self.update_status(outcomes);
         }
-        let mut outcomes = Vec::new();
-        for child in children {
-            outcomes.push(process::wait(child, false)?.unwrap());
-        }
-        if let Some(error) = launch_error {
-            return Err(error);
-        }
-        self.update_status(outcomes);
         Ok(())
+    }
+
+    fn finish_local_pipeline(&mut self, outcomes: Vec<Outcome>) {
+        let mut status: Values = outcomes
+            .into_iter()
+            .map(|outcome| self.report_outcome(outcome))
+            .collect();
+        if self.dialect == Dialect::Plan9Port {
+            status.push(self.status_words().first().cloned().unwrap_or_default());
+        } else {
+            status.extend_from_slice(self.status_words());
+        }
+        self.assign_pipeline_status(status);
+        if !self.status_success() {
+            self.take_data_result();
+        }
     }
 
     fn reap(&mut self) {
@@ -2255,15 +2463,12 @@ impl Shell {
             let result = if replace {
                 Err(child.exec())
             } else {
-                child.status()
+                child.spawn()
             };
             match result {
-                Ok(status) => {
-                    use std::os::unix::process::ExitStatusExt;
-                    self.update_status(vec![status.code().map_or_else(
-                        || Outcome::Signal(status.signal().unwrap_or(1)),
-                        Outcome::Exit,
-                    )]);
+                Ok(child) => {
+                    let outcome = process::wait(child.id() as i32, false)?.unwrap();
+                    self.update_status(vec![outcome]);
                     return Ok(());
                 }
                 Err(error)
@@ -2741,18 +2946,6 @@ impl Shell {
                             Some(outcome) => outcome,
                             None => process::wait(pid, false)?.unwrap(),
                         };
-                        if self.dialect == Dialect::Rakitzis
-                            && let Outcome::Signal(signal) = outcome
-                            && signal != libc::SIGINT
-                            && signal != libc::SIGPIPE
-                        {
-                            let name = if signal == libc::SIGKILL {
-                                "killed".to_owned()
-                            } else {
-                                signal_name(signal)
-                            };
-                            eprintln!("{name}");
-                        }
                         statuses.push(outcome);
                     } else {
                         return Err(Error::runtime(format!("`{pid}' is not a child")));
@@ -2841,7 +3034,16 @@ fn job_outcomes(outcomes: Vec<WaitOutcome>) -> Vec<Outcome> {
         .into_iter()
         .map(|outcome| match outcome {
             WaitOutcome::Exited(code) => Outcome::Exit(code),
-            WaitOutcome::Signaled(signal) | WaitOutcome::Stopped(signal) => Outcome::Signal(signal),
+            WaitOutcome::Signaled {
+                signal,
+                pid,
+                core_dump,
+            } => Outcome::Signal {
+                signal,
+                pid: Some(pid),
+                core_dump,
+            },
+            WaitOutcome::Stopped(signal) => Outcome::signal(signal),
         })
         .collect()
 }
@@ -2874,7 +3076,17 @@ fn temp_content(bytes: &[u8]) -> io::Result<File> {
     }
 }
 
-struct RestoreFds(Vec<(i32, Option<(OwnedFd, i32)>)>);
+fn private_descriptor_minimum(fds: impl Iterator<Item = i32>) -> io::Result<i32> {
+    fds.max()
+        .unwrap_or(2)
+        .max(2)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("descriptor too large"))
+}
+
+type SavedDescriptor = (Rc<RefCell<OwnedFd>>, i32);
+
+struct RestoreFds(Vec<(i32, Option<SavedDescriptor>)>);
 
 impl RestoreFds {
     fn commit(&mut self) {
@@ -2886,7 +3098,7 @@ impl Drop for RestoreFds {
     fn drop(&mut self) {
         for (fd, saved) in self.0.drain(..).rev() {
             if let Some((saved, flags)) = saved {
-                if process::replace(saved.as_raw_fd(), fd).is_ok() {
+                if process::replace(saved.borrow().as_raw_fd(), fd).is_ok() {
                     let _ = process::set_descriptor_flags(fd, flags);
                 }
             } else {
@@ -2968,6 +3180,46 @@ fn plan9_signal_status(signal: i32) -> String {
         _ => return format!("signal: sys: signal {signal}"),
     };
     format!("signal: {message}")
+}
+
+fn rakitzis_signal_message(signal: i32) -> Cow<'static, str> {
+    let message = match signal {
+        libc::SIGHUP => "hangup",
+        libc::SIGINT => "interrupt",
+        libc::SIGQUIT => "quit",
+        libc::SIGILL => "illegal instruction",
+        libc::SIGTRAP => "trace trap",
+        libc::SIGABRT => "abort",
+        libc::SIGFPE => "floating point error",
+        libc::SIGKILL => "killed",
+        libc::SIGBUS => "bus error",
+        libc::SIGSEGV => "segmentation violation",
+        libc::SIGSYS => "invalid argument to system call",
+        libc::SIGPIPE => "broken pipe",
+        libc::SIGALRM => "alarm clock",
+        libc::SIGTERM => "terminated",
+        libc::SIGURG => "urgent condition on i/o channel",
+        libc::SIGSTOP => "stopped by program",
+        libc::SIGTSTP => "stopped",
+        libc::SIGCONT => "continue",
+        libc::SIGCHLD => "child stop or exit",
+        libc::SIGTTIN => "background tty read",
+        libc::SIGTTOU => "background tty write",
+        libc::SIGIO => "socket i/o possible",
+        libc::SIGXCPU => "exceeded cpu time limit",
+        libc::SIGXFSZ => "exceeded file size limit",
+        libc::SIGVTALRM => "virtual timer alarm",
+        libc::SIGPROF => "profiling timer alarm",
+        libc::SIGWINCH => "window size change",
+        libc::SIGUSR1 => "user defined signal 1",
+        libc::SIGUSR2 => "user defined signal 2",
+        #[cfg(target_os = "macos")]
+        libc::SIGEMT => "emt instruction",
+        #[cfg(target_os = "macos")]
+        libc::SIGINFO => "information request",
+        _ => return Cow::Owned(format!("unknown signal {signal}")),
+    };
+    Cow::Borrowed(message)
 }
 
 // Classic Rakitzis converts ASCII digits with wrapping 32-bit unsigned

@@ -2947,3 +2947,122 @@ fn tutorial_runs_at_the_foreground_prompt_and_returns_to_the_editor() {
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn parent_pipeline_restores_descriptors_and_jobs() {
+    use std::os::unix::process::CommandExt;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let (mut tty, slave) = editor_pty();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+        command
+            .args(["--dialect", dialect, "--structured-data", "-p", "-i"])
+            .env("NO_COLOR", "1")
+            .env("RCRS_TERMINAL_INTEGRATION", "0")
+            .env("RCRS_HISTORY_PERSIST", "0")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1
+                    || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let shell_group = child.id() as i32;
+        let mut job_group = shell_group;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut received = Vec::new();
+            read_until(&mut tty, &mut received, "% ");
+            tty.write_all(b"theme use rc; prompt=('pipe-test> ' '')\r")
+                .unwrap();
+            read_until(&mut tty, &mut received, "pipe-test> ");
+
+            let group = |tty: &File| unsafe { libc::tcgetpgrp(tty.as_raw_fd()) };
+            let assert_editor = |tty: &mut File, received: &mut Vec<u8>| {
+                let output = read_until(tty, received, "\x1b[?2004h");
+                assert!(!String::from_utf8_lossy(&output).contains("\r\nnever-"));
+                read_until(tty, received, "pipe-test> ");
+                assert_eq!(group(tty), shell_group);
+            };
+            tty.write_all(b"true | { marker=loop-live; whatis marker; while (true) { true } }; echo never-loop\r").unwrap();
+            read_until(&mut tty, &mut received, "\x1b[?2004lmarker=loop-live\r\n");
+            job_group = group(&tty);
+            assert_ne!(job_group, shell_group);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(-job_group, 0) }, -1);
+
+            tty.write_all(b"/bin/sh -c 'trap \"\" INT; printf \"blocked-%s\\n\" read >&2; exec /bin/sleep 20' | :read json -\r")
+                .unwrap();
+            read_until(&mut tty, &mut received, "\x1b[?2004lblocked-read\r\n");
+            job_group = group(&tty);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(-job_group, 0) }, -1);
+
+            tty.write_all(b"/bin/sh -c 'printf \"tty-%s\\n\" ready >&2; exec /bin/cat' | { :read json - |> :to json }\r")
+                .unwrap();
+            read_until(&mut tty, &mut received, "\x1b[?2004ltty-ready\r\n");
+            job_group = group(&tty);
+            tty.write_all(b"{\"terminal\":true}\n\x04").unwrap();
+            read_until(
+                &mut tty,
+                &mut received,
+                "{\"terminal\":true}\r\n\x1b[?2004h",
+            );
+            read_until(&mut tty, &mut received, "pipe-test> ");
+            assert_eq!(group(&tty), shell_group);
+
+            let external = |tty: &mut File, received: &mut Vec<u8>| {
+                tty.write_all(b"true | /bin/sh -c 'printf \"stage-%s:%s\\n\" right $$; exec /bin/sleep 20' || echo never-right\r").unwrap();
+                read_until(tty, received, "\x1b[?2004lstage-right:");
+                let line = read_until(tty, received, "\r\n");
+                String::from_utf8_lossy(&line)
+                    .trim()
+                    .parse::<i32>()
+                    .unwrap()
+            };
+            let pid = external(&mut tty, &mut received);
+            job_group = group(&tty);
+            assert_eq!(unsafe { libc::getpgid(pid) }, job_group);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+
+            let pid = external(&mut tty, &mut received);
+            job_group = group(&tty);
+            tty.write_all(b"\x1a").unwrap();
+            assert_editor(&mut tty, &mut received);
+            tty.write_all(b"jobs\r").unwrap();
+            read_until(&mut tty, &mut received, "Stopped");
+            read_until(&mut tty, &mut received, "pipe-test> ");
+            tty.write_all(b"fg\r").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while group(&tty) != job_group {
+                assert!(Instant::now() < deadline, "fg did not resume the pipeline");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+
+            tty.write_all(b"echo pipeline-recovered; exit 0\r").unwrap();
+            let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+            assert!(status.success(), "{status:?}");
+        }));
+        if let Err(error) = result {
+            if job_group > 0 && job_group != shell_group {
+                unsafe { libc::kill(-job_group, libc::SIGKILL) };
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            std::panic::resume_unwind(error);
+        }
+    }
+}

@@ -5,7 +5,7 @@ use super::{
 use crate::core::Argument;
 use num_bigint::BigInt;
 use std::cmp::Ordering;
-use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 
 // The evaluator and help catalog share the operation inventory.
@@ -100,13 +100,16 @@ fn read_file(format: &str, path: impl AsRef<std::path::Path>) -> Result<Value, S
     let path = path.as_ref();
     let mut input = Vec::new();
     if path.as_os_str().as_bytes() == b"-" {
-        std::io::stdin()
-            .take(MAX_INPUT_BYTES as u64 + 1)
-            .read_to_end(&mut input)
+        crate::core::process::read_pipeline_input(
+            std::io::stdin(),
+            libc::STDIN_FILENO,
+            &mut input,
+            MAX_INPUT_BYTES + 1,
+        )
     } else {
         std::fs::File::open(path).and_then(|file| {
-            file.take(MAX_INPUT_BYTES as u64 + 1)
-                .read_to_end(&mut input)
+            let fd = file.as_raw_fd();
+            crate::core::process::read_pipeline_input(file, fd, &mut input, MAX_INPUT_BYTES + 1)
         })
     }
     .map_err(|error| format!("{}: {error}", path.display()))?;

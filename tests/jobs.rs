@@ -225,7 +225,16 @@ fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
         write_marker(b"BACKGROUND STOPPED\n");
         write_marker(b"FOREGROUND AGAIN\n");
         let result = controller.foreground(None)?;
-        if result != vec![WaitOutcome::Signaled(libc::SIGINT); 2]
+        if result.len() != 2
+            || !result.iter().all(|outcome| {
+                matches!(
+                    outcome,
+                    WaitOutcome::Signaled {
+                        signal: libc::SIGINT,
+                        ..
+                    }
+                )
+            })
             || !terminal_is_restored()?
             || controller.active_count() != 0
             || controller.stopped_count() != 0
