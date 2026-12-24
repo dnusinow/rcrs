@@ -75,11 +75,11 @@ fn bundled_ports_restore_clock_git_layout_and_vi_badges() {
         # Keep the right-hand clock visible in the fixed-width preview.
         fn _rcrs-theme-host { /usr/bin/printf %s ci }
         false
-        theme preview atomic
-        theme preview avit
+        theme preview atomic || exit 1
+        theme preview avit || exit 1
         rcrs_keymap=vi
-        theme preview bobthefish
-        theme preview workbench
+        theme preview bobthefish || exit 1
+        theme preview workbench || exit 1
         echo $ifs
     ";
     for dialect in ["plan9port", "rakitzis"] {

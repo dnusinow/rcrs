@@ -16,6 +16,11 @@ fn _rcrs-theme-text {
 fn _rcrs-theme-cwd {
     directory=*_{:get cwd $2}
     ifs='' { home_dir=`{_rcrs-theme-text home $2} }
+    # At HOME the displayed path is already known for every depth limit.
+    if (! ~ $home_dir '' / && ~ $directory $home_dir) {
+        /usr/bin/printf '~'
+        return 0
+    }
     label=''
     home_parts=()
     if (! ~ $home_dir '' / && ~ $directory $home_dir $home_dir^/*) {
