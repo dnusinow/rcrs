@@ -1092,6 +1092,15 @@ impl Shell {
     }
 
     pub(super) fn execute_data(&mut self, arguments: &[Argument], tail: bool) -> Result<(), Error> {
+        self.dispatch_data(arguments, tail, None)
+    }
+
+    fn dispatch_data(
+        &mut self,
+        arguments: &[Argument],
+        tail: bool,
+        projection: Option<&str>,
+    ) -> Result<(), Error> {
         let Some((command, args)) = arguments.split_first() else {
             return Ok(());
         };
@@ -1158,10 +1167,46 @@ impl Shell {
             _ => {}
         }
         let words = byte_arguments(arguments)?;
-        self.execute(&words, tail)
+        self.execute_projected(&words, tail, projection)
     }
 
-    pub(super) fn eval_data_pipe(&mut self, command: &Command) -> Result<(), Error> {
+    pub(super) fn apply_byte_result(
+        &mut self,
+        boundary: &super::ByteOutputBoundary,
+    ) -> Result<(), Error> {
+        if self.result_consumers != 0 {
+            return Ok(());
+        }
+        while !self.check_pipeline_interrupt()
+            && matches!(self.flow, super::Flow::Normal)
+            && self.status_success()
+        {
+            let Some(value) = self.take_data_result() else {
+                break;
+            };
+            let words = operations::project(&value).map_err(Error::runtime)?;
+            if words.is_empty() {
+                break;
+            }
+            let preview = projected_arguments(boundary, &words);
+            let arguments = words
+                .into_iter()
+                .map(|word| Argument::Word(OsString::from_vec(word)))
+                .collect::<Vec<_>>();
+            self.dispatch_data(&arguments, false, Some(&preview))
+                .map_err(|mut error| {
+                    error.message = format!("{preview}: {}", error.message);
+                    error
+                })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn eval_data_pipe(
+        &mut self,
+        command: &Command,
+        output: Option<&super::ByteOutputBoundary>,
+    ) -> Result<(), Error> {
         fn stages<'a>(command: &'a Command, out: &mut Vec<&'a Command>) {
             if let Command::DataPipe(left, right) = command {
                 stages(left, out);
@@ -1181,6 +1226,11 @@ impl Shell {
             let Command::Simple(words, redirections) = stage else {
                 return Err(Error::eval("data pipe requires simple commands"));
             };
+            let caller = if index != last {
+                self.data_producer_stdout(output)?
+            } else {
+                super::RestoreFds(Vec::new())
+            };
             let mut arguments = self.typed_arguments(words)?;
             if arguments.is_empty() {
                 return Err(Error::runtime("data pipe stage has no command"));
@@ -1190,9 +1240,17 @@ impl Shell {
             }
             let saved = self.redirect(redirections)?;
             let previous = std::mem::replace(&mut self.data_pipe_stage, true);
+            self.result_consumers += usize::from(index != last);
             let result = self.execute_data(&arguments, false);
+            self.result_consumers -= usize::from(index != last);
             self.data_pipe_stage = previous;
             self.finish_runtime_failure(result)?;
+            if index == last
+                && let Some(boundary) = self.redirected_output(redirections, output)
+            {
+                let result = self.apply_byte_result(boundary);
+                self.finish_runtime_failure(result)?;
+            }
             self.errexit();
             if !matches!(self.flow, super::Flow::Normal) {
                 break;
@@ -1211,6 +1269,7 @@ impl Shell {
                 }
             }
             drop(saved);
+            drop(caller);
         }
         Ok(())
     }
@@ -1420,4 +1479,36 @@ mod tests {
             Value::String("new".into())
         );
     }
+}
+
+fn projected_arguments(boundary: &super::ByteOutputBoundary, words: &[Bytes]) -> String {
+    fn preview(word: &[u8]) -> String {
+        let (prefix, suffix) = if word.len() > 64 {
+            (&word[..64], "…")
+        } else {
+            (word, "")
+        };
+        format!(
+            "'{}{suffix}'",
+            super::super::display_text(prefix).replace("'", "''")
+        )
+    }
+
+    let mut arguments = words
+        .iter()
+        .take(4)
+        .map(|word| preview(word))
+        .collect::<Vec<_>>();
+    if words.len() > 4 {
+        arguments.push("…".into());
+    }
+    let place = match boundary {
+        super::ByteOutputBoundary::Pipe(_) => "stdout pipe",
+        super::ByteOutputBoundary::Redirect => "stdout redirection",
+    };
+    format!(
+        "{place} projected a structured value and tried to execute {} with argv ({}). Use :to json or printf to send data",
+        arguments[0],
+        arguments.join(" ")
+    )
 }

@@ -134,6 +134,8 @@ pub struct Shell {
     entry_depth: usize,
     standalone_command: bool,
     data_pipe_stage: bool,
+    result_consumers: usize,
+    projected_launch: Option<String>,
     directory_stack: Vec<PathBuf>,
     directory_trail: Option<directories::DirectoryTrail>,
     hook_directory: Option<PathBuf>,
@@ -291,6 +293,8 @@ impl Shell {
             entry_depth: 0,
             standalone_command: false,
             data_pipe_stage: false,
+            result_consumers: 0,
+            projected_launch: None,
             directory_stack: Vec::new(),
             directory_trail: None,
             hook_directory: None,
@@ -466,6 +470,7 @@ impl Shell {
             pipeline.disown_in_child();
         }
         self.parent_pipeline_stage = false;
+        self.result_consumers = 0;
         self.jobs = None;
         if !inherit_builtins {
             self.hook = None;
@@ -1052,6 +1057,15 @@ impl Shell {
     }
 
     fn eval_mode(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
+        self.eval_output(command, bind_result, None)
+    }
+
+    fn eval_output(
+        &mut self,
+        command: &Command,
+        bind_result: bool,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
         self.take_data_result();
         self.last_substitution_failure = None;
         self.last_runtime_error = None;
@@ -1059,7 +1073,21 @@ impl Shell {
             return Ok(());
         }
         let resource_base = self.substitutions.len();
-        let result = self.eval_inner(command, bind_result);
+        self.result_consumers += usize::from(bind_result);
+        let result = self
+            .eval_inner(command, bind_result, output)
+            .and_then(|()| match (command, output) {
+                (
+                    Command::List(..)
+                    | Command::Simple(..)
+                    | Command::Redirect(..)
+                    | Command::DataPipe(..),
+                    _,
+                )
+                | (_, None) => Ok(()),
+                (_, Some(output)) => self.apply_byte_result(output),
+            });
+        self.result_consumers -= usize::from(bind_result);
         for (pid, descriptor) in self.substitutions.drain(resource_base..) {
             drop(descriptor);
             self.children.push((pid, None));
@@ -1149,13 +1177,18 @@ impl Shell {
         Ok(())
     }
 
-    fn eval_inner(&mut self, command: &Command, bind_result: bool) -> Result<(), Error> {
+    fn eval_inner(
+        &mut self,
+        command: &Command,
+        bind_result: bool,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
         match command {
-            Command::List(commands) => self.eval_list(commands, &mut None)?,
+            Command::List(commands) => self.eval_list_output(commands, &mut None, output)?,
             Command::Simple(words, redirects) => {
-                self.eval_simple(words, redirects, false, bind_result)?
+                self.eval_simple(words, redirects, false, bind_result, output)?
             }
-            Command::DataPipe(..) => self.eval_data_pipe(command)?,
+            Command::DataPipe(..) => self.eval_data_pipe(command, output)?,
             Command::Namespace(name, body) => self.namespace_group(name, body, bind_result)?,
             Command::Assign(name, value, body) => {
                 if !self.structured_data() && self.expand(name)?.is_empty() {
@@ -1211,10 +1244,11 @@ impl Shell {
             }
             Command::Redirect(body, redirects) => {
                 let saved = self.redirect(redirects)?;
+                let output = self.redirected_output(redirects, output);
                 let result = if self.redirect_runs_in_child(bind_result) {
-                    self.eval_redirected_child(body)
+                    self.eval_redirected_child(body, output.is_some())
                 } else {
-                    self.eval_mode(body, bind_result)
+                    self.eval_output(body, bind_result, output)
                 };
                 drop(saved);
                 result?;
@@ -1428,12 +1462,22 @@ impl Shell {
         self.dialect == Dialect::Rakitzis
             && !self.in_child
             && !self.parent_pipeline_stage
+            && (self.result_consumers == 0 || self.data_pipe_stage)
             && !bind_result
     }
 
-    fn eval_redirected_child(&mut self, command: &Command) -> Result<(), Error> {
+    fn eval_redirected_child(
+        &mut self,
+        command: &Command,
+        apply_output: bool,
+    ) -> Result<(), Error> {
         if self.jobs.is_some() {
-            self.run_job(command, false)
+            self.run_job_output(command, false, apply_output)
+        } else if apply_output {
+            let child =
+                self.fork_eval_output(command, |_| Ok(Some(ByteOutputBoundary::Redirect)))?;
+            self.update_status(vec![process::wait(child, false)?.unwrap()]);
+            Ok(())
         } else {
             self.wait_for_fork(command)
         }
@@ -1445,10 +1489,12 @@ impl Shell {
         redirects: &Redirections,
         tail: bool,
         bind_result: bool,
+        output: Option<&ByteOutputBoundary>,
     ) -> Result<(), Error> {
         if self.structured_data() {
             let args = self.typed_arguments(words)?;
             let mut saved = self.redirect(redirects)?;
+            let output = self.redirected_output(redirects, output);
             if matches!(args.as_slice(), [Argument::Word(command)] if command == "exec") {
                 saved.commit();
             } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
@@ -1462,10 +1508,14 @@ impl Shell {
                         },
                     })
                     .collect();
-                self.eval_redirected_child(&Command::Simple(words, Vec::new()))?;
+                self.eval_redirected_child(&Command::Simple(words, Vec::new()), output.is_some())?;
             } else {
-                let result = self.execute_data(&args, tail);
+                let result = self.execute_data(&args, tail && output.is_none());
                 self.finish_runtime_failure(result)?;
+                if let Some(output) = output {
+                    let result = self.apply_byte_result(output);
+                    self.finish_runtime_failure(result)?;
+                }
             }
             drop(saved);
             self.errexit();
@@ -1484,7 +1534,7 @@ impl Shell {
                     kind: WordKind::Literal(word, true),
                 })
                 .collect();
-            self.eval_redirected_child(&Command::Simple(words, Vec::new()))
+            self.eval_redirected_child(&Command::Simple(words, Vec::new()), false)
         } else {
             self.execute(&args, tail)
         };
@@ -1549,7 +1599,17 @@ impl Shell {
         commands: &[Command],
         conditional: &mut Option<bool>,
     ) -> Result<(), Error> {
-        for command in commands {
+        self.eval_list_output(commands, conditional, None)
+    }
+
+    fn eval_list_output(
+        &mut self,
+        commands: &[Command],
+        conditional: &mut Option<bool>,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
+        for (index, command) in commands.iter().enumerate() {
+            let output = output.filter(|_| index + 1 == commands.len());
             if self.check_pipeline_interrupt() || !matches!(self.flow, Flow::Normal) {
                 break;
             }
@@ -1567,9 +1627,9 @@ impl Shell {
                     }
                     *conditional = no.is_none().then_some(truth);
                     if truth {
-                        self.eval(yes)?;
+                        self.eval_output(yes, false, output)?;
                     } else if let Some(no) = no {
-                        self.eval(no)?;
+                        self.eval_output(no, false, output)?;
                     }
                 }
                 Command::IfNot(body) => {
@@ -1579,11 +1639,11 @@ impl Shell {
                     {
                         continue;
                     }
-                    self.eval(body)?;
+                    self.eval_output(body, false, output)?;
                 }
                 _ => {
                     *conditional = None;
-                    self.eval(command)?;
+                    self.eval_output(command, false, output)?;
                 }
             }
             self.dispatch_signal_traps()?;
@@ -1893,16 +1953,64 @@ impl Shell {
         fd: i32,
         minimum: i32,
     ) -> io::Result<()> {
-        let mut saved = None;
-        if let Some(flags) = process::descriptor_flags(fd)? {
-            let copy = process::duplicate_above(fd, minimum)?
-                .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?;
-            let copy = Rc::new(RefCell::new(copy));
-            self.saved_fds.push(Rc::downgrade(&copy));
-            saved = Some((copy, flags));
-        }
-        restore.0.push((fd, saved));
+        restore.0.push((fd, self.snapshot_descriptor(fd, minimum)?));
         Ok(())
+    }
+
+    fn snapshot_descriptor(
+        &mut self,
+        fd: i32,
+        minimum: i32,
+    ) -> io::Result<Option<SavedDescriptor>> {
+        let Some(flags) = process::descriptor_flags(fd)? else {
+            return Ok(None);
+        };
+        let copy = process::duplicate_above(fd, minimum)?
+            .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?;
+        let copy = Rc::new(RefCell::new(copy));
+        self.saved_fds.push(Rc::downgrade(&copy));
+        Ok(Some((copy, flags)))
+    }
+
+    fn redirected_output<'a>(
+        &self,
+        redirects: &Redirections,
+        output: Option<&'a ByteOutputBoundary>,
+    ) -> Option<&'a ByteOutputBoundary> {
+        if !self.structured_data() || self.result_consumers != 0 {
+            return None;
+        }
+        let stdout = redirects
+            .iter()
+            .rev()
+            .find(|(redirect, _)| redirect.fd == 1);
+        match stdout.map(|(redirect, _)| redirect.kind) {
+            Some(
+                RedirectKind::Write
+                | RedirectKind::Append
+                | RedirectKind::ReadWrite
+                | RedirectKind::Dup,
+            ) => Some(&ByteOutputBoundary::Redirect),
+            Some(_) => None,
+            None => output,
+        }
+    }
+
+    fn data_producer_stdout(
+        &mut self,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<RestoreFds, Error> {
+        let mut saved = RestoreFds(Vec::new());
+        if let Some(ByteOutputBoundary::Pipe(caller)) = output {
+            let minimum = self.reserve_descriptors(&[1])?;
+            self.save_descriptor(&mut saved, 1, minimum)?;
+            if let Some((fd, _)) = caller {
+                process::replace(fd.borrow().as_raw_fd(), 1)?;
+            } else {
+                process::close_fd(1);
+            }
+        }
+        Ok(saved)
     }
 
     fn redirect(&mut self, redirects: &Redirections) -> Result<RestoreFds, Error> {
@@ -2026,12 +2134,24 @@ impl Shell {
     }
 
     fn run_job(&mut self, body: &Command, background: bool) -> Result<(), Error> {
+        self.run_job_output(body, background, false)
+    }
+
+    fn run_job_output(
+        &mut self,
+        body: &Command,
+        background: bool,
+        apply_output: bool,
+    ) -> Result<(), Error> {
         let jobs = self.jobs.as_ref().unwrap();
         let mut launch = match &self.foreground_pipeline {
             Some(pipeline) if !background => pipeline.prepare_stage(jobs)?,
             _ => jobs.prepare_launch()?,
         };
-        let child = self.fork_eval(body, || launch.in_child())?;
+        let child = self.fork_eval_output(body, |_| {
+            launch.in_child()?;
+            Ok(apply_output.then_some(ByteOutputBoundary::Redirect))
+        })?;
         launch.add_child(child)?;
         if let Some(pipeline) = self.foreground_pipeline.as_mut().filter(|_| !background) {
             match pipeline.wait_stage(launch)? {
@@ -2070,6 +2190,17 @@ impl Shell {
         body: &Command,
         setup: impl FnOnce() -> io::Result<()>,
     ) -> Result<i32, Error> {
+        self.fork_eval_output(body, |_| {
+            setup()?;
+            Ok(None)
+        })
+    }
+
+    fn fork_eval_output(
+        &mut self,
+        body: &Command,
+        setup: impl FnOnce(&mut Self) -> Result<Option<ByteOutputBoundary>, Error>,
+    ) -> Result<i32, Error> {
         io::stdout().flush()?;
         io::stderr().flush()?;
         let pid = process::spawn()?;
@@ -2079,13 +2210,13 @@ impl Shell {
             self.function_depth = 0;
             self.loop_depth = 0;
             self.flow = Flow::Normal;
-            let evaluation = setup().map_err(Error::from).and_then(|()| match body {
+            let evaluation = setup(self).and_then(|output| match body {
                 Command::Simple(words, redirects) => {
-                    let result = self.eval_simple(words, redirects, true, false);
+                    let result = self.eval_simple(words, redirects, true, false, output.as_ref());
                     let result = self.finish_runtime_failure(result);
                     self.finish_expansion(result)
                 }
-                _ => self.eval(body),
+                _ => self.eval_output(body, false, output.as_ref()),
             });
             let code = match evaluation {
                 Ok(()) => self.status(),
@@ -2181,7 +2312,7 @@ impl Shell {
         let mut children = process::Children::default();
         let forked_count = stages.len() - usize::from(local_tail);
         for (i, stage) in stages[..forked_count].iter().enumerate() {
-            let pid = self.fork_eval(stage, || {
+            let pid = self.fork_eval_output(stage, |shell| {
                 if let Some(relay) = relay.take() {
                     relay.disown_in_child();
                 }
@@ -2194,14 +2325,24 @@ impl Shell {
                 if i > 0 {
                     process::replace(pipes[i - 1].0.as_raw_fd(), connections[i - 1].1)?;
                 }
-                if i < connections.len() {
-                    process::replace(pipes[i].1.as_raw_fd(), connections[i].0)?;
-                }
+                let output = if let Some(&(from, _)) = connections.get(i) {
+                    let boundary = if from == 1 && shell.structured_data() {
+                        Some(ByteOutputBoundary::Pipe(
+                            shell.snapshot_descriptor(1, minimum)?,
+                        ))
+                    } else {
+                        None
+                    };
+                    process::replace(pipes[i].1.as_raw_fd(), from)?;
+                    boundary
+                } else {
+                    None
+                };
                 for (read, write) in &pipes {
                     process::close_fd(read.as_raw_fd());
                     process::close_fd(write.as_raw_fd());
                 }
-                Ok(())
+                Ok(output)
             })?;
             if let Some(launch) = &mut launch {
                 launch.add_child(pid)?;
@@ -2320,6 +2461,15 @@ impl Shell {
     }
 
     fn execute(&mut self, args: &[Bytes], replace_external: bool) -> Result<(), Error> {
+        self.execute_projected(args, replace_external, None)
+    }
+
+    fn execute_projected(
+        &mut self,
+        args: &[Bytes],
+        replace_external: bool,
+        projection: Option<&str>,
+    ) -> Result<(), Error> {
         let Some((command, args)) = args.split_first() else {
             return Ok(());
         };
@@ -2376,12 +2526,28 @@ impl Shell {
                     kind: WordKind::Literal(word.clone(), true),
                 })
                 .collect();
-            return self.run_job(&Command::Simple(words, Vec::new()), false);
+            let previous =
+                std::mem::replace(&mut self.projected_launch, projection.map(str::to_owned));
+            let result = self.run_job(&Command::Simple(words, Vec::new()), false);
+            self.projected_launch = previous;
+            return result;
         }
-        self.external(command, args, replace_external)
+        let inherited = self.projected_launch.take();
+        self.external(
+            command,
+            args,
+            replace_external,
+            projection.or(inherited.as_deref()),
+        )
     }
 
-    fn external(&mut self, command: &[u8], args: &[Bytes], replace: bool) -> Result<(), Error> {
+    fn external(
+        &mut self,
+        command: &[u8],
+        args: &[Bytes],
+        replace: bool,
+        projection: Option<&str>,
+    ) -> Result<(), Error> {
         if !self.external_commands_allowed {
             return Err(Error::eval(
                 "external commands are unavailable in this evaluator",
@@ -2481,6 +2647,15 @@ impl Shell {
                 }
                 Err(error) => return Err(error.into()),
             }
+        }
+        if let Some(projection) = projection {
+            eprintln!("{projection}: command not found");
+            self.set_status(if self.dialect == Dialect::Plan9Port {
+                1
+            } else {
+                127
+            });
+            return Ok(());
         }
         let command = super::display_text(command);
         if self.dialect == Dialect::Plan9Port {
@@ -2863,7 +3038,7 @@ impl Shell {
             }
             b"exec" => {
                 if let Some((name, args)) = args.split_first() {
-                    self.external(name, args, true)?;
+                    self.external(name, args, true, None)?;
                 }
             }
             b"builtin" => {
@@ -2874,7 +3049,7 @@ impl Shell {
                     return Err(Error::runtime("NUL in command name"));
                 }
                 if !self.invoke_builtin_handler(name, args) && !self.builtin(name, args)? {
-                    self.external(name, args, false)?;
+                    self.external(name, args, false, None)?;
                 }
             }
             b"set" if self.structured_data() => match args {
@@ -3085,6 +3260,11 @@ fn private_descriptor_minimum(fds: impl Iterator<Item = i32>) -> io::Result<i32>
 }
 
 type SavedDescriptor = (Rc<RefCell<OwnedFd>>, i32);
+
+enum ByteOutputBoundary {
+    Pipe(Option<SavedDescriptor>),
+    Redirect,
+}
 
 struct RestoreFds(Vec<(i32, Option<SavedDescriptor>)>);
 

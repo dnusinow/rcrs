@@ -378,10 +378,16 @@ impl Formatter {
                 self.append(b"|");
                 if *output != 1 || *input != 0 {
                     self.append(b"[");
-                    self.descriptor(*output);
-                    if *input != 0 {
+                    if *input == 0 {
+                        self.descriptor(*output);
+                    } else {
+                        let (first, second) = match self.dialect {
+                            Dialect::Plan9Port => (*input, *output),
+                            Dialect::Rakitzis => (*output, *input),
+                        };
+                        self.descriptor(first);
                         self.append(b"=");
-                        self.descriptor(*input);
+                        self.descriptor(second);
                     }
                     self.append(b"]");
                 }

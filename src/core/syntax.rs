@@ -1384,7 +1384,7 @@ impl Parser<'_> {
             let (priority, operator) = match self.peek() {
                 Some(TokenKind::Op(op @ (Op::And | Op::Or))) => (1, TokenKind::Op(*op)),
                 Some(TokenKind::Pipe(from, to)) => (3, TokenKind::Pipe(*from, *to)),
-                Some(TokenKind::DataPipe) => (3, TokenKind::DataPipe),
+                Some(TokenKind::DataPipe) => (4, TokenKind::DataPipe),
                 _ => break,
             };
             if priority < min {
@@ -1409,23 +1409,9 @@ impl Parser<'_> {
                 TokenKind::Op(Op::And) => Command::And(Box::new(left), Box::new(right)),
                 TokenKind::Op(Op::Or) => Command::Or(Box::new(left), Box::new(right)),
                 TokenKind::Pipe(from, to) => {
-                    if self.structured_data
-                        && (has_ungrouped_pipe(&left, true) || has_ungrouped_pipe(&right, true))
-                    {
-                        return Err(Error::new(
-                            operator_span,
-                            "group commands when mixing data and byte pipes",
-                        ));
-                    }
                     Command::Pipe(Box::new(left), from, to, Box::new(right))
                 }
                 TokenKind::DataPipe => {
-                    if has_ungrouped_pipe(&left, false) || has_ungrouped_pipe(&right, false) {
-                        return Err(Error::new(
-                            operator_span,
-                            "group commands when mixing data and byte pipes",
-                        ));
-                    }
                     if let Command::Redirect(body, redirects) = left {
                         left = with_data_stage_redirects(*body, redirects);
                     }
@@ -1562,11 +1548,13 @@ impl Parser<'_> {
             let cmd = if self.at_end() {
                 Command::List(Vec::new())
             } else {
-                self.command(if self.dialect == Dialect::Rakitzis {
-                    4
-                } else {
-                    2
-                })?
+                self.command(
+                    if self.structured_data || self.dialect == Dialect::Rakitzis {
+                        4
+                    } else {
+                        2
+                    },
+                )?
             };
             return Ok(if matches!(cmd, Command::DataPipe(..)) {
                 with_data_stage_redirects(cmd, redirects)
@@ -2107,18 +2095,6 @@ fn with_data_stage_redirects(
     }
 }
 
-fn has_ungrouped_pipe(command: &Command, data: bool) -> bool {
-    match command {
-        Command::DataPipe(..) => data,
-        Command::Pipe(..) => !data,
-        Command::Redirect(body, _)
-        | Command::Not(body)
-        | Command::Subshell(body)
-        | Command::Assign(_, _, Some(body)) => has_ungrouped_pipe(body, data),
-        _ => false,
-    }
-}
-
 fn ends_in_substitute(word: &Word) -> bool {
     match &word.kind {
         WordKind::Substitute(..) => true,
@@ -2326,7 +2302,7 @@ mod structured_tests {
     }
 
     #[test]
-    fn data_pipes_require_simple_stages_and_grouping_with_byte_pipes() {
+    fn data_pipes_require_simple_stages_and_bind_tighter_than_byte_pipes() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
             let command = parse_with_data(
                 b"read json settings.json|> get (server port) |> to json",
@@ -2343,16 +2319,22 @@ mod structured_tests {
                     if matches!(left.as_ref(), Command::DataPipe(..))
                         && matches!(right.as_ref(), Command::Simple(..))
             ));
-            for source in [
-                b"read json settings.json |> to rcrs | cat".as_slice(),
-                b"cat settings.json | parse json |> to rcrs",
-                b"parse json 42 |> { echo bad }",
-            ] {
-                assert!(
-                    check_with_data(source, dialect, true).is_err(),
-                    "{source:?}"
-                );
-            }
+            let mixed = parse_with_data(
+                b":read json settings.json |> :to rcrs | cat | :read rcrs - |> :to json",
+                dialect,
+                true,
+            )
+            .unwrap();
+            assert!(matches!(
+                mixed,
+                Command::List(commands) if matches!(commands.as_slice(),
+                    [Command::Pipe(left, 1, 0, right)]
+                        if matches!(left.as_ref(), Command::Pipe(first, 1, 0, _)
+                            if matches!(first.as_ref(), Command::DataPipe(..)))
+                        && matches!(right.as_ref(), Command::DataPipe(..))
+                )
+            ));
+            assert!(check_with_data(b":parse json 42 |> { echo bad }", dialect, true).is_err());
             check_with_data(b"{ parse json 42 |> to rcrs } | cat", dialect, true).unwrap();
             check_with_data(b"parse json 42 |> >log type |> to rcrs", dialect, true).unwrap();
             check_with_data(b"echo '|>' | cat", dialect, true).unwrap();

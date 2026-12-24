@@ -1634,3 +1634,109 @@ fn retired_commands_and_unimported_to_use_ordinary_dispatch() {
         assert_eq!(output.stdout, expected, "{dialect}: {mode}");
     }
 }
+
+#[test]
+fn structured_byte_handoff_matches_rc_application() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let mut source = String::from(
+            "v=(seq 10); $v | wc -l; v={{seq, 10}}; $v | wc -l; :parse json '[\"seq\",10]' | wc -l\n             fn first { yield {{second}} }; fn second { yield {{seq, 3}} }; first | wc -l\n             fn failing { false; return 7 }; {{failing}} | wc -l || printf 'failed\n'; {{}} | wc -l\n",
+        );
+        for index in 0..300 {
+            source.push_str(&format!(
+                "fn step{index} {{ yield {{{{step{}}}}} }}\n",
+                index + 1
+            ));
+        }
+        source.push_str("fn step300 { yield {{seq, 2}} }; step0 | wc -l");
+        let output = byte_composition(dialect, &source);
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout.split_whitespace().collect::<Vec<_>>(),
+            ["10", "10", "10", "3", "0", "failed", "0", "2"]
+        );
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn projected_lookup_error_is_contextual_and_escaped() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let script = format!(
+            "cmd=`{{printf 'missing\\033\\377'}}; v={{{{$cmd, '{}'}}}}; $v | wc -l",
+            "x".repeat(2048)
+        );
+        let output = byte_composition(dialect, &script);
+        assert!(!output.status.success(), "{dialect}: {output:?}");
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(diagnostic.contains("missing\\x1b\\xff"), "{diagnostic}");
+        assert!(diagnostic.contains("argv"), "{diagnostic}");
+        assert!(diagnostic.contains(":to json"), "{diagnostic}");
+        assert!(!diagnostic.contains('\x1b'));
+        assert!(diagnostic.len() < 500, "{diagnostic}");
+    }
+}
+
+#[test]
+fn mixed_pipelines_stream_and_route_results() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let script = r#"
+            fn report { printf 'starting\n'; yield {{port: 443}} }
+            report |> :to json | cat
+            { report |> :to json } | cat
+            printf '%s' '{"port":8443}' | :read json - |> :get port |> :to json | cat
+            printf '%s' '{"port":8443}' | { :read json - |> :get port |> :to json } | cat
+            :parse json '["printf","applied\\n"]' | cat
+            :parse json '["printf","applied\\n"]' |> :to json | cat
+        "#;
+        let output = byte_composition(dialect, script);
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"starting\n{\"port\":443}\nstarting\n{\"port\":443}\n8443\n8443\napplied\n[\"printf\",\"applied\\\\n\"]\n",
+            "{dialect}: {output:?}",
+        );
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn file_descriptor_routing_selects_application_boundary() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let pipe = if dialect == "plan9port" {
+            "|[4=1]"
+        } else {
+            "|[1=4]"
+        };
+        let script = format!(
+            "fn p {{ printf 'diagnostic\\n' >[1=2]; yield {{{{seq, 3}}}} }}\n             v={{p >[2]/dev/null}}; :to json $v\n             p >[2]/dev/null |[2] wc -l\n             p >[2]/dev/null {pipe} {{ wc -l <[0=4] }}\n             v={{p >/dev/null >[2]/dev/null}}; :to json $v\n             v={{ :read json - < /dev/null }} || printf 'read failed\\n'\n             bad={{{{/dev/null, /dev/null}}}}; p >$bad || printf 'bad path\\n'\n             m={{{{missing_projected_command}}}}; $m >/dev/null || printf 'lookup failed\\n'; printf 'restored\\n'"
+        );
+        let output = byte_composition(dialect, &script);
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout.split_whitespace().collect::<Vec<_>>(),
+            [
+                "[\"seq\",3]",
+                "0",
+                "3",
+                "[\"seq\",3]",
+                "read",
+                "failed",
+                "bad",
+                "path",
+                "lookup",
+                "failed",
+                "restored"
+            ],
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("stdout redirection"));
+    }
+}
+
+fn byte_composition(dialect: &str, source: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--dialect", dialect, "--structured-data", "-c", source])
+        .output()
+        .unwrap()
+}

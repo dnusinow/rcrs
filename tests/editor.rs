@@ -3006,6 +3006,16 @@ fn parent_pipeline_restores_descriptors_and_jobs() {
             assert_editor(&mut tty, &mut received);
             assert_eq!(unsafe { libc::kill(-job_group, 0) }, -1);
 
+            tty.write_all(b"fn again { yield {{again}} }; fn begin { printf 'applying-%s\\n' recursively >[1=2]; yield {{again}} }; begin | /bin/cat; echo never-application\r").unwrap();
+            read_until(
+                &mut tty,
+                &mut received,
+                "\x1b[?2004lapplying-recursively\r\n",
+            );
+            job_group = group(&tty);
+            tty.write_all(b"\x03").unwrap();
+            assert_editor(&mut tty, &mut received);
+
             tty.write_all(b"/bin/sh -c 'printf \"tty-%s\\n\" ready >&2; exec /bin/cat' | { :read json - |> :to json }\r")
                 .unwrap();
             read_until(&mut tty, &mut received, "\x1b[?2004ltty-ready\r\n");
