@@ -2679,7 +2679,8 @@ fn environment_browser_adds_arbitrary_variables_and_edits_conventional_lists() {
 fn programmable_preference_value_picker_returns_a_preview_before_apply() {
     with_keys_prompt(
         |tty, received| {
-            tty.write_all(b"fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: *_{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences\r")
+            // Paste the setup in one edit so slow terminals need only one redraw.
+            tty.write_all(b"\x1b[200~fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: *_{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences\x1b[201~\r")
                 .unwrap();
             wait_for_keys_prompt(tty, received);
 
