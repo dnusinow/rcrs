@@ -293,7 +293,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
             opts.clean,
-        );
+        )?;
         if let Ok(path) = env::current_exe() {
             shell.set_shell_path(&path);
         }
@@ -345,7 +345,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
             opts.clean,
-        );
+        )?;
         run_stdin(&mut shell, opts.flags.contains(&b'v'))?;
         return shell
             .finish()
@@ -395,7 +395,7 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             &opts.flags,
             structured_data,
             opts.clean,
-        );
+        )?;
         shell.set_flag(b'c', command_mode);
         if opts.flags.contains(&b'v') {
             let _ = io::stderr().write_all(&source);
@@ -416,13 +416,12 @@ fn new_shell(
     flags: &[u8],
     structured_data: bool,
     clean: bool,
-) -> Shell {
-    let mut shell = if clean {
-        Shell::without_imported_functions(dialect, argv0, positional)
-    } else {
-        Shell::new(dialect, argv0, positional)
-    };
-    shell.set_structured_data(structured_data);
+) -> Result<Shell, (u8, String)> {
+    let mut shell = Shell::from_environment(dialect, argv0, positional, structured_data, !clean)
+        .map_err(|error| (1, error.to_string()))?;
+    if !structured_data {
+        shell.set_structured_data(false);
+    }
     if structured_data {
         shell.set_builtin_handler_names(vec!["help".into()]);
         shell.set_builtin_handler(|shell, words| {
@@ -435,7 +434,7 @@ fn new_shell(
     for flag in flags {
         shell.set_flag(*flag, true);
     }
-    shell
+    Ok(shell)
 }
 
 fn shell_error(shell: &Shell, error: core::Error, interactive: bool) -> (u8, String) {

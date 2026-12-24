@@ -85,18 +85,14 @@ fn a_redirected_data_pipe_stage_runs_its_callee_in_process() {
 }
 
 #[test]
-fn ordinary_functions_export_and_structured_definitions_stay_local() {
+fn native_function_records_stay_out_of_the_classic_prefix() {
     let output = rakitzis_command(
-        "fn regular { echo okay }; fn localdata { x={{key: one}} }; fn localread { :read json example }; /usr/bin/env",
+        "fn regular { echo okay }; fn native { :to json {{key: one}} }; \
+         /usr/bin/printenv fn_regular fn_native; $0 -c 'regular; native'",
     );
     assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.lines().any(|line| line.contains("regular=")),
-        "{stdout:?}"
-    );
-    assert!(!stdout.contains("localdata="));
-    assert!(!stdout.contains("localread="));
+    assert_eq!(output.stdout, b"okay\n{\"key\":\"one\"}\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[test]

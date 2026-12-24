@@ -2,6 +2,7 @@ use super::process::{self, Outcome};
 use super::syntax::{self, Command, Op, Redirect, RedirectKind, Word, WordKind};
 use super::{Dialect, Error, RuntimeFailure};
 mod directories;
+mod inheritance;
 mod namespaces;
 mod structured;
 use super::{environment, format};
@@ -135,7 +136,8 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(dialect: Dialect, argv0: OsString, args: Vec<OsString>) -> Self {
-        Self::with_environment(dialect, argv0, args, true)
+        Self::from_environment(dialect, argv0, args, false, true)
+            .expect("classic environment import is infallible")
     }
 
     /// Import data variables but ignore encoded function definitions.
@@ -144,19 +146,34 @@ impl Shell {
         argv0: OsString,
         args: Vec<OsString>,
     ) -> Self {
-        Self::with_environment(dialect, argv0, args, false)
+        Self::from_environment(dialect, argv0, args, false, false)
+            .expect("classic environment import is infallible")
     }
 
-    fn with_environment(
+    /// Initialize a shell with its selected grammar before importing child state.
+    pub fn from_environment(
         dialect: Dialect,
         argv0: OsString,
         args: Vec<OsString>,
+        structured_data: bool,
         import_functions: bool,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         let mut vars = HashMap::new();
         let mut functions = HashMap::new();
         let mut invalid_functions = HashSet::new();
+        let mut native_child = HashMap::new();
         for (key, value) in std::env::vars_os() {
+            if structured_data && environment::child_record(key.as_bytes()) {
+                native_child.insert(key, value);
+                continue;
+            }
+            if structured_data
+                && let Some(raw) = environment::escaped_child_word(key.as_bytes(), dialect)
+            {
+                let name = environment::decode_name(raw, dialect);
+                vars.insert(name, environment::decode_words(value.as_bytes(), dialect));
+                continue;
+            }
             if !import_functions
                 && [Dialect::Plan9Port, Dialect::Rakitzis]
                     .iter()
@@ -270,8 +287,16 @@ impl Shell {
             directory_trail: None,
             hook_directory: None,
         };
+        if structured_data {
+            shell.set_structured_data(true);
+            if let Some(state) = environment::join_native_child(native_child)
+                .map_err(|reason| Error::runtime(format!("native child environment: {reason}")))?
+            {
+                shell.import_native_child(state.as_bytes(), import_functions)?;
+            }
+        }
         shell.update_status(vec![Outcome::Exit(0)]);
-        shell
+        Ok(shell)
     }
 
     pub fn dialect(&self) -> Dialect {
@@ -2135,6 +2160,7 @@ impl Shell {
             return Err(Error::runtime("NUL in external argument"));
         }
         if self.jobs.is_some() {
+            self.validate_structured_exports()?;
             let words = std::iter::once(command)
                 .chain(args)
                 .map(|word| Word {
@@ -2158,6 +2184,7 @@ impl Shell {
         {
             return Err(Error::runtime("NUL in external argument"));
         }
+        let native_child = self.native_child_environment()?;
         let paths = self.paths(command);
         for path in paths {
             let mut child = std::process::Command::new(&path);
@@ -2188,43 +2215,42 @@ impl Shell {
                     && !(self.structured_data()
                         && (SEPARATORS.iter().any(|(name, _)| *name == key)
                             || value.iter().any(|word| word.contains(&0))))
-                    && !matches!(
-                        key,
-                        b"*" | b"0" | b"status" | b"pid" | b"apid" | b"apids" | b"bqstatus"
-                    )
+                    && !inheritance::unexportable_variable(key)
+                    && (!self.structured_data()
+                        || !key.is_empty() && !key.iter().any(|byte| b"=\0".contains(byte)))
                 {
-                    let key = environment::encode_name(key, self.dialect);
+                    let key = if self.structured_data() {
+                        environment::encode_child_word(key, self.dialect)
+                    } else {
+                        environment::encode_name(key, self.dialect)
+                    };
                     let value = environment::encode_words(value, self.dialect);
                     child.env(OsString::from_vec(key), OsString::from_vec(value));
                 }
             }
-            let definitions = self
-                .functions
-                .iter()
-                .filter(|_| !self.structured_data())
-                .chain(
-                    self.structured
-                        .iter()
-                        .flat_map(Structured::named_definitions),
-                );
-            for (name, body) in definitions {
-                if name == b"sigexit"
-                    || self
-                        .signal_handlers
-                        .keys()
-                        .any(|signal| signal_name(*signal).as_bytes() == name)
-                {
-                    continue;
+            if let Some(state) = &native_child {
+                environment::attach_native_child(&mut child, state.as_bytes());
+            }
+            if !self.structured_data() {
+                for (name, body) in &self.functions {
+                    if name == b"sigexit"
+                        || self
+                            .signal_handlers
+                            .keys()
+                            .any(|signal| signal_name(*signal).as_bytes() == name)
+                    {
+                        continue;
+                    }
+                    let key = [
+                        environment::function_prefix(self.dialect),
+                        &environment::encode_name(name, self.dialect),
+                    ]
+                    .concat();
+                    child.env(
+                        OsString::from_vec(key),
+                        OsString::from_vec(format::function_body(body, self.dialect)),
+                    );
                 }
-                let key = [
-                    environment::function_prefix(self.dialect),
-                    &environment::encode_name(name, self.dialect),
-                ]
-                .concat();
-                child.env(
-                    OsString::from_vec(key),
-                    OsString::from_vec(format::function_body(body, self.dialect)),
-                );
             }
             let result = if replace {
                 Err(child.exec())
@@ -2362,6 +2388,7 @@ impl Shell {
                             b"yield"
                                 | b"namespace"
                                 | b"import"
+                                | b"export"
                                 | b"pushd"
                                 | b"popd"
                                 | b"dirs"
@@ -2483,6 +2510,7 @@ impl Shell {
                     self.restore_status(1, vec!["rfork failed".into()]);
                 }
             }
+            b"export" if self.structured_data() => self.export_command(args)?,
             b"true" => self.set_status(0),
             b"false" => self.set_status(1),
             b"echo" if self.dialect == Dialect::Rakitzis => {

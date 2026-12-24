@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub(super) struct Namespaces {
     pub(super) active: Bytes,
-    names: HashMap<Bytes, u64>,
-    variable_imports: HashMap<Bytes, Bytes>,
-    function_imports: HashMap<Bytes, Bytes>,
+    pub(super) names: HashMap<Bytes, u64>,
+    pub(super) variable_imports: HashMap<Bytes, Bytes>,
+    pub(super) function_imports: HashMap<Bytes, Bytes>,
     pub(super) capture: Option<(Bytes, Bytes)>,
 }
 
@@ -31,7 +31,11 @@ pub(super) fn split(name: &[u8]) -> Option<(&[u8], &[u8])> {
     ))
 }
 
-fn qualify(namespace: &[u8], name: &[u8]) -> Bytes {
+pub(super) fn valid_namespace_name(name: &[u8]) -> bool {
+    !name.is_empty() && !name.iter().any(|byte| b":/\0".contains(byte))
+}
+
+pub(super) fn qualify(namespace: &[u8], name: &[u8]) -> Bytes {
     if namespace.is_empty() {
         name.to_vec()
     } else {
@@ -90,7 +94,7 @@ pub(super) fn special(name: &[u8]) -> bool {
 }
 
 impl Namespaces {
-    fn ensure(&mut self, name: &[u8]) -> u64 {
+    pub(super) fn ensure(&mut self, name: &[u8]) -> u64 {
         *self
             .names
             .entry(name.to_vec())
@@ -304,7 +308,7 @@ impl Shell {
             }
             Argument::Word(word) => {
                 let name = word.as_bytes();
-                if name.is_empty() || name.iter().any(|byte| b":/\0".contains(byte)) {
+                if !valid_namespace_name(name) {
                     return Err(Error::runtime(
                         "namespace name must be nonempty and cannot contain colons, slashes, or NUL",
                     ));

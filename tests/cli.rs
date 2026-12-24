@@ -384,3 +384,120 @@ fn interactive_prompt_displays_only_final_successful_structured_results() {
         assert_eq!(stderr.matches("json:").count(), 1, "{stderr}");
     }
 }
+
+#[test]
+fn native_child_record_is_mode_checked_passively_and_ignored_in_classic() {
+    use serde_json::json;
+
+    for (dialect, other) in [("plan9port", "rakitzis"), ("rakitzis", "plan9port")] {
+        let bytes = |value: &str| value.as_bytes().to_vec();
+        let payload = |version, mode, tag, source: &str, value| {
+            json!({
+            "version": version, "mode": mode, "dialect": tag,
+            "state": {
+                "namespaces": [], "function_imports": [], "variable_imports": [],
+                "functions": [{"name": bytes("sigexit"), "namespace": [], "body": {"source": bytes(source)}}],
+                "exports": [{"name": bytes("cfg"), "value": value}]
+            }
+        }).to_string()
+        };
+        let run = |transport: &str, mode: &str, clean: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("rcrs#child", transport)
+                .args(["--dialect", dialect, mode]);
+            if clean {
+                command.arg("--clean");
+            }
+            command
+                .args(["-c", "printf '%s\\n' body $#cfg"])
+                .output()
+                .unwrap()
+        };
+        let valid = payload(
+            1,
+            "native",
+            dialect,
+            "{ printf '%s\\n' hook }",
+            "{{port: 3}}",
+        );
+        let normal = run(&valid, "--structured-data", false);
+        assert!(normal.status.success(), "{normal:?}");
+        assert_eq!(normal.stdout, b"body\n1\nhook\n");
+        assert!(normal.stderr.is_empty(), "{normal:?}");
+        for (output, expected) in [
+            (run(&valid, "--structured-data", true), b"body\n1\n"),
+            (run(&valid, "--rc-compat", false), b"body\n0\n"),
+        ] {
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(&output.stdout, expected);
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
+        for record in [
+            payload(2, "native", dialect, "{ true }", "{{port: 3}}"),
+            payload(1, "classic", dialect, "{ true }", "{{port: 3}}"),
+            payload(1, "native", other, "{ true }", "{{port: 3}}"),
+            payload(
+                1,
+                "native",
+                dialect,
+                "{ true }; printf unexpected",
+                "{{port: 3}}",
+            ),
+            payload(
+                1,
+                "native",
+                dialect,
+                "{ true }",
+                "{{port: `{printf unexpected}}}",
+            ),
+            "{broken".into(),
+        ] {
+            let rejected = run(&record, "--structured-data", false);
+            assert!(!rejected.status.success(), "{rejected:?}");
+            assert!(rejected.stdout.is_empty(), "{rejected:?}");
+            assert!(
+                String::from_utf8_lossy(&rejected.stderr).contains("native child environment"),
+                "{rejected:?}"
+            );
+        }
+        let invalid_body = payload(1, "native", dialect, "{", "{{port: 3}}");
+        let mut invalid_fields: serde_json::Value = serde_json::from_str(&valid).unwrap();
+        invalid_fields["state"]["functions"] = json!({"unexpected": "callable shape"});
+        invalid_fields["state"]["function_imports"] = json!([false]);
+        let invalid_fields = invalid_fields.to_string();
+        assert!(
+            !run(&invalid_fields, "--structured-data", false)
+                .status
+                .success()
+        );
+        for record in [invalid_body, invalid_fields] {
+            let clean = run(&record, "--structured-data", true);
+            assert!(clean.status.success(), "{clean:?}");
+            assert_eq!(clean.stdout, b"body\n1\n");
+            assert!(clean.stderr.is_empty(), "{clean:?}");
+        }
+    }
+}
+
+#[test]
+fn classic_environment_keeps_transport_like_word_keys() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_clear()
+            .env("rcrs#child", "root")
+            .env("rcrs#child.0", "chunk")
+            .env("rcrs#child#rcrs#child", "escape")
+            .args([
+                "--dialect", dialect, "--rc-compat", "-c",
+                "$0 -c 'printf ''%s\n'' $''rcrs#child'' $''rcrs#child.0'' $''rcrs#child#rcrs#child'''",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"root\nchunk\nescape\n", "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}

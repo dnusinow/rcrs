@@ -566,3 +566,218 @@ fn namespace_paths_select_only_the_requested_member() {
         }
     }
 }
+
+fn inherited_child(dialect: &str, script: &str) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["--dialect", dialect, "--structured-data", "-c", script])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn native_children_inherit_definition_grammar_and_context() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = inherited_child(
+            dialect,
+            r#"
+            dynamic=parent
+            fn live { printf '%s\n' outer }
+            namespace dep {
+                word=imported
+                fn show { printf '%s\n' $word }
+            }
+            namespace app {
+                import dep show word
+                import rcrs to
+                fn run {
+                    if (false) { exit 9 } else { to json {{$dynamic, $word}} }
+                    if (false) { exit 9 }
+                    if not { show }
+                }
+            }
+            import app run
+            callback=lam{ printf '%s\n' unexpected }
+            fn converted=lam{ printf '%s\n' converted }
+            dynamic=child $0 -c 'run; converted'
+            dynamic=override $0 -c 'run; converted; if (~ $#callback 0) { printf ''%s\n'' local }'
+            fn app:run { printf '%s\n' replaced }
+            $0 -c run
+            fn app:run
+            $0 -c 'if (~ $#callback 0) { printf ''%s\n'' absent }; run || printf ''%s\n'' removed' >[2]/dev/null
+        "#,
+        );
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"[\"child\",\"imported\"]\nimported\nconverted\n[\"override\",\"imported\"]\nimported\nconverted\nlocal\nreplaced\nabsent\nremoved\n", "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn structured_exports_follow_current_binding() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = inherited_child(
+            dialect,
+            r#"
+            local={{secret: true}}
+            cfg={{port: 443}}
+            export cfg
+            $0 -c ':to json $cfg; if (~ $#local 0) { printf ''%s\n'' local }'
+            cfg={{port: 8443}}
+            $0 -c ':to json $cfg; cfg={{port: 80}}; $0 -c '':to json $cfg'''
+            cfg=(ordinary 'two words')
+            $0 -c 'printf ''<%s>\n'' $cfg; cfg={{port: 81}}; $0 -c '':to json $cfg'''
+            cfg=()
+            $0 -c 'printf ''%s\n'' $#cfg'
+            cfg={{port: 8443}}
+            export -n cfg
+            $0 -c 'printf ''%s\n'' $#cfg'
+            :to json $cfg
+            namespace settings { cfg={{port: 90}} }
+            import settings cfg
+            export settings:cfg
+            settings:cfg={{port: 91}} $0 -c ':to json $cfg'
+            $0 -c ':to json $''settings:cfg'''
+            export -n settings:cfg
+            $0 -c 'printf ''%s\n'' $#''settings:cfg'''
+            namespace settings { other={{port: 92}} }
+            import settings other
+            export other
+            $0 -c ':to json $other'
+            export -n other
+            $0 -c 'printf ''%s\n'' $#''settings:other'''
+        "#,
+        );
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"{\"port\":443}\nlocal\n{\"port\":8443}\n{\"port\":80}\n<ordinary>\n<two words>\n{\"port\":81}\n0\n0\n{\"port\":8443}\n{\"port\":91}\n{\"port\":90}\n0\n{\"port\":92}\n0\n", "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn structured_exports_reject_local_values_before_marking_or_launching() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = inherited_child(
+            dialect,
+            r#"
+            bad=lam{ true }
+            export bad || printf '%s\n' rejected
+            bad={{safe: true}}
+            $0 -c 'printf ''%s\n'' $#bad'
+            namespace project { value=1 }
+            ns={namespace project}
+            mixed=(-v {{nested: $ns}})
+            export mixed || printf '%s\n' mixed
+            cfg={{safe: true}}
+            export cfg
+            cfg={{nested: $ns}} /usr/bin/printf '%s\n' unexpected || printf '%s\n' blocked
+            :to json $cfg
+            cfg=$ns
+            export -n cfg
+            $0 -c 'printf ''%s\n'' $#cfg'
+        "#,
+        );
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout, b"rejected\n0\nmixed\nblocked\n{\"safe\":true}\n0\n",
+            "{dialect}: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).lines().count(),
+            3,
+            "{dialect}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn child_environment_keeps_classic_word_bytes_and_reserves_only_the_wire_entry() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Command;
+
+    for (dialect, encoded, original) in [
+        (
+            "plan9port",
+            b"a\x01\xff\x02\x01".as_slice(),
+            b"a\n\xff\x02\n\n".as_slice(),
+        ),
+        (
+            "rakitzis",
+            b"a\x01\xff\x02\x01\x02\x02\x01".as_slice(),
+            b"a\n\xff\x01\x02\n\n".as_slice(),
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("words", OsString::from_vec(encoded.to_vec()))
+            .args(["--dialect", dialect, "--structured-data", "-c", r#"
+                'rcrs#child'=word
+                'rcrs#child#ordinary'=prefixed
+                'fn#plain'=number-sign
+                fn_plain=underscore
+                'bad=key'=cannot-export
+                NUL_WORD=$nul
+                /usr/bin/printenv words
+                $0 -c 'printf ''%s\n'' $words $''rcrs#child'' $''rcrs#child#ordinary'' $''fn#plain'' $fn_plain $#NUL_WORD'
+            "#])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            [
+                encoded,
+                b"\n",
+                original,
+                b"word\nprefixed\nnumber-sign\nunderscore\n0\n"
+            ]
+            .concat(),
+            "{dialect}: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn exported_root_values_follow_the_visible_capture_frame() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = inherited_child(
+            dialect,
+            r#"
+            child=$0
+            cfg={{scope: captured}}
+            callback=lam{ $child -c ':to json $cfg' }
+            cfg={{scope: live}}
+            export cfg
+            $callback
+            replace=lam{ cfg=(ordinary 'two words'); $child -c 'printf ''<%s>\n'' $cfg' }
+            $replace
+            $0 -c ':to json $cfg'
+        "#,
+        );
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"{\"scope\":\"captured\"}\n<ordinary>\n<two words>\n{\"scope\":\"live\"}\n",
+            "{dialect}: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn native_child_state_round_trips_across_environment_chunks() {
+    // JSON's byte arrays put this above both the transport chunk threshold
+    // and Linux's 128-KiB maximum for a single entry, but below ARG_MAX.
+    let body = "a".repeat(48_000);
+    let script = format!("fn wide {{ value='{body}'; printf '%s\\n' $#value }}; $0 -c wide");
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = inherited_child(dialect, &script);
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, b"1\n", "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}

@@ -120,7 +120,7 @@ fn slot_field(slot: Argument) -> Field {
 
 #[derive(Clone)]
 pub(super) struct Binding {
-    slots: Slots,
+    pub(super) slots: Slots,
     explicit_sequence: bool,
 }
 
@@ -132,6 +132,7 @@ pub(super) struct Structured {
     functions: HashMap<u64, Rc<Callable>>,
     next_function: u64,
     pub(super) named_functions: HashMap<Bytes, u64>,
+    pub(super) exported_bindings: HashSet<Bytes>,
     interactive: bool,
     result: Option<(Value, Option<String>)>,
     hook: Option<TypedHandler>,
@@ -239,11 +240,17 @@ impl Structured {
         self.functions.retain(|id, _| live.contains(id));
     }
 
-    pub(super) fn named_definitions(&self) -> impl Iterator<Item = (&Bytes, &Command)> {
+    pub(super) fn named_definitions(
+        &self,
+    ) -> impl Iterator<Item = (&Bytes, &Command, &[u8], Option<&[u8]>)> {
         self.named_functions.iter().filter_map(|(name, id)| {
             let function = self.functions.get(id)?;
-            (function.builtin.is_none() && !uses_structured(&function.body))
-                .then_some((name, &function.body))
+            Some((
+                name,
+                &function.body,
+                function.namespace.as_slice(),
+                function.builtin.as_deref(),
+            ))
         })
     }
 }
@@ -406,24 +413,31 @@ impl Shell {
     }
 
     pub(super) fn define_callable(&mut self, name: Bytes, body: Command) {
-        let state = self.structured.as_mut().expect("structured mode");
         let namespace = namespaces::split(&name)
             .map(|(ns, _)| ns.to_vec())
             .unwrap_or_default();
-        let id = state.store(body, None, Some(name.clone()), namespace, None);
+        self.install_named_callable(name, body, namespace, None);
+    }
+
+    pub(super) fn install_named_callable(
+        &mut self,
+        name: Bytes,
+        body: Command,
+        namespace: Bytes,
+        builtin: Option<Bytes>,
+    ) {
+        let state = self.structured.as_mut().expect("structured mode");
+        let id = state.store(body, None, Some(name.clone()), namespace, builtin);
         state.named_functions.insert(name, id);
     }
 
     pub(super) fn define_library_callable(&mut self, name: Bytes, builtin: Bytes) {
-        let state = self.structured.as_mut().unwrap();
-        let id = state.store(
+        self.install_named_callable(
+            name,
             Command::List(Vec::new()),
-            None,
-            Some(name.clone()),
             b"rcrs".to_vec(),
             Some(builtin),
         );
-        state.named_functions.insert(name, id);
     }
 
     pub(super) fn remove_callable(&mut self, name: &[u8]) {
@@ -1332,86 +1346,6 @@ fn arguments_to_values(args: &[Argument]) -> Result<Vec<Value>, Error> {
 }
 
 // Conventional function environment entries are parsed by a legacy rc reader.
-fn uses_structured(command: &Command) -> bool {
-    fn word_depends_on_data(word: &Word) -> bool {
-        use super::WordKind::*;
-        match &word.kind {
-            Data(_) | Vector(_) | Dict(_) | Lambda(_) | Unpack(..) | Home(_) | ResultGroup(_) => {
-                true
-            }
-            Literal(..) => false,
-            List(words) => words.iter().any(word_depends_on_data),
-            Concat(left, right) => word_depends_on_data(left) || word_depends_on_data(right),
-            Variable(_, name, indices) => {
-                word_depends_on_data(name)
-                    || indices.as_ref().is_some_and(|groups| {
-                        groups.len() > 1
-                            || groups.iter().any(|group| {
-                                matches!(group, Subscript::Path(_))
-                                    || group.words().iter().any(word_depends_on_data)
-                            })
-                    })
-            }
-            Substitute(separator, body) => {
-                separator.as_deref().is_some_and(word_depends_on_data) || uses_structured(body)
-            }
-            ProcessSubstitute(_, body) => uses_structured(body),
-        }
-    }
-
-    let words = |words: &[Word]| words.iter().any(word_depends_on_data);
-    let redirects = |redirects: &super::Redirections| {
-        redirects
-            .iter()
-            .filter_map(|(_, target)| target.as_ref())
-            .any(word_depends_on_data)
-    };
-    let optional_command =
-        |body: &Option<Box<Command>>| body.as_deref().is_some_and(uses_structured);
-    match command {
-        Command::DataPipe(..) => true,
-        Command::Simple(args, redirs) => {
-            let typed_builtin = |word: &Word| {
-                matches!(&word.kind, super::WordKind::Literal(name, _) if
-                    matches!(name.as_slice(), b"yield" | b"import" | b"namespace") || namespaces::split(name).is_some_and(|(ns, member)| ns == b"rcrs" && namespaces::library_members().any(|op| op == member)))
-            };
-            args.first().is_some_and(typed_builtin)
-                || matches!(args.as_slice(), [first, second, ..] if
-                    matches!(&first.kind, super::WordKind::Literal(name, _) if name == b"builtin")
-                    && typed_builtin(second))
-                || words(args)
-                || redirects(redirs)
-        }
-        Command::List(commands) => commands.iter().any(uses_structured),
-        Command::Assign(name, value, body) => {
-            word_depends_on_data(name) || word_depends_on_data(value) || optional_command(body)
-        }
-        Command::Redirect(body, redirs) => uses_structured(body) || redirects(redirs),
-        Command::If(test, yes, no) => {
-            uses_structured(test) || uses_structured(yes) || optional_command(no)
-        }
-        Command::For(name, args, body) => {
-            word_depends_on_data(name)
-                || args.as_deref().is_some_and(words)
-                || uses_structured(body)
-        }
-        Command::Switch(subject, cases) => {
-            word_depends_on_data(subject) || cases.iter().any(uses_structured)
-        }
-        Command::Function(names, body, _) => words(names) || optional_command(body),
-        Command::NameFunction(..) | Command::Namespace(..) => true,
-        Command::Match(subject, patterns) => word_depends_on_data(subject) || words(patterns),
-        Command::And(left, right)
-        | Command::Or(left, right)
-        | Command::While(left, right)
-        | Command::Pipe(left, _, _, right) => uses_structured(left) || uses_structured(right),
-        Command::IfNot(body)
-        | Command::Not(body)
-        | Command::Subshell(body)
-        | Command::Background(body) => uses_structured(body),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
