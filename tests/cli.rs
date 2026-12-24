@@ -74,7 +74,9 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
     let after = b"\r\nfn old { echo {{x old}} |> get x }\r\necho finish # keep\xff\r\n";
     let legacy = b"config preferences {{ version 1 unknown ({{}} () '`{touch marker}') }}";
     let bytes = [before.as_slice(), legacy, after].concat();
+    use std::os::unix::fs::PermissionsExt;
     std::fs::write(&original, &bytes).unwrap();
+    std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o640)).unwrap();
     for dialect in ["plan9port", "rakitzis"] {
         let run = |path: &std::path::Path| {
             Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -89,6 +91,10 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
         assert!(migrated.stderr.is_empty(), "{migrated:?}");
         assert_eq!(migrated.stdout, [before.as_slice(), b"config preferences {{ version: 2, unknown: {{{{:}}, {{}}, '`{touch marker}',}}, }}", after].concat());
         assert_eq!(std::fs::read(&original).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&original).unwrap().permissions().mode() & 0o777,
+            0o640,
+        );
         assert!(!root.join("marker").exists());
         let copy = root.join("copy");
         std::fs::write(&copy, &migrated.stdout).unwrap();

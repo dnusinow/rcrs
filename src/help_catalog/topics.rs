@@ -303,7 +303,7 @@ pub(super) const SYNTAX: &[Topic] = &[
         "A byte pipe carries text or binary data. Commands such as cat and sed read stdin. echo prints its arguments. In rcrs, use :to FORMAT to serialize a value for a byte pipe and :read FORMAT - to parse stdin.",
         &[
             "printf 'one\\ntwo\\n' | wc -l",
-            "{:read json settings.json |> :to json} | cat",
+            ":read json settings.json |> :to json | cat",
             "cfg={{greeting: hello}}; :to rcrs $cfg | {:read rcrs - |> :get greeting |> :to rcrs}",
         ],
         "stdin stdout unix posix text bytes pipelines",
@@ -318,11 +318,11 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "data-pipe",
         "Pass a typed result to the next command with |>.",
-        "A data pipe appends the left command's result as the right command's last argument. It preserves lists, dictionaries, and scalars. Use :to FORMAT to write bytes and :read FORMAT - to parse bytes from stdin. Use braces to group a data pipeline when connecting it to a byte pipe. This operator requires rcrs mode.",
+        "A data pipe appends the left command's result as the right command's last argument. It preserves lists, dictionaries, and scalars. Use :to FORMAT to write bytes and :read FORMAT - to parse bytes from stdin. Data pipes bind more tightly than byte pipes. Use an explicit serializer to send documents through a byte pipe. This operator requires rcrs mode.",
         &[
             ":read json settings.json |> :get {{server, port}} |> :to json",
-            "{:read json settings.json |> :to rcrs} | cat",
-            "cat settings.json | {:read json - |> :get {{server, port}} |> :to json}",
+            ":read json settings.json |> :to rcrs | cat",
+            "cat settings.json | :read json - |> :get {{server, port}} |> :to json",
         ],
         "typed structured values pipe stdout stdin serialization conversion rcrs unix bytes",
         &[
@@ -362,7 +362,7 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "functions",
         "Define a shell function and call it by name.",
-        "fn binds a function under a command name independent of variable bindings. Inside the body, $1 and subsequent numbers read positional arguments and $* reads them all. In rcrs, lam{...} captures variable values and is called through a variable expansion. ref NAME returns a reference to a named function. fn NAME=VALUE creates a dynamically scoped named function from a callable body.",
+        "fn binds a function under a command name independent of variable bindings. Inside the body, $1 and subsequent numbers read positional arguments and $* reads them all. In rcrs, lam{...} captures variable values and is called through a variable expansion. :ref NAME returns a reference to a named function. fn NAME=VALUE creates a dynamically scoped named function from a callable body.",
         &[
             "fn greet {echo 'hello, '^$1}; greet world",
             "name=Alice; callback=lam{ echo $name }; name=Bob; fn greet=$callback; $callback; greet",

@@ -79,9 +79,9 @@ characters, so `$_hidden` reads the variable `_hidden`.
 
 Types belong to values. A binding can hold values of different types over
 time. Ordinary shell words are byte strings, so `80` and `'80'` have the
-same value when written in a shell expression. Typed scalars enter through
-document readers and explicit conversions. Later work can revisit which
-scalar types the shell exposes and how typed literals should be written.
+same value when written in a shell expression. Inside a structured collection, bare whole-token JSON numbers and the tokens
+`true`, `false`, and `null` produce typed values. Quote them to keep strings.
+Document readers and explicit conversions also produce typed values.
 See [type inspection and conversion](data-types.md).
 
 The current data model retains null, booleans, UTF-8 strings, exact finite
@@ -95,8 +95,11 @@ of key order.
 Preserve Unix byte strings in ordinary rc words, including inside shell
 collections. Validate UTF-8 when a text format or operation requires it.
 An empty string, an empty list, unset, a missing lookup, and null are
-distinct. Values that cannot use conventional rc environment encoding stay
-shell-local. A fork inherits them under ordinary process isolation.
+distinct. Ordinary word variables use the dialect's rc environment encoding.
+Use `export NAME` to mark one serializable structured value for new native
+rcrs children. The mark follows the resolved binding through reassignment.
+Use `export -n NAME` to remove it. A fork inherits evaluator-local values
+under ordinary process isolation.
 
 ## Namespace handles
 
@@ -150,12 +153,12 @@ and does not change those controls.
 
 ## Document readers and writers
 
-`read FORMAT PATH` and `parse FORMAT TEXT` are ordinary data-capable command
+`:read FORMAT PATH` and `:parse FORMAT TEXT` are ordinary data-capable command
 calls that return the root value. Preserve their format-specific types.
 Keep the [structured command result](data-operations.md#function-calls-and-structured-results)
-independent from stdout and exit status. How to bind a command's returned
-value to a name is open. Use the [data pipe](data-operations.md#data-pipe)
-`|>` for a direct handoff between operations.
+independent from stdout and exit status. Bind a successful result with
+`cfg={:read json settings.json}` or use the
+[data pipe](data-operations.md#data-pipe) for a direct handoff.
 
 | Format | Mapping |
 | --- | --- |
@@ -173,12 +176,15 @@ format libraries for JSON, YAML, and TOML.
 
 ### Native data documents
 
-Use `()` for lists and `{{}}` for dictionaries, with one value at the root.
+Use `{{a, b}}` for lists and `{{key: value}}` for dictionaries, with one
+value at the root. The empty list is `{{}}` and the empty dictionary is
+`{{:}}`. Write a `# rcrs-data-format: 2` header for standalone documents.
+Use the explicit `rcrs-v1` reader for documents with the legacy delimiters.
 The native document reader works independently of shell evaluation.
 Use rc single quotes and doubled apostrophes for strings. Bare `true`,
 `false`, `null`, and whole-token JSON numbers are typed in value position.
-Keys are strings. Whitespace and unquoted commas, including trailing
-commas, separate elements. A quoted comma belongs to the string.
+Keys are strings. Commas separate elements and a trailing comma is
+accepted. A quoted comma belongs to the string.
 An unquoted `#` starts a comment. Variable references, globs, and command
 syntax in a document are never evaluated.
 
@@ -186,7 +192,7 @@ The writer quotes strings so `'80'` and `80` round-trip as different
 values. Native document parsing and shell expression evaluation share
 collection delimiters and quoting. The document reader additionally
 recognizes bare typed scalars, so round-trip typed data through
-`parse rcrs` or `read rcrs`. Keep the format's existing representability
+`:parse rcrs` or `:read rcrs`. Keep the format's existing representability
 limits for date/time, non-finite numbers, and functions. Diagnose an
 unrepresentable nested value with its path and write no partial document.
 

@@ -270,6 +270,11 @@ const NATIVE: &[Doc] = &[
         "Change directory and save the old directory, or swap the top two directories.",
     ),
     doc(
+        "export",
+        "export [-n] NAME",
+        "Mark a structured binding for native child shells or remove the mark.",
+    ),
+    doc(
         "import",
         "import NAME [MEMBER ...]",
         "Import live aliases for named namespace members.",

@@ -6,22 +6,22 @@ This spec covers predicates and conversions for the
 
 Types belong to values. A name can be rebound to a value of any type. Ordinary
 rc words enter data operations as strings, preserving their original bytes.
-For example, `type 443` returns `string`, while `parse json 443 |> type`
+For example, `:type 443` returns `string`, while `:parse json 443 |> :type`
 returns `number`. Text parsing and serialization require UTF-8.
-These operations are available in default rcrs mode and follow ordinary
-function and builtin lookup.
+Use the native library spelling `:NAME` or import a bare name with
+`import rcrs NAME`.
 
 ## Inspection
 
-`type VALUE` returns one of `null`, `boolean`, `string`, `number`, `vector`,
+`:type VALUE` returns one of `null`, `boolean`, `string`, `number`, `vector`,
 `dictionary`, `datetime`, or `function`. The existing `null?`, `boolean?`,
 `string?`, `number?`, `vector?`, `dict?`, and `function?` test those types.
 
 | New operation | Returns true for |
 | --- | --- |
-| `datetime? VALUE` | Any date/time value, including a local date or local time. |
-| `finite? VALUE` | A finite number. |
-| `integer? VALUE` | A finite number with an exact integral value. |
+| `:datetime? VALUE` | Any date/time value, including a local date or local time. |
+| `:finite? VALUE` | A finite number. |
+| `:integer? VALUE` | A finite number with an exact integral value. |
 
 `443`, `443.0`, and `4.43e2` are all integral. `443.01` is fractional.
 `number?` includes non-finite numbers. `finite?` and `integer?` return false
@@ -38,11 +38,11 @@ the operation and the expected type or text form. A failed conversion produces n
 
 | Operation | Accepted input and result |
 | --- | --- |
-| `to-number VALUE` | A number passes through. A string must match the finite JSON number grammar and becomes an exact number. |
-| `to-integer VALUE` | Accepts the same inputs as `to-number` and requires a finite integral result. Returns that exact number with its spelling preserved. |
-| `to-boolean VALUE` | A boolean passes through. The exact strings `true` and `false` become their corresponding booleans. |
-| `to-string VALUE` | A string passes through. Uses the stored spelling for finite numbers and date/time values, `true` or `false` for booleans, `null` for null, and `nan`, `inf`, or `-inf` for non-finite numbers. |
-| `to-datetime VALUE` | A date/time value passes through. A string must match one TOML date/time literal. Preserves the kind and any supplied offset. |
+| `:to-number VALUE` | A number passes through. A string must match the finite JSON number grammar and becomes an exact number. |
+| `:to-integer VALUE` | Accepts the same inputs as `to-number` and requires a finite integral result. Returns that exact number with its spelling preserved. |
+| `:to-boolean VALUE` | A boolean passes through. The exact strings `true` and `false` become their corresponding booleans. |
+| `:to-string VALUE` | A string passes through. Uses the stored spelling for finite numbers and date/time values, `true` or `false` for booleans, `null` for null, and `nan`, `inf`, or `-inf` for non-finite numbers. |
+| `:to-datetime VALUE` | A date/time value passes through. A string must match one TOML date/time literal. Preserves the kind and any supplied offset. |
 
 `to-integer` rejects fractional values and does no rounding. `to-number`
 rejects text such as `0443`, `+443`, ` 443`, `443/tcp`, and `NaN`.
@@ -50,13 +50,13 @@ rejects text such as `0443`, `+443`, ` 443`, `443/tcp`, and `NaN`.
 `to-datetime` accepts TOML offset date-time, local date-time, local date, and
 local time. It validates the date and time and adds no timezone to local values.
 Scalar conversions reject collections and functions. Use `encode` to serialize
-a collection to a structured string, `to FORMAT` to write a document to stdout,
+a collection to a structured string, `:to FORMAT` to write a document to stdout,
 or `*_{...}` to project a result into rc arguments.
 
 ```rc
-to-integer '443' |> to json
-to-boolean 'false' |> to json
-to-datetime '2026-12-01T09:30:00-05:00' |> type
+:to-integer '443' |> :to json
+:to-boolean 'false' |> :to json
+:to-datetime '2026-12-01T09:30:00-05:00' |> :type
 ```
 
 ## Types in input documents

@@ -82,7 +82,7 @@ clock. For a theme that uses Powerline separators, set
 `rcrs_prompt_glyphs=powerline` if your terminal font includes those glyphs.
 The [programmable themes spec](docs/specs/programmable-themes.md) shows how
 to build a prompt from an rcrs function that returns a layout.
-Run `theme context |> to json` to inspect the values available to a prompt
+Run `theme context |> :to json` to inspect the values available to a prompt
 function.
 
 `rcrs --init` prints the path to your config and installs the
@@ -225,7 +225,7 @@ config set abbreviation.gco {{remove true}}
 Use `bind emacs ctrl-o editor submit` to rebind one key or
 `bind chord vi-insert 'k j' editor vi-normal` to leave insert mode with a
 quick `k` then `j`. Put bindings in your rc file to keep them across sessions.
-Run `bind list` for the current map, `bind list all |> to json` for every
+Run `bind list` for the current map, `bind list all |> :to json` for every
 map, or `bind where-is editor yank-pop` to find the keys for a specific action.
 Open `help` at the prompt, then type a task like `save draft` to search.
 Use `help browse save draft` to open the browser with that search, or
@@ -234,7 +234,7 @@ command picker, choose `browse-help` to open help without submitting your
 draft. Choose `describe-key` and press a key sequence to inspect its binding.
 Use `help key 'ctrl-x ctrl-e'`, `help syntax data-pipe`, or
 `help setting rcrs_keymap` for a specific topic. Pipe a query into
-`to json` with `|>` to get a structured result.
+`:to json` with `|>` to get a structured result.
 History uses the rcrs state directory. Set its interactive capacity, shared
 journal retention and persistence live in `config browse history`.
 
@@ -377,26 +377,35 @@ join the projected words into one string.
 
 ```rc
 cfg={{server: {{host: example.test, ports: {{80, 443}}}}}}
-printf '%s\n' *_{get {{server, host}} $cfg}
-to rcrs $cfg
-read json settings.json |> get {{server, ports}} |> to json
+printf '%s\n' *_{:get {{server, host}} $cfg}
+:to rcrs $cfg
+:read json settings.json |> :get {{server, ports}} |> :to json
 ```
 
 `|>` passes a structured result as the last argument of the next command.
+It binds more tightly than `|`, so a data segment can read from or write to
+a Unix pipeline directly. The native library uses `:NAME` or `rcrs:NAME`.
+Use `import rcrs NAME` to make a bare library name available.
+
+A structured value at a stdout byte-pipe or redirection boundary supplies
+command words. Its first recursively projected word selects the command.
+Use `|> :to json` to send a document from an external data source, or pass the
+value to an explicitly named command such as `printf`.
 Use `producer | >out cat` for a byte pipe followed by an output redirect.
 Use `lam{ ... }` for an anonymous function that captures variable values.
 Call a lambda stored in a variable as `$callback ARG`. Named functions
 use dynamic scope and have their own namespace. Obtain a reference with
-`callback={ref name}`, or define a dynamically scoped named function from
+`callback={:ref name}`, or define a dynamically scoped named function from
 a callable body with `fn name=$callback`.
-Use `to FORMAT VALUE` to write a document to stdout and `encode FORMAT VALUE`
+Use `:to FORMAT VALUE` to write a document to stdout and `:encode FORMAT VALUE`
 to return its serialized text as a structured string. Formats include native
 `rcrs`, JSON, YAML, and TOML. Native documents include a version header.
-Use `to --pretty rcrs $cfg` for indented native data, or
-`read rcrs settings.rcrsdata |> to --pretty rcrs` to format an existing document.
+Use `:to --pretty rcrs $cfg` for indented native data, or
+`:read rcrs settings.rcrsdata |> :to --pretty rcrs` to format an existing document.
 See
 [structured values](docs/specs/structured-values.md) and
 [data operations](docs/specs/data-operations.md) for syntax and format limits.
+See the [native language migration guide](docs/native-language-migration.md) for existing scripts and profiles.
 
 ## Compatibility
 

@@ -242,7 +242,7 @@ and the two canonical boolean values. Positive integer settings accept
 typed input without unrelated completion suggestions. Use the ordinary
 completion matcher and menu frontends for these values.
 
-For example, a `config show editor.keymap |> to json` result could include
+For example, a `config show editor.keymap |> :to json` result could include
 the following fields with illustrative values.
 
 ```json

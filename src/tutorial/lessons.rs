@@ -148,11 +148,11 @@ const EXPERIENCED: &[Lesson] = &[
     Lesson {
         title: "Compose byte and data pipes",
         concept: "Choose a pipe according to what the next command reads.",
-        walkthrough: "Use | for commands that expect stdin and |> for commands that accept an incoming typed value as their last argument. Group a data pipeline with braces before connecting it to a byte pipe. :to json writes JSON text and :read json - parses JSON from stdin.",
-        example: "{:read json settings.json |> :get ports |> :to json} | cat\ncat settings.json | {:read json - |> :get project |> :to json}",
+        walkthrough: "Use | for commands that expect stdin and |> for commands that accept an incoming typed value as their last argument. Data pipes bind more tightly than byte pipes, so they can be combined directly. :to json writes JSON text and :read json - parses JSON from stdin.",
+        example: ":read json settings.json |> :get ports |> :to json | cat\ncat settings.json | :read json - |> :get project |> :to json",
         goal: "Read settings.json through cat, parse it from stdin, and emit the ports field as JSON.",
-        hint: "Pipe cat into a group that starts with :read json - and ends with :to json.",
-        solution: "cat settings.json | {:read json - |> :get ports |> :to json}",
+        hint: "Pipe cat into :read json - and end the data pipeline with :to json.",
+        solution: "cat settings.json | :read json - |> :get ports |> :to json",
         expected: "[80,443]",
     },
     Lesson {

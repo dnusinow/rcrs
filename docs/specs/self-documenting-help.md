@@ -101,11 +101,11 @@ Examples are inert text. The help browser only opens documentation and
 never evaluates a topic's command or example.
 
 ```rc
-help search save draft |> to json
+help search save draft |> :to json
 help setting rcrs_chord_timeout_ms
 help syntax data-pipe
 help key 'ctrl-x ctrl-e'
-bind where-is editor push-line |> to json
+bind where-is editor push-line |> :to json
 ```
 
 ## Implementation and acceptance
