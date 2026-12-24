@@ -1,6 +1,9 @@
 use super::{Argument, Bytes, Shell};
 use crate::core::{Error, syntax::Command};
-use crate::data::{Value, operations};
+use crate::data::{
+    Value,
+    operations::{self, PathPart},
+};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -138,50 +141,56 @@ impl Shell {
 
     pub(super) fn root_capture_prefix(&self) -> Option<&[u8]> {
         let state = self.structured.as_ref()?;
-        let (namespace, prefix) = state.namespaces.capture.as_ref()?;
-        (namespace.is_empty() && state.namespaces.active.is_empty()).then_some(prefix)
+        if !state.namespaces.active.is_empty() {
+            return None;
+        }
+        self.capture_prefix(b"")
+    }
+
+    fn capture_prefix(&self, scope: &[u8]) -> Option<&[u8]> {
+        let (namespace, prefix) = self.structured.as_ref()?.namespaces.capture.as_ref()?;
+        (scope.is_empty() || scope == namespace).then_some(prefix)
     }
 
     fn capture_key(&self, name: &[u8]) -> Option<Bytes> {
-        let state = self.structured.as_ref()?;
-        let (namespace, prefix) = state.namespaces.capture.as_ref()?;
-        (namespace == &state.namespaces.active && split(name).is_none() && !special(name))
-            .then(|| [prefix.as_slice(), name].concat())
+        let scope = &self.structured.as_ref()?.namespaces.active;
+        let prefix = self.capture_prefix(scope)?;
+        Some([prefix, &qualify(scope, name)].concat())
     }
 
-    pub(super) fn visible_variable_names(&self) -> Vec<Bytes> {
+    /// Capture the definition namespace and root fallback independently so
+    /// calls into another namespace retain its ordinary lookup order.
+    pub(super) fn variable_capture_keys(&self) -> Vec<(Bytes, Bytes)> {
         let state = self.structured.as_ref().unwrap();
         let active = &state.namespaces.active;
-        let mut names: Vec<_> = self
+        let live_capture = state
+            .namespaces
+            .capture
+            .as_ref()
+            .map(|(_, prefix)| prefix.as_slice());
+        let mut keys: Vec<_> = self
             .vars
             .keys()
             .chain(state.bindings.keys())
             .chain(state.namespaces.variable_imports.keys())
-            .filter_map(|key| {
-                if key.starts_with(CAPTURE_PREFIX) {
+            .filter_map(|stored| {
+                let logical = if stored.starts_with(CAPTURE_PREFIX) {
+                    stored.strip_prefix(live_capture?)?
+                } else {
+                    stored
+                };
+                let (scope, name) = split(logical).unwrap_or((b"", logical));
+                if (!scope.is_empty() && scope != active) || special(name) {
                     return None;
                 }
-                match split(key) {
-                    Some((ns, member)) if ns == active => Some(member.to_vec()),
-                    Some(_) => None,
-                    None => Some(key.clone()),
-                }
+                let (key, _) = self.scoped_name(scope, name, false);
+                self.has_binding_key(&key, false)
+                    .then(|| (qualify(scope, name), key))
             })
             .collect();
-        if let Some((namespace, prefix)) = &state.namespaces.capture
-            && namespace == active
-        {
-            names.extend(
-                self.vars
-                    .keys()
-                    .chain(state.bindings.keys())
-                    .filter_map(|key| key.strip_prefix(prefix.as_slice()).map(<[u8]>::to_vec)),
-            );
-        }
-        names.retain(|name| !special(name));
-        names.sort();
-        names.dedup();
-        names
+        keys.sort();
+        keys.dedup();
+        keys
     }
 
     fn has_binding_key(&self, key: &[u8], function: bool) -> bool {
@@ -193,6 +202,29 @@ impl Shell {
         }
     }
 
+    fn member_binding(&self, key: Bytes, function: bool) -> (Bytes, bool) {
+        let state = self.structured.as_ref().unwrap();
+        let imports = if function {
+            &state.namespaces.function_imports
+        } else {
+            &state.namespaces.variable_imports
+        };
+        if !self.has_binding_key(&key, function)
+            && let Some(target) = imports.get(&key)
+        {
+            return (target.clone(), true);
+        }
+        (key, false)
+    }
+
+    fn scoped_name(&self, scope: &[u8], name: &[u8], function: bool) -> (Bytes, bool) {
+        let key = qualify(scope, name);
+        if !function && let Some(prefix) = self.capture_prefix(scope) {
+            return ([prefix, &key].concat(), false);
+        }
+        self.member_binding(key, function)
+    }
+
     /// Return the actual storage key and whether an alias was selected.
     pub(super) fn resolve_name(&self, name: &[u8], function: bool) -> (Bytes, bool) {
         let Some(state) = &self.structured else {
@@ -201,30 +233,17 @@ impl Shell {
         if !function && (special(name) || name.starts_with(CAPTURE_PREFIX)) {
             return (name.to_vec(), false);
         }
-        if !function && let Some(key) = self.capture_key(name) {
-            return (key, false);
+        if let Some((scope, member)) = split(name) {
+            return self.member_binding(qualify(scope, member), function);
         }
-        let imports = if function {
-            &state.namespaces.function_imports
-        } else {
-            &state.namespaces.variable_imports
-        };
-        let explicit = split(name);
-        let local = explicit
-            .map(|(ns, member)| qualify(ns, member))
-            .unwrap_or_else(|| qualify(&state.namespaces.active, name));
-        for key in std::iter::once(local).chain(explicit.is_none().then(|| name.to_vec())) {
-            if self.has_binding_key(&key, function) {
-                return (key, false);
-            }
-            if let Some(target) = imports.get(&key) {
-                return (target.clone(), true);
-            }
-            if explicit.is_some() {
-                return (key, false);
+        let active = &state.namespaces.active;
+        if !active.is_empty() {
+            let (local, alias) = self.scoped_name(active, name, function);
+            if alias || self.has_binding_key(&local, function) {
+                return (local, alias);
             }
         }
-        (name.to_vec(), false)
+        self.scoped_name(b"", name, function)
     }
 
     /// The explicit builtin escape bypasses local named functions but
@@ -415,35 +434,65 @@ impl Shell {
         Ok(())
     }
 
-    pub(super) fn namespace_snapshot(&self, id: u64) -> Result<Value, String> {
+    fn namespace_member(&self, key: &[u8], function: bool) -> Result<Option<Value>, String> {
+        if function {
+            return Ok(self
+                .structured
+                .as_ref()
+                .unwrap()
+                .callable_name(key)
+                .map(Value::Function));
+        }
+        if !self.has_binding_key(key, false) {
+            return Ok(None);
+        }
+        let slots = self.lookup_slots(key).unwrap_or_default();
+        Ok(Some(match slots.as_slice() {
+            [slot] => operations::as_value(slot)?,
+            _ => super::structured::list_value(slots),
+        }))
+    }
+
+    /// Select a namespace field or consume the field and its member key.
+    /// Build a snapshot only when the mapping itself is the selected value.
+    pub(super) fn select_namespace_path(
+        &self,
+        id: u64,
+        path: &[PathPart<'_>],
+    ) -> Result<Option<(Value, usize)>, String> {
         let state = self.structured.as_ref().ok_or("unknown namespace handle")?;
         let namespace = state
             .namespaces
             .name(id)
             .ok_or("unknown namespace handle")?;
-        let mut sections = vec![(
-            "name".to_owned(),
-            operations::as_value(&Argument::Word(OsString::from_vec(namespace.to_vec())))?,
-        )];
-        for (function, label) in [(false, "variables"), (true, "functions")] {
-            let mut entries = Vec::new();
-            for (member, key) in self.members(namespace, function) {
-                let name =
-                    String::from_utf8(member).map_err(|_| "namespace member name is not UTF-8")?;
-                let value = if function {
-                    Value::Function(state.named_functions[&key])
-                } else {
-                    let slots = self.lookup_slots(&key).unwrap_or_default();
-                    if slots.len() == 1 {
-                        operations::as_value(&slots[0])?
-                    } else {
-                        super::structured::list_value(slots)
-                    }
-                };
-                entries.push((name, value));
+        let Some((PathPart::Key(field), tail)) = path.split_first() else {
+            return Err("namespace path requires a string key".into());
+        };
+        let function = match *field {
+            "name" => {
+                let name = Argument::Word(OsString::from_vec(namespace.to_vec()));
+                return Ok(Some((operations::as_value(&name)?, 1)));
             }
-            sections.push((label.to_owned(), Value::Dict(entries)));
+            "functions" => true,
+            "variables" => false,
+            _ => return Ok(None),
+        };
+        if let Some(part) = tail.first() {
+            let PathPart::Key(member) = part else {
+                return Err("dictionary path requires a string key".into());
+            };
+            return self
+                .namespace_member(&qualify(namespace, member.as_bytes()), function)
+                .map(|value| value.map(|value| (value, 2)));
         }
-        Ok(Value::Dict(sections))
+        let mut snapshot = Vec::new();
+        for (member, key) in self.members(namespace, function) {
+            let name =
+                String::from_utf8(member).map_err(|_| "namespace member name is not UTF-8")?;
+            if let Some(value) = self.namespace_member(&key, function)? {
+                snapshot.push((name, value));
+            }
+        }
+        Ok(Some((Value::Dict(snapshot), 1)))
     }
 }

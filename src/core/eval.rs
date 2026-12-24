@@ -486,7 +486,7 @@ impl Shell {
 
     /// Describe a function using the same source representation as `whatis`.
     pub fn function_definition(&self, name: &[u8]) -> Option<OsString> {
-        let body = self.active_function_body(name)?;
+        let (name, body) = self.active_function_definition(name)?;
         let mut source = Vec::new();
         write_function(&mut source, name, body, self.dialect).expect("writing to Vec");
         source.pop();
@@ -2171,6 +2171,9 @@ impl Shell {
                     let Some(captured) = capture.and_then(|prefix| key.strip_prefix(prefix)) else {
                         continue;
                     };
+                    if namespaces::split(captured).is_some() {
+                        continue;
+                    }
                     captured
                 } else {
                     if capture.is_some()
@@ -2325,11 +2328,13 @@ impl Shell {
             if show(b'f') || flags.contains(&b's') {
                 let mut names: Vec<_> = self.functions().collect();
                 names.sort();
+                let mut written = HashSet::new();
                 for name in names {
                     if (show(b'f') || name.starts_with(b"sig"))
-                        && let Some(body) = self.active_function_body(name)
+                        && let Some((definition, body)) = self.active_function_definition(name)
+                        && written.insert(definition)
                     {
-                        write_function(&mut output, name, body, self.dialect)?;
+                        write_function(&mut output, definition, body, self.dialect)?;
                     }
                 }
             }
@@ -2344,9 +2349,9 @@ impl Shell {
                 }
             }
             if (show(b'f') || flags.contains(&b's') && name.starts_with(b"sig"))
-                && let Some(body) = self.active_function_body(name)
+                && let Some((definition, body)) = self.active_function_definition(name)
             {
-                write_function(&mut output, name, body, self.dialect)?;
+                write_function(&mut output, definition, body, self.dialect)?;
                 found = true;
             } else if show(b'b')
                 && (name != b"echo" || self.dialect == Dialect::Rakitzis)

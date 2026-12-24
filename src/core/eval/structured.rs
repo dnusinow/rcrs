@@ -350,13 +350,19 @@ impl Shell {
         }
     }
 
-    pub(super) fn active_function_body(&self, name: &[u8]) -> Option<&Command> {
+    pub(super) fn active_function_definition(&self, name: &[u8]) -> Option<(&[u8], &Command)> {
         match &self.structured {
             Some(state) => {
                 let function = state.functions.get(&self.selected_callable(name)?)?;
-                function.builtin.is_none().then_some(&function.body)
+                function
+                    .builtin
+                    .is_none()
+                    .then_some((function.name.as_deref()?, &function.body))
             }
-            None => self.functions.get(name),
+            None => self
+                .functions
+                .get_key_value(name)
+                .map(|(name, body)| (name.as_slice(), body)),
         }
     }
 
@@ -455,8 +461,7 @@ impl Shell {
             words: HashMap::new(),
             bindings: HashMap::new(),
         };
-        for name in self.visible_variable_names() {
-            let (key, _) = self.resolve_name(&name, false);
+        for (name, key) in self.variable_capture_keys() {
             let (words, binding) = self.binding(&key);
             if let Some(words) = words {
                 captured.words.insert(name.clone(), words);
@@ -953,8 +958,8 @@ impl Shell {
                 multiple = true;
                 continue;
             }
-            let result = operations::select_path_with(value, &selector, None, |id| {
-                self.namespace_snapshot(id)
+            let result = operations::select_path_with(value, &selector, None, |id, parts| {
+                self.select_namespace_path(id, parts)
             })
             .map_err(Error::runtime)?;
             if operations::multiple_paths(&selector) {
@@ -1243,21 +1248,20 @@ impl Shell {
                 if default.len() > 1 {
                     return Err(Error::runtime("usage: get PATH [DEFAULT] VALUE"));
                 }
-                let result = operations::select_path_with(value, path, default.first(), |id| {
-                    self.namespace_snapshot(id)
-                })
-                .map_err(Error::runtime)?;
+                let result =
+                    operations::select_path_with(value, path, default.first(), |id, parts| {
+                        self.select_namespace_path(id, parts)
+                    })
+                    .map_err(Error::runtime)?;
                 self.set_data_result(result);
                 self.set_status(0);
             }
-            b"has?"
-                if let [path, value] = args
-                    && !matches!(value, Argument::Value(Value::Vector(_))) =>
-            {
+            b"has?" if let [path, value] = args => {
                 let (path, value) = (into_value(path.clone()), into_value(value.clone()));
-                let result =
-                    operations::has_path_with(&value, &path, |id| self.namespace_snapshot(id))
-                        .map_err(Error::runtime)?;
+                let result = operations::has_with(&value, &path, |id, parts| {
+                    self.select_namespace_path(id, parts)
+                })
+                .map_err(Error::runtime)?;
                 self.set_data_result(Value::Bool(result));
                 self.set_status(0);
             }

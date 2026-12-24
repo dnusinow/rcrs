@@ -98,6 +98,56 @@ An empty string, an empty list, unset, a missing lookup, and null are
 distinct. Values that cannot use conventional rc environment encoding stay
 shell-local. A fork inherits them under ordinary process isolation.
 
+## Namespace handles
+
+The native data library uses `rcrs:NAME`, with `:NAME` as a short spelling.
+`import rcrs NAME` exposes a bare operation in the current namespace. An
+import is a live alias. An unqualified assignment or function definition
+can shadow the alias without changing its source. Qualified names select
+members explicitly. Quote the qualified name for variable expansion.
+
+```rc
+namespace project {
+    root=/srv/project
+    fn build { yield $root }
+}
+import project build
+project:root=/srv/new-project
+printf '%s\n' $'project:root'
+ns={namespace project}
+build |> :to json
+:get {{variables, root}} $ns |> :to json
+```
+
+A namespace group executes in the current evaluator. Unqualified writes
+belong to the selected namespace, and unqualified reads fall back to the
+root. Named functions run in their definition namespace. A lambda captures
+its ordinary unqualified variables by value, preserving the definition
+namespace and its root fallback as separate layers. Called named functions
+keep their own namespace lookup and use the lambda’s captured root fallback.
+Qualified access and namespace handles continue to read live members.
+
+Namespace handles compare by identity. `name`, `variables`, and `functions`
+are available through `:get` and structured subscripts. The two maps are
+snapshots, and a multiword variable appears as one list of its argument
+slots. A function member is callable. Direct member access can read a valid
+key even when another member has a byte name that a dictionary cannot
+represent. Handles and collections containing them stay local to the shell
+and cannot become Unix words or documents.
+
+Unqualified shell controls continue to use the active invocation or root
+binding inside namespace groups and functions. This covers `*`, numeric
+positionals, `status`, `bqstatus`, `pid`, `apid`, `apids`, `path`, `PATH`,
+`cdpath`, `ifs`, `home`, `HOME`, `prompt`, `version`, `SHELL`, and the native
+separator constants `space`, `tab`, `nl`, `cr`, `nul`, and `defaultifs`.
+The shell settings `RCRS_COMPAT`, `RCRS_DIALECT`, `RCRS_HISTORY_SIZE`,
+`RCRS_HISTORY_PERSIST`, `RCRS_TERMINAL_INTEGRATION`, `rcrs_autocd`,
+`rcrs_history_private`, `rcrs_keymap`, `rcrs_prefix_hints`,
+`rcrs_picker_provider`, `rcrs_abbreviations`, `rcrs_bindings`,
+`rcrs_chord_timeout_ms`, and `rcrs_prompt_glyphs` also use root bindings.
+An explicit qualified variable of the same name is an ordinary member
+and does not change those controls.
+
 ## Document readers and writers
 
 `read FORMAT PATH` and `parse FORMAT TEXT` are ordinary data-capable command

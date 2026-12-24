@@ -173,10 +173,13 @@ fn builtin_library_requires_import_or_qualification() {
             fn :to || rcrs:to json canonical
             ./to
             whatis :to
+            namespace source { fn build { yield origin } }
+            import source build
+            whatis build
         "#,
         );
         assert!(output.status.success(), "{dialect}: {output:?}");
-        assert_eq!(output.stdout, b"external\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n\"absent\"\n\"imported\"\n\"installed\"\n\"shadow\"\n\"bypassed\"\n\"canonical\"\nexternal\nbuiltin :to\n");
+        assert_eq!(output.stdout, b"external\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n\"absent\"\n\"imported\"\n\"installed\"\n\"shadow\"\n\"bypassed\"\n\"canonical\"\nexternal\nbuiltin :to\nfn source:build {yield origin}\n");
         let classic = run(
             dialect,
             "--rc-compat",
@@ -453,5 +456,113 @@ fn shell_control_bindings_survive_namespace_scope() {
             value(&shell, b"project:path"),
             Value::String("/not-on-search-path".into())
         );
+    }
+}
+
+#[test]
+fn namespace_lambda_retains_root_fallback_across_named_calls() {
+    for dialect in DIALECTS {
+        let mut shell = native_shell(dialect);
+        assert_eq!(shell.run(br#"
+            x=first
+            fn read-root { yield {{$x, $#introduced_later}} }
+            fn write-root { x=invocation; yield $x }
+            namespace m {
+                x=local
+                fn read-local { yield $x }
+                fn read-fallback { yield {{$fallback, $#introduced_later}} }
+            }
+            fallback=captured
+            namespace n {
+                x=hidden-root
+                import m read-local read-fallback
+                run=lam{
+                    root_before={read-root}
+                    root_write={write-root}
+                    root_after={read-root}
+                    local={read-local}
+                    fallback_view={read-fallback}
+                    namespace m { explicit=$fallback; :get missing {{:}} } || recovered=yes
+                    yield {{$root_before, $root_write, $root_after, $local, $fallback_view, $x, $'m:explicit', $recovered}}
+                }
+            }
+            x=second
+            fallback=live
+            introduced_later=yes
+            import n run
+            first={ $run }
+            second={ $run }
+            x_after=$x
+            true
+        "#).unwrap(), 0, "{dialect:?}");
+        let text = |text: &str| Value::String(text.into());
+        let result = Value::Vector(vec![
+            Value::Vector(vec![text("first"), text("0")]),
+            text("invocation"),
+            Value::Vector(vec![text("invocation"), text("0")]),
+            text("local"),
+            Value::Vector(vec![text("captured"), text("0")]),
+            text("hidden-root"),
+            text("live"),
+            text("yes"),
+        ]);
+        assert_eq!(value(&shell, b"first"), result, "{dialect:?}");
+        assert_eq!(value(&shell, b"second"), result, "{dialect:?}");
+        assert_eq!(value(&shell, b"x_after"), text("second"), "{dialect:?}");
+    }
+}
+
+#[test]
+fn namespace_paths_select_only_the_requested_member() {
+    for dialect in DIALECTS {
+        let mut shell = native_shell(dialect);
+        assert_eq!(shell.run(b"
+            namespace n { '\xff'=bad; good=yes; nil={:parse json null}; fn get-good { yield $good } }
+            handle={namespace n}
+            namespace other {}
+            unrelated={namespace other}
+            name={:get name $handle}
+            good={:get {{variables, good}} $handle}
+            gotten_null={:get {{1, variables, nil}} backup {{$handle}}}
+            gotten_missing={:get {{1, variables, missing}} backup {{$handle}}}
+            has_value={:has? {{1, variables, good}} {{$handle}}}
+            has_null={:has? {{1, variables, nil}} {{$handle}}}
+            has_missing={:has? {{1, variables, missing}} {{$handle}}}
+            exact_handle={:has? $handle {{$handle}}}
+            other_handle={:has? $unrelated {{$handle}}}
+            subscript=$handle(variables, good)
+            getter={:get {{functions, get-good}} $handle}
+            from_function={ $getter }
+            mapping={:get variables $handle} || bad_mapping=unrepresentable
+            true
+        ").unwrap(), 0, "{dialect:?}");
+        for (name, expected) in [
+            ("name", "n"),
+            ("good", "yes"),
+            ("subscript", "yes"),
+            ("from_function", "yes"),
+            ("gotten_missing", "backup"),
+            ("bad_mapping", "unrepresentable"),
+        ] {
+            assert_eq!(
+                value(&shell, name.as_bytes()),
+                Value::String(expected.into()),
+                "{dialect:?}: {name}"
+            );
+        }
+        assert_eq!(value(&shell, b"gotten_null"), Value::Null, "{dialect:?}");
+        for (name, expected) in [
+            ("has_value", true),
+            ("has_null", true),
+            ("has_missing", false),
+            ("exact_handle", true),
+            ("other_handle", false),
+        ] {
+            assert_eq!(
+                value(&shell, name.as_bytes()),
+                Value::Bool(expected),
+                "{dialect:?}: {name}"
+            );
+        }
     }
 }

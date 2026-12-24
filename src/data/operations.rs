@@ -267,7 +267,7 @@ fn path_steps(selector: &Value) -> &[Value] {
     }
 }
 
-enum PathPart<'a> {
+pub(crate) enum PathPart<'a> {
     Key(&'a str),
     Index(usize),
 }
@@ -306,11 +306,14 @@ fn lookup_step<'a>(value: &'a Value, part: &PathPart<'_>) -> Result<Option<&'a V
 fn lookup_parts(
     mut value: &Value,
     parts: &[PathPart<'_>],
-    resolve: &impl Fn(u64) -> Result<Value, String>,
+    resolve: &impl Fn(u64, &[PathPart<'_>]) -> Result<Option<(Value, usize)>, String>,
 ) -> Result<Option<Value>, String> {
     for (index, part) in parts.iter().enumerate() {
         if let Value::Namespace(id) = value {
-            return lookup_parts(&resolve(*id)?, &parts[index..], resolve);
+            let Some((selected, consumed)) = resolve(*id, &parts[index..])? else {
+                return Ok(None);
+            };
+            return lookup_parts(&selected, &parts[index + consumed..], resolve);
         }
         let Some(next) = lookup_step(value, part)? else {
             return Ok(None);
@@ -320,15 +323,20 @@ fn lookup_parts(
     Ok(Some(value.clone()))
 }
 
-pub(crate) fn has_path_with(
+pub(crate) fn has_with(
     value: &Value,
     selector: &Value,
-    resolve: impl Fn(u64) -> Result<Value, String>,
+    resolve: impl Fn(u64, &[PathPart<'_>]) -> Result<Option<(Value, usize)>, String>,
 ) -> Result<bool, String> {
+    if let Value::Vector(items) = value
+        && !matches!(selector, Value::Vector(_))
+    {
+        return Ok(items.contains(selector));
+    }
     Ok(lookup_parts(value, &path_parts(path_steps(selector))?, &resolve)?.is_some())
 }
 
-fn no_namespace(_id: u64) -> Result<Value, String> {
+fn no_namespace(_id: u64, _path: &[PathPart<'_>]) -> Result<Option<(Value, usize)>, String> {
     Err("namespace lookup requires its shell evaluator".into())
 }
 
@@ -353,7 +361,7 @@ pub(crate) fn select_path_with(
     value: &Value,
     selector: &Value,
     default: Option<&Value>,
-    resolve: impl Fn(u64) -> Result<Value, String>,
+    resolve: impl Fn(u64, &[PathPart<'_>]) -> Result<Option<(Value, usize)>, String>,
 ) -> Result<Value, String> {
     let single = |path: &Value| {
         lookup_parts(value, &path_parts(path_steps(path))?, &resolve)?
@@ -425,10 +433,7 @@ pub fn operate(
         (b"get", [path, default @ .., value]) if default.len() <= 1 => {
             select_path(value, path, default.first())
         }
-        (b"has?", [member, Value::Vector(items)]) if !matches!(member, Value::Vector(_)) => {
-            Ok(Value::Bool(items.contains(member)))
-        }
-        (b"has?", [path, value]) => Ok(Value::Bool(has_path_with(value, path, no_namespace)?)),
+        (b"has?", [path, value]) => Ok(Value::Bool(has_with(value, path, no_namespace)?)),
         (b"type", [value]) => Ok(Value::String(type_name(value).into())),
         (b"count", [value]) => Ok(Value::Number(
             match value {
