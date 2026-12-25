@@ -6,15 +6,15 @@ fn terraform-options {
 }
 
 fn terraform-workspaces {
-    for (workspace in *_{comp-run line terraform workspace list}) {
-        workspace=*_{comp-trim $workspace}
-        workspace=*_{comp-drop-prefix '* ' $workspace}
+    for (workspace in **{comp-run line terraform workspace list}) {
+        workspace=**{comp-trim $workspace}
+        workspace=**{comp-drop-prefix '* ' $workspace}
         comp-item $workspace workspaces 'Terraform workspace' space
     }
 }
 
 fn terraform-state-addresses {
-    for (address in *_{comp-run line terraform state list})
+    for (address in **{comp-run line terraform state list})
         comp-item $address resources 'Terraform state address' space
 }
 
@@ -39,7 +39,7 @@ if (~ $comp_args(1) output) {
         terraform-options
         exit 0
     }
-    for (name in *_{comp-json-keys terraform output -json})
+    for (name in **{comp-json-keys terraform output -json})
         comp-item $name outputs 'Terraform output' space
     exit 0
 }

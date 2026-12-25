@@ -1,6 +1,6 @@
 # Rustup's command tree and local installation queries.
 fn rustup-toolchains {
-    for (toolchain in *_{comp-run line rustup toolchain list --quiet}) {
+    for (toolchain in **{comp-run line rustup toolchain list --quiet}) {
         if (comp-clean-word $toolchain)
             comp-item $1^$toolchain toolchains 'Installed Rust toolchain' space
     }
@@ -25,7 +25,7 @@ for (arg in $comp_args) {
         case no:--toolchain
             pending=toolchain
         case 'no:--toolchain='*
-            toolchain=(--toolchain *_{comp-drop-prefix '--toolchain=' $arg})
+            toolchain=(--toolchain **{comp-drop-prefix '--toolchain=' $arg})
         case no:--profile no:--component no:--target no:-c no:-t
             pending=value
             if (~ $arg --profile) pending=profile
@@ -96,6 +96,6 @@ case toolchain:uninstall update: update:*
 case toolchain:install
     comp-group channels stable beta nightly
 case target:remove component:remove
-    comp-group $command *_{comp-run line rustup $command list --installed $toolchain}
+    comp-group $command **{comp-run line rustup $command list --installed $toolchain}
 }
 exit 0

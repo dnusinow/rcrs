@@ -16,11 +16,11 @@ for (arg in $comp_args) {
 
 fn brew-packages {
     if (~ $kind cask) {
-        for (package in *_{comp-run line brew list --cask})
+        for (package in **{comp-run line brew list --cask})
             comp-item $package packages 'Installed Homebrew cask' space
     }
     if not {
-        for (package in *_{comp-run line brew list --formula})
+        for (package in **{comp-run line brew list --formula})
             comp-item $package packages 'Installed Homebrew formula' space
     }
 }
@@ -48,7 +48,7 @@ case services
     comp-group commands cleanup info list restart run start stop
     if (~ $#comp_args 1) exit 0
     if (~ $comp_args(2) list info restart run start stop) {
-        for (service in *_{comp-json-field name brew services list --json})
+        for (service in **{comp-json-field name brew services list --json})
             comp-item $service services 'Homebrew service' space
     }
 }

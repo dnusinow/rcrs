@@ -38,7 +38,7 @@ test("highlights native operators, names, and structural punctuation", () => {
   const lines = tokenize([
     "fn greet 'second name' {",
     "  config={{message (hello world)}}",
-    "  map lam{ to rcrs $___private } *_{ echo hello } |> to json | cat",
+    "  map lam{ to rcrs $___private } *{ $list } **{ echo hello } ***{ nope } |> to json | cat",
     "}",
   ]);
   assert.ok(hasScope(lines[0], "fn", "storage.type.function.rcrs"));
@@ -48,7 +48,9 @@ test("highlights native operators, names, and structural punctuation", () => {
   assert.ok(hasScope(lines[1], "{{", "punctuation.section.dictionary.rcrs"));
   assert.ok(hasScope(lines[1], "(", "punctuation.section.parens.rcrs"));
   assert.ok(hasScope(lines[2], "lam", "storage.type.function.rcrs"));
-  assert.ok(hasScope(lines[2], "*_{", "keyword.operator.expansion.rcrs"));
+  assert.ok(hasScope(lines[2], "*{", "keyword.operator.expansion.rcrs"));
+  assert.ok(hasScope(lines[2], "**{", "keyword.operator.expansion.rcrs"));
+  assert.ok(!hasScope(lines[2], "***{", "keyword.operator.expansion.rcrs"));
   assert.ok(hasScope(lines[2], "private", "variable.other.rcrs"));
   assert.ok(hasScope(lines[2], "|>", "keyword.operator.pipe.data.rcrs"));
   assert.ok(hasScope(lines[2], "| cat", "keyword.operator.pipe.byte.rcrs"));

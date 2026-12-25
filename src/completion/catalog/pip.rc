@@ -24,7 +24,7 @@ fn pip-options {
 }
 
 fn pip-packages {
-    for (package in *_{comp-json-field name $comp_command list '--format=json'})
+    for (package in **{comp-json-field name $comp_command list '--format=json'})
         comp-item $package packages 'Installed Python package' space
 }
 

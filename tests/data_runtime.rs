@@ -25,7 +25,7 @@ fn lambda_captures_its_arguments_and_binding_once() {
                 }
                 fn same { ':eq?' {{first, second}} $1 }
                 fn verify { wrap first |> invoke second |> same }
-                ~ *_{verify} true
+                ~ **{verify} true
             ",
         )
         .unwrap();
@@ -42,7 +42,7 @@ fn a_failed_dictionary_assignment_preserves_the_previous_binding() {
             .unwrap(),
         1
     );
-    assert_eq!(shell.run(b"~ *_{:get key $x} original").unwrap(), 0);
+    assert_eq!(shell.run(b"~ **{:get key $x} original").unwrap(), 0);
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn native_failures_propagate_through_callbacks_and_projection_once() {
         };
         for source in [
             ":parse json '[1]' |> :map lam{ :parse json bad } || printf recovered",
-            "printf '%s' *_{:parse json bad} || printf recovered",
+            "printf '%s' **{:parse json bad} || printf recovered",
             "if (:parse json bad) { printf wrong }; if not { printf recovered }",
         ] {
             let output = run(source);
@@ -324,7 +324,7 @@ fn unpack_function_definition_round_trips_value_and_call_operands() {
     for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
         let mut original = shell(dialect);
         original
-            .run(b"fn unpacked { yield {{*{ {{one, {{two}}}} }, *_{:vector three |> :vector}}} }")
+            .run(b"fn unpacked { yield {{*{ {{one, {{two}}}} }, **{:vector three |> :vector}}} }")
             .unwrap();
         let definition = original.function_definition(b"unpacked").unwrap();
         let mut restored = shell(dialect);

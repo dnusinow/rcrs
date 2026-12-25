@@ -67,7 +67,7 @@ fn grid_shares_geometry_between_rendering_and_navigation() {
         grid-view $menu |> :get {{rows, 2, 3, text}} |> :to json
         :assoc columns 20 $menu |> grid-update |> :to json
         :assoc {{items, c1, label}} 東京 $menu |> grid-update |> :to json
-        query=*_{:parse json '"a\nb"'}
+        query=**{:parse json '"a\nb"'}
         :assoc query $query $menu |> grid-view |> :get {{rows, 1, 1, text}} |> :to json
     "#,
     );

@@ -8,7 +8,7 @@ Classic rc scripts continue to select their dialect with `--rc-compat`.
 | A parenthesized list used as one structured object | Use `{{a, b}}` for one collection. Keep `(a b)` for ordinary argument slots. |
 | `{{host localhost ports (80 443)}}` | `{{host: localhost, ports: {{80, 443}}}}` |
 | Empty dictionary `{{}}` | `{{:}}`. The spelling `{{}}` now means an empty structured list. |
-| `words{CALL}` or flatten-splice `$_name` | `*_{CALL}` or `*_{$name}` for recursive word projection. Use `*{$name}` to unpack one level. `$_name` now reads the variable `_name`. |
+| `words{CALL}` or flatten-splice `$_name` | `**{CALL}` or `**{$name}` for recursive word projection. Use `*{$name}` to unpack one level. `$_name` now reads the variable `_name`. |
 | A parenthesized data path such as `get (server port) $cfg` | `:get {{server, port}} $cfg` or `$cfg(server)(port)` for a literal chained subscript. |
 | A data call written after an assignment operator | `cfg={:read json settings.json}` binds a successful result in the current evaluator. |
 | `data read`, `data parse`, or a bare native library operation | Use `:read`, `:parse`, and `:NAME`. An explicit `import rcrs NAME` creates a bare live alias. |
@@ -31,7 +31,7 @@ files=('one file' 'two files')
 cfg={{server: {{ports: {{80, 443}}}}, files: {{$files}}}}
 ports=$cfg(server)(ports)
 printf '%s\n' *{$ports}
-printf '%s\n' *_{:get files $cfg}
+printf '%s\n' **{:get files $cfg}
 
 printf '%s' '{"port":443}' | :read json - |> :get port |> :to json
 port={printf '%s' '{"port":443}' | :read json -}

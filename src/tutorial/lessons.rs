@@ -118,11 +118,11 @@ const EXPERIENCED: &[Lesson] = &[
     Lesson {
         title: "Expand nested lists deliberately",
         concept: "List literals preserve structure until you project them into words.",
-        walkthrough: "Double braces construct structured lists with nested values. Use *_{$name} when you want to flatten a nested list recursively. Use $\"name to flatten and join the words with spaces into one argument.",
-        example: "trees={{oak, {{pine, elm}}}}\nprintf '<%s>\\n' *_{$trees}\nprintf '<%s>\\n' $\"trees",
+        walkthrough: "Double braces construct structured lists with nested values. Use **{$name} when you want to flatten a nested list recursively. Use $\"name to flatten and join the words with spaces into one argument.",
+        example: "trees={{oak, {{pine, elm}}}}\nprintf '<%s>\\n' **{$trees}\nprintf '<%s>\\n' $\"trees",
         goal: "Store red as a word and blue and green as a nested list. Flatten the result and print one word per line.",
-        hint: "Use the shape {{red, {{blue, green}}}} and the *_{...} expansion with printf.",
-        solution: "colors={{red, {{blue, green}}}}; printf '%s\\n' *_{$colors}",
+        hint: "Use the shape {{red, {{blue, green}}}} and the **{...} expansion with printf.",
+        solution: "colors={{red, {{blue, green}}}}; printf '%s\\n' **{$colors}",
         expected: "red\nblue\ngreen",
     },
     Lesson {
@@ -137,12 +137,12 @@ const EXPERIENCED: &[Lesson] = &[
     },
     Lesson {
         title: "Project a value into argv",
-        concept: "Use *_{...} to pass a structured result as ordinary command arguments.",
-        walkthrough: "A dictionary uses double braces and comma-separated key-value pairs with a colon after each key. :get takes its path first and the value last. When :get returns a string, *_{...} projects it into one argument, keeping embedded spaces intact.",
-        example: "cfg={{label: 'north coast'}}\nprintf '<%s>\\n' *_{:get label $cfg}",
+        concept: "Use **{...} to pass a structured result as ordinary command arguments.",
+        walkthrough: "A dictionary uses double braces and comma-separated key-value pairs with a colon after each key. :get takes its path first and the value last. When :get returns a string, **{...} projects it into one argument, keeping embedded spaces intact.",
+        example: "cfg={{label: 'north coast'}}\nprintf '<%s>\\n' **{:get label $cfg}",
         goal: "Build a dictionary with site set to Pine Grove. Pass the field to printf as a single argument to print <Pine Grove>.",
-        hint: "Use cfg={{site: 'Pine Grove'}} and *_{:get site $cfg}.",
-        solution: "cfg={{site: 'Pine Grove'}}; printf '<%s>\\n' *_{:get site $cfg}",
+        hint: "Use cfg={{site: 'Pine Grove'}} and **{:get site $cfg}.",
+        solution: "cfg={{site: 'Pine Grove'}}; printf '<%s>\\n' **{:get site $cfg}",
         expected: "<Pine Grove>",
     },
     Lesson {

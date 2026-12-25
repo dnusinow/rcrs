@@ -15,8 +15,8 @@ fn pipx-options {
 }
 
 fn pipx-packages {
-    for (line in *_{comp-run line pipx list --short}) {
-        name=*_{comp-first-field $line}
+    for (line in **{comp-run line pipx list --short}) {
+        name=**{comp-first-field $line}
         if (! ~ $name '') comp-item $name applications 'Installed pipx application' space
     }
 }

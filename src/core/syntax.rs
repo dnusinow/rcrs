@@ -224,7 +224,7 @@ fn lex_into(
             continue;
         }
         if structured_data && !legacy_collections && starts_shell_word(tokens, start) {
-            let unpack = if source[start..].starts_with(b"*_{") {
+            let unpack = if source[start..].starts_with(b"**{") {
                 Some((UnpackMode::Recursive, 2))
             } else if source[start..].starts_with(b"*{") {
                 Some((UnpackMode::OneLevel, 1))
@@ -2266,7 +2266,7 @@ mod structured_tests {
                 ));
             }
             for source in [
-                b"if (true) echo *_{get else {{else: value}}} else echo wrong".as_slice(),
+                b"if (true) echo **{get else {{else: value}}} else echo wrong".as_slice(),
                 b"if (true) for (x in else) echo $x else echo wrong",
                 b"if (true) echo $x(else) else echo wrong",
             ] {

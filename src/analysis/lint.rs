@@ -321,7 +321,7 @@ impl Lint {
             Use::Status if kind == Kind::Boolean => (
                 "structured-boolean-as-status",
                 "warning",
-                "This condition tests command status. Use ~ *_{CALL} true to test the returned boolean.",
+                "This condition tests command status. Use ~ **{CALL} true to test the returned boolean.",
             ),
             Use::Discarded if pure => (
                 "unused-structured-result",

@@ -24,13 +24,13 @@ fn uv-options {
 }
 
 fn uv-packages {
-    for (package in *_{comp-json-field name uv pip list --format json})
+    for (package in **{comp-json-field name uv pip list --format json})
         comp-item $package packages 'Installed Python package' space
 }
 
 fn uv-pythons {
-    for (line in *_{comp-run line uv python list --only-installed}) {
-        version=*_{comp-first-field $line}
+    for (line in **{comp-run line uv python list --only-installed}) {
+        version=**{comp-first-field $line}
         comp-item $version python-versions 'Installed Python' space
     }
 }

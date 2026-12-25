@@ -14,7 +14,7 @@ Call functions as in rc. Define them with `fn name { ... }`, invoke them
 with `name ARG ...`, and access arguments through `$1`, `$2`, and `$*`.
 In the default rcrs mode, a function can take structured arguments
 and return one value, including a function. A written list or dictionary is
-one positional argument. `*{...}` unpacks a collection into several positional arguments. `*_{...}` recursively projects its words.
+one positional argument. `*{...}` unpacks a collection into several positional arguments. `**{...}` recursively projects its words.
 A successful call can produce a value independently of stdout and exit
 status. A function forwards the result of
 its final command, including the result of a final group or the selected
@@ -167,7 +167,7 @@ apply.
 
 `*{COMMAND ARG ...}` runs a producing call in the current shell and unpacks
 the immediate elements of its list result or the keys of its dictionary result.
-`*_{COMMAND ARG ...}` recursively projects the result to ordinary rc words.
+`**{COMMAND ARG ...}` recursively projects the result to ordinary rc words.
 Both operators accept a lone collection literal or variable expansion as a
 value operand and accept a data-pipe chain as a producing operand.
 Use `{{...}}` for structured lists and dictionaries.
@@ -194,7 +194,7 @@ with a nonzero status and an operation-specific diagnostic. Ordinary
 pipelines and redirections carry bytes. Use `:to rcrs $cfg | cat` to serialize
 a collection into a byte pipe with an explicit format.
 A flat list of words in command position supplies the command and its arguments,
-including in byte pipes. Use `*_{$name}` to flatten a structured command list explicitly
+including in byte pipes. Use `**{$name}` to flatten a structured command list explicitly
 when it represents command words. A callable in command position runs as usual.
 
 ## First release
@@ -229,7 +229,7 @@ is a type or range error. A key whose value is null is present.
 | `:merge DICT ...` | Merge left to right. Later values overwrite an existing key in place. New keys append in input order. This is a shallow merge. |
 | `:encode FORMAT VALUE` | Return one UTF-8 string containing the serialized document. |
 
-`*_{...}` recursively projects lists and dictionaries and converts scalar
+`**{...}` recursively projects lists and dictionaries and converts scalar
 values to their rc word representations. Dictionaries contribute each key followed
 by its projected value. Empty collections contribute no words, and empty strings
 contribute one word. Projected arguments retain literal bytes without globbing or
@@ -242,7 +242,7 @@ conditionals, or keep the result typed when passing it to another data stage or
 callback. Pass a single key directly or use a structured list for a nested path.
 
 ```rc
-if (~ *_{':has?' {{server, tls}} $cfg} true)
+if (~ **{':has?' {{server, tls}} $cfg} true)
     echo 'tls is configured'
 
 :assoc {{server, host}} 'example.test' $cfg |> :dissoc debug |> :to json > settings.new.json

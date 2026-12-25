@@ -8,7 +8,7 @@ fn accepts_collection_assignments_arguments_and_callable_bodies() {
 ports={{80, 443}}
 server={{host: 'localhost', ports: $ports}}
 callback=lam{ :read json $1 }
-result=*_{:get {{server, host}} $server}
+result=**{:get {{server, host}} $server}
 :to rcrs {{ {{k: 'a,''b'}}, {{'x,#', '$literal'}} }}
 :filter lam{ ':has?' active $1 } {{ {{active: 'yes'}} }} |> :to rcrs
 echo '{{braces}}' [ab]* a,b >[2=1]
@@ -26,10 +26,12 @@ fn rejects_malformed_collections() {
             b"cfg={{orphan:}}".as_slice(),
             b"cfg={{one, two} }",
             b"cfg=(1 2}",
-            b"printf '%s' *_{:get (key) $cfg && false}",
+            b"printf '%s' **{:get (key) $cfg && false}",
             b"echo *{producer; other}",
-            b"echo *_ {producer}",
-            b"echo *_{producer | cat}",
+            b"echo ** {producer}",
+            b"echo ***{producer}",
+            b"echo *_{producer}",
+            b"echo **{producer | cat}",
             b"echo *{producer &}",
             b"echo words{:get name $cfg}",
         ] {
@@ -71,7 +73,7 @@ fn incomplete_collections_can_continue_at_the_prompt() {
             b"cfg={{key: 'partial",
             b"cfg={{host: localhost}",
             b"cfg=lam{",
-            b"target=*_{:get (key) $cfg",
+            b"target=**{:get (key) $cfg",
         ] {
             let error = check_with_data(prefix, dialect, true).unwrap_err();
             assert!(error.is_incomplete(), "{prefix:?}: {error}");
@@ -100,7 +102,7 @@ fn existing_plan9port_corpus_passes_without_the_extension() {
 fn adjacent_unpack_is_contextual_and_accepts_data_pipe_operands() {
     use rcrs::core::syntax::{TokenKind, UnpackMode, lex_with_data};
     for dialect in DIALECTS {
-        let source = b"x=*{{{a, b}}}; y={{*_{:vector a:b |> :vector}}}; z='*_{literal}'";
+        let source = b"x=*{{{a, b}}}; w=**{{{a, b}}}; y={{**{:vector a:b |> :vector}}}; z='**{literal}'; ~ ** **";
         check_with_data(source, dialect, true).unwrap();
         let tokens = lex_with_data(source, dialect, true).unwrap();
         assert_eq!(
@@ -111,10 +113,14 @@ fn adjacent_unpack_is_contextual_and_accepts_data_pipe_operands() {
                     _ => None,
                 })
                 .collect::<Vec<_>>(),
-            [UnpackMode::OneLevel, UnpackMode::Recursive]
+            [
+                UnpackMode::OneLevel,
+                UnpackMode::Recursive,
+                UnpackMode::Recursive
+            ]
         );
         assert!(
-            lex_with_data(b"echo *_{producer}", dialect, false)
+            lex_with_data(b"echo **{producer}", dialect, false)
                 .unwrap()
                 .iter()
                 .all(|token| !matches!(token.kind, TokenKind::Unpack(_)))

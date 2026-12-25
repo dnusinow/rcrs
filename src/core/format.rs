@@ -81,7 +81,7 @@ impl Formatter {
                 use super::syntax::{UnpackMode, UnpackOperand};
                 self.append(match mode {
                     UnpackMode::OneLevel => b"*{",
-                    UnpackMode::Recursive => b"*_{",
+                    UnpackMode::Recursive => b"**{",
                 });
                 self.append(b" ");
                 match operand {

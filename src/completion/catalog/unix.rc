@@ -1,13 +1,13 @@
 # Common Unix utilities. Each case owns its portable and variant options.
 fn unix-variant {
     variant=portable
-    program=*_{comp-command-path $comp_command}
+    program=**{comp-command-path $comp_command}
     if (! ~ $#program 0) {
         option=--version
         if (~ $comp_utility find) option=-version
         comp_env='LC_ALL=C'
         if (~ $comp_probe yes) {
-            for (line in *_{comp-run line $program $option}) {
+            for (line in **{comp-run line $program $option}) {
                 switch ($line) {
                 case *'GNU Awk '* *'(GNU coreutils)'* *'(GNU findutils)'* *'(GNU grep)'* *'(GNU sed)'*
                     variant=gnu

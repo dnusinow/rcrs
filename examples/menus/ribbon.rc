@@ -1,7 +1,7 @@
 fn ribbon-update {
-    if (~ *_{:get {{event, kind}} $1} command) {
-        if (~ *_{:get {{event, name}} $1} cancel) {
-            if (! ~ *_{:get query $1} '')
+    if (~ **{:get {{event, kind}} $1} command) {
+        if (~ **{:get {{event, name}} $1} cancel) {
+            if (! ~ **{:get query $1} '')
                 yield {{action: set-query, query: ''}}
         }
     }
@@ -9,11 +9,11 @@ fn ribbon-update {
 }
 
 fn ribbon-view {
-    id=*_{:get selected $1}
-    query=*_{:get query $1}
+    id=**{:get selected $1}
+    query=**{:get query $1}
     label='No matches'
-    if (~ *_{:get loading $1} true) label='Searching…'
-    if (! ~ $id '') label=*_{:get {{items, $id, label}} $1}
+    if (~ **{:get loading $1} true) label='Searching…'
+    if (! ~ $id '') label=**{:get {{items, $id, label}} $1}
     yield {{rows: {{{{
         {{text: '> ', role: completion_query}},
         {{text: $query, role: completion_query}},
@@ -23,8 +23,8 @@ fn ribbon-view {
 }
 
 fn fzf-lines {
-    for (id in *_{:get matches $1}) {
-        printf '%s\t%s\n' $id *_{:get {{items, $id, label}} $1}
+    for (id in **{:get matches $1}) {
+        printf '%s\t%s\n' $id **{:get {{items, $id, label}} $1}
     }
 }
 

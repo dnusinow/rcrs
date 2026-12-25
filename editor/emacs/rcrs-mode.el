@@ -178,7 +178,7 @@
                   (rcrs--face start end 'font-lock-keyword-face)
                   (setq state 'block-value))
                  ((and (not quote-word) (not rcrs-rc-compat)
-                       (member word '("*" "*_")) (eq (char-after) ?{))
+                       (member word '("*" "**")) (eq (char-after) ?{))
                   (rcrs--face start end 'font-lock-builtin-face)
                   (setq state 'block-value))
                  ((and (eq state 'command) (looking-at "[ \t\r]*="))

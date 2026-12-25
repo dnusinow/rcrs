@@ -188,11 +188,11 @@ v={{$files}}
 files=*{$v}
 ```
 
-Unpacking preserves types. At a word-oriented command boundary, the resulting arguments are recursively projected into ordinary rc words as described below. Use `*_{VALUE}` to explicitly produce recursively flattened words for native function calls or bindings, `to-string` for a targeted scalar conversion in a data operation, or document serialization to preserve structured data across a byte boundary.
+Unpacking preserves types. At a word-oriented command boundary, the resulting arguments are recursively projected into ordinary rc words as described below. Use `**{VALUE}` to explicitly produce recursively flattened words for native function calls or bindings, `to-string` for a targeted scalar conversion in a data operation, or document serialization to preserve structured data across a byte boundary.
 
 ### Recursive flattening into words
 
-Recursive word projection is the primitive used by `*_{...}` and the
+Recursive word projection is the primitive used by `**{...}` and the
 automatic Unix word boundaries. It traverses the complete input in
 depth-first order:
 
@@ -204,14 +204,14 @@ Preserve strings and byte strings unchanged, including empty strings, whitespace
 
 ```rc
 v={{one, {{two, three}}, {{key1: v11, key2: {{active: true}}}}}}
-flat={{*_{$v}}}
+flat={{**{$v}}}
 # {{one, two, three, key1, v11, key2, active, 'true'}}
 
-f *_{$v}                    # 8 positional arguments, all ordinary words
+f **{$v}                    # 8 positional arguments, all ordinary words
 
 # A dictionary can itself be flattened.
 d={{a: {{b: 2}}, c: {{}}}}
-flat={{*_{$d}}}
+flat={{**{$d}}}
 # {{a, b, '2', c}}
 ```
 
@@ -219,9 +219,9 @@ Flattening deliberately discards collection boundaries and projects scalar types
 
 ### Projection to ordinary rc arguments
 
-Use `*_{...}` to recursively project a structured value into an ordinary rc
+Use `**{...}` to recursively project a structured value into an ordinary rc
 argument sequence. `*{$v}` preserves the types of immediate members, whereas
-`*_{$v}` produces ordinary rc words. The asterisk, underscore, and opening
+`**{$v}` produces ordinary rc words. Both asterisks and the opening
 brace must be adjacent in native mode. Outside this delimiter, the existing
 word and glob syntax applies. Classic modes retain their existing grammar.
 
@@ -236,32 +236,32 @@ argument boundaries, with no globbing or word splitting of extracted values.
 ```rc
 config={{host: 'example host', port: 443, flags: {{true, null}}}}
 
-config_words=*_{$config}
+config_words=**{$config}
 # equivalent ordinary rc binding:
 # config_words=(host 'example host' port 443 flags true null)
 
 # The same idiom works with a value returned by a call.
-port=*_{get port $config}
+port=**{get port $config}
 # port=443 as one ordinary string
 
 fn inspect { echo $#* }
 inspect $config_words       # 7
 ```
 
-A flat structured list already containing only strings can use `*{$v}` directly. Remove the `words{...}` projection form. Existing sources using it migrate to `*_{...}`. Remove the native `$_` recursive flatten-and-splice operator and its doubling rule for leading underscores. Restore ordinary variable names, so `$_hidden` expands `_hidden`. The underscore in `*_{...}` is part of the unpack delimiter.
+A flat structured list already containing only strings can use `*{$v}` directly. Remove the `words{...}` projection form. Existing sources using it migrate to `**{...}`. Remove the native `$_` recursive flatten-and-splice operator and its doubling rule for leading underscores. Restore ordinary variable names, so `$_hidden` expands `_hidden`. The doubled asterisk in `**{...}` is part of the unpack delimiter.
 
 Do not add a separate `flatten` builtin. A native function can construct a
 flat structured list from projected words when that result is useful in a
 data pipeline:
 
 ```rc
-flat={{*_{$v}}}
-fn flatten { yield {{*_{$1}}} }
+flat={{**{$v}}}
+fn flatten { yield {{**{$1}}} }
 ```
 
 ### Automatic conversion at word-oriented command boundaries
 
-Resolve the command name using normal dispatch. Native functions and structured operations receive the original argument slots and types. For an external program or a builtin that accepts classical byte arguments, recursively project each argument through the same rules as `*_{...}`, in argument order, to obtain the complete word sequence. A scalar contributes one word using its scalar string representation; a collection contributes its recursively flattened words. An empty collection contributes zero words, and an empty string contributes one empty word. Preserve each word's exact byte boundaries, including whitespace and wildcard characters. Evaluate and validate the complete sequence before invoking the command, including errors for unsupported callable values and NUL bytes at the Unix argv boundary.
+Resolve the command name using normal dispatch. Native functions and structured operations receive the original argument slots and types. For an external program or a builtin that accepts classical byte arguments, recursively project each argument through the same rules as `**{...}`, in argument order, to obtain the complete word sequence. A scalar contributes one word using its scalar string representation; a collection contributes its recursively flattened words. An empty collection contributes zero words, and an empty string contributes one empty word. Preserve each word's exact byte boundaries, including whitespace and wildcard characters. Evaluate and validate the complete sequence before invoking the command, including errors for unsupported callable values and NUL bytes at the Unix argv boundary.
 
 ```rc
 v={{443, {{true, null}}}}
@@ -299,7 +299,7 @@ inspect $v
 # 2
 
 f *{$v}       # 2
-f *_{$v}      # 3
+f **{$v}      # 3
 
 d={{host: localhost, ports: {{80, 443}}}}
 echo $#d      # 2
@@ -390,7 +390,7 @@ Use implicit one-level iteration for a structured collection in the `for ... in`
 v={{one, {{two, three}}}}
 for (item in $v) show $item           # one, then {{two, three}}
 for (item in *{$v}) show $item        # same two iterations
-for (item in *_{$v}) show $item       # one, two, three
+for (item in **{$v}) show $item       # one, two, three
 
 d={{name: Alice, age: 30}}
 for (key in $d) show $key             # name, age
@@ -490,7 +490,7 @@ Preserve classic pattern and quoting behavior.
 fn eligible { parse json false }
 v={eligible}                        # success, binds boolean false
 if (~ $v true) { printf 'eligible\n' }
-if (~ *_{eligible} true) { printf 'eligible\n' }
+if (~ **{eligible} true) { printf 'eligible\n' }
 ```
 
 `yield VALUE` produces an intact structured result and completes a function
@@ -946,7 +946,7 @@ consumers.
 
 ### Handoff to Unix byte pipes (RC-06)
 
-When a structured value supplies the result of a stage immediately before an ordinary byte pipe, project it through the same recursive flattening used by `*_{...}`. Dispatch the resulting word sequence using classic rc command semantics. Apply this rule equally to a standalone value in command position and a result returned by a function or structured operation after successful execution. The invoked command's stdout enters the pipe. Document formats, including the native rcrs format, require an explicit encoding operation.
+When a structured value supplies the result of a stage immediately before an ordinary byte pipe, project it through the same recursive flattening used by `**{...}`. Dispatch the resulting word sequence using classic rc command semantics. Apply this rule equally to a standalone value in command position and a result returned by a function or structured operation after successful execution. The invoked command's stdout enters the pipe. Document formats, including the native rcrs format, require an explicit encoding operation.
 
 If the resulting command application itself returns a structured value,
 apply the same evaluation rule again at the byte-output boundary. Continue
@@ -989,7 +989,7 @@ rcrs: | flattened a structured value and tried to execute 'file1': command not f
   To send data instead, use to json $v | wc -l, or printf '%s\n' $v | wc -l for plain words.
 ```
 
-Tailor the hint to the originating expression where possible. For `read json settings.json | wc -l`, suggest `read json settings.json |> to json | wc -l` for a document or `printf '%s\n' *_{read json settings.json} | wc -l` for line-oriented words. These use the existing language primitives. The `printf` idiom writes a newline for each word in a nonempty list, including words containing whitespace; embedded newlines add further lines.
+Tailor the hint to the originating expression where possible. For `read json settings.json | wc -l`, suggest `read json settings.json |> to json | wc -l` for a document or `printf '%s\n' **{read json settings.json} | wc -l` for line-oriented words. These use the existing language primitives. The `printf` idiom writes a newline for each word in a nonempty list, including words containing whitespace; embedded newlines add further lines.
 
 **Execution implication.** A structured result at this boundary supplies executable command arguments even when its contents originate in an external file. If its first projected word names a valid command, the command runs normally. A failed-lookup diagnostic cannot prevent successful invocation of an unintended command. Scripts that intend to transfer data from readers must explicitly consume the value using `to FORMAT`, `|>` with an appropriate consumer, or pass the result as arguments to a named command. Document this consequence prominently for users and agent tooling. The [shared analyzer](../../specs/language-server.md#advisory-diagnostics) warns about this implicit execution where it can establish that a structured value enters a byte pipe. Decoding alone and data-pipe forwarding preserve values.
 
@@ -1153,12 +1153,12 @@ This proposal changes a pre-release native language contract. Before making it t
 | `emit json (hello)` | `to json {{hello}}` |
 | `emit $v` | `to rcrs $v` |
 | `data emit json $v` | `to json $v` |
-| `data test PREDICATE ARG ...` | `~ *_{PREDICATE ARG ...} true` |
+| `data test PREDICATE ARG ...` | `~ **{PREDICATE ARG ...} true` |
 | `data discard COMMAND ARG ...` | `COMMAND ARG ...` in a script; redirect an explicit data consumer for a byte sink |
 | `callback=$greet` to obtain named function `greet` | `callback={:ref greet}` |
 | `callback Bob` where `callback` is a callable variable | `$callback Bob` |
-| `$_v` for recursive flatten/splice | `*_{$v}` for ordinary words from arbitrary data; `$v` for ordinary rc arguments |
-| `words{get key $cfg}` | `*_{get key $cfg}` |
+| `$_v` for recursive flatten/splice | `**{$v}` for ordinary words from arbitrary data; `$v` for ordinary rc arguments |
+| `words{get key $cfg}` | `**{get key $cfg}` |
 | `$__hidden` for `_hidden` | `$_hidden` |
 | `read json settings.json \|> get (server port)` | `read json settings.json \|> get {{server, port}}` |
 
@@ -1176,7 +1176,7 @@ Cover both native dialects and verify the classic modes against the existing ref
 | Literals | Parse complete and incomplete comma/colon delimiters, optional trailing commas, both empty collections, nested lists of dictionaries and dictionaries of lists, quoted punctuation, duplicate keys, mixed forms, invalid or missing value expressions. Reject legacy ambiguous syntax according to the migration policy. |
 | Types | Numeral, boolean, null, quoted string, expanded string, concatenated string, byte strings, exact finite number precision, and documented reader-specific types. No implicit retokenization or interpretation of expanded or parsed data as shell source. |
 | Unpack | Flat vector produces its immediate argument count; nested vector preserves nested members; dictionary produces keys in order; empty collections produce zero; scalars and failed or missing producers report errors; each operand runs once. Check actual external argv and type errors before launching commands. |
-| Flatten and word projection | Recursively traverse mixed lists and dictionaries including dictionary roots; retain key strings in insertion order and convert scalar leaves to classic words. Cover empty collections, null, booleans, exact numbers, empty strings and byte strings. `*_{$v}` and `*_{producer}` yield ordinary rc words, with once-only evaluation and preserved argument boundaries. Callable leaves fail without partial projection. `*{$v}` retains typed leaves. Migrate `words{...}` calls, and verify that `{{*_{$v}}}` can construct a flat typed list of word strings without a builtin operation. |
+| Flatten and word projection | Recursively traverse mixed lists and dictionaries including dictionary roots; retain key strings in insertion order and convert scalar leaves to classic words. Cover empty collections, null, booleans, exact numbers, empty strings and byte strings. `**{$v}` and `**{producer}` yield ordinary rc words, with once-only evaluation and preserved argument boundaries. Callable leaves fail without partial projection. `*{$v}` retains typed leaves. Migrate `words{...}` calls, and verify that `{{**{$v}}}` can construct a flat typed list of word strings without a builtin operation. |
 | Automatic word conversion and join | External programs and classic word-oriented builtins receive recursively flattened byte arguments from scalar and collection operands. Native functions and structured operations receive intact argument slots. Verify empty collections, typed scalars, nested dictionaries, byte integrity, invalid argv errors before launch, dictionary key-only unpacking, and one-string joins in both dialects. Ordinary strings remain strings during native operations unless explicitly converted. |
 | Boolean conditions | Successful calls returning boolean false retain success status. Ordinary `~` with projected boolean words produces match or mismatch status for use in rc conditionals. Verify both boolean operands, equivalent ordinary words, classic pattern semantics, result binding, direct unpacking of a flattened predicate result, and typed predicate values flowing through data pipes and callbacks. Migrate `data test` callers. |
 | Recovery and conditional results | Native runtime failures report recoverable command statuses. Verify `||` and `&&`, `if`, `-e`, skipping failed data-pipe stages, no replacement binding on failed capture, forwarding the selected successful result through short-circuit expressions, `yield` and `return`, and syntax or internal-error termination. |

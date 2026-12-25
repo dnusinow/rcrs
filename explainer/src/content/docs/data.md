@@ -35,12 +35,12 @@ The [parser](../syntax/) builds a `Command::DataPipe` tree with simple command s
 
 `Value` represents strings and raw byte strings, booleans, null, numbers, vectors, dictionaries, functions, and special scalars for external formats. A finite number keeps its decimal spelling as a string. Equality normalizes the sign, significant digits, and exponent so equivalent decimal spellings can compare equal without binary floating-point rounding. `Argument` lets the evaluator distinguish an ordinary OS word from a structured value. [Value model and numeric equality](https://github.com/dnusinow/rcrs/blob/main/src/data/mod.rs) · [Argument handling](https://github.com/dnusinow/rcrs/blob/main/src/core/eval/structured.rs)
 
-Double braces construct a structured list. In the example below, `args` contains the string `-v` and one nested list. The `*_{...}` expansion recursively projects its words at the call site. The format string prints angle brackets around each resulting argument so you can see that internal spaces stay inside their original words.
+Double braces construct a structured list. In the example below, `args` contains the string `-v` and one nested list. The `**{...}` expansion recursively projects its words at the call site. The format string prints angle brackets around each resulting argument so you can see that internal spaces stay inside their original words.
 
 ```sh
 files=('one file' 'two files')
 args={{-v, {{$files}}}}
-printf '<%s>\n' *_{$args}
+printf '<%s>\n' **{$args}
 ```
 
 ```text
@@ -49,7 +49,7 @@ printf '<%s>\n' *_{$args}
 <two files>
 ```
 
-External commands automatically project lists, dictionaries, and typed scalars to rc words. Dictionary keys and values are traversed in insertion order. `*_{…}` makes the same projection explicit, including for a producing data command. Use `*{…}` for one-level unpack or `:to FORMAT` to serialize a value. [Expansion and projection rules](https://github.com/dnusinow/rcrs/blob/main/docs/specs/structured-values.md#expansion-and-the-unix-boundary) · [Projection code](https://github.com/dnusinow/rcrs/blob/main/src/data/operations.rs)
+External commands automatically project lists, dictionaries, and typed scalars to rc words. Dictionary keys and values are traversed in insertion order. `**{…}` makes the same projection explicit, including for a producing data command. Use `*{…}` for one-level unpack or `:to FORMAT` to serialize a value. [Expansion and projection rules](https://github.com/dnusinow/rcrs/blob/main/docs/specs/structured-values.md#expansion-and-the-unix-boundary) · [Projection code](https://github.com/dnusinow/rcrs/blob/main/src/data/operations.rs)
 
 ## Mix byte and data pipes
 

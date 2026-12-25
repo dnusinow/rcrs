@@ -28,7 +28,7 @@ copy=$cfg
 fn filters_projects_and_emits_native_data() {
     let output = shell(
         r#"fn show {
-    printf '<%s>\n' *_{:get {{1, name}} $1}
+    printf '<%s>\n' **{:get {{1, name}} $1}
     :to rcrs $1
 }
 :parse json '{"items":[{"name":"two words","active":true},{"name":"skip","active":false}]}' |> :get items |> :filter lam{ :get active $1 } |> show"#,
@@ -92,7 +92,7 @@ fn both_dialects_keep_ordinary_substitution_and_literal_projection() {
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
             .args(["--structured-data", "--dialect", dialect, "-c"])
-            .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured *_{:vector '' 'two words' '*'}")
+            .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured **{:vector '' 'two words' '*'}")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -231,7 +231,7 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
 fn structured_data_is_enabled_without_a_flag() {
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
         .env_remove("RCRS_COMPAT")
-        .args(["-c", "cfg={{files: {{a, b, c}}}}; echo *_{:get files $cfg}"])
+        .args(["-c", "cfg={{files: {{a, b, c}}}}; echo **{:get files $cfg}"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -256,17 +256,17 @@ fn classic_mode_keeps_separate_namespaces_in_nested_shells() {
 fn single_selectors_and_vector_membership_need_no_path_wrapper() {
     let output = shell(
         r#"foo={{a, b, c}}
-~ *_{':has?' a $foo} true || exit 1
-~ *_{':has?' d $foo} true && exit 2
-~ *_{':has?' {{2}} $foo} true || exit 3
+~ **{':has?' a $foo} true || exit 1
+~ **{':has?' d $foo} true && exit 2
+~ **{':has?' {{2}} $foo} true || exit 3
 fn has-nullable { ':has?' nullable $1 }
 fn check-null { :parse json '{"nullable":null}' |> has-nullable }
-~ *_{check-null} true || exit 4
+~ **{check-null} true || exit 4
 item={{name: sam, nullable: word}}
 fn updated { :assoc name lee $item |> update-name }
 fn update-name { :update name lam{ yield 'two words' } $1 }
 updated |> :dissoc nullable |> :to json
-printf '<%s>\n' *_{:get name $item} *_{:get {{2}} $foo}
+printf '<%s>\n' **{:get name $item} **{:get {{2}} $foo}
 :get {{2}} $foo |> :to json
 :get 2 {{2: 'key, not an index'}} |> :to json"#,
     );
@@ -390,9 +390,9 @@ __hiddenvar={{d, {{e, f}}}}
 :to json $_hiddenvar
 :to json $'_hiddenvar'
 :to json $__hiddenvar
-/usr/bin/printf '<%s>\n' *_{$_hiddenvar}
-/usr/bin/printf '<%s>\n' *_{ $'_hiddenvar' }
-/usr/bin/printf '<%s>\n' *_{ $__hiddenvar }
+/usr/bin/printf '<%s>\n' **{$_hiddenvar}
+/usr/bin/printf '<%s>\n' **{ $'_hiddenvar' }
+/usr/bin/printf '<%s>\n' **{ $__hiddenvar }
 /usr/bin/printf '<%s>\n' $"_hiddenvar"#,
     );
     assert!(output.status.success(), "{output:?}");
@@ -544,7 +544,7 @@ fn checked_backquotes_skip_consumers_and_recover() {
 root=previous
 root=`{echo plausible; exit 7} || echo $bqstatus
 echo $root
-echo *_{:vector `{exit 7}} || echo $status
+echo **{:vector `{exit 7}} || echo $status
 echo `{exit 7} `{echo unexpected >[1=2]} || echo $status
 :vector `{exit 7} |> :to json || echo $status
 echo `{printf 'a\000b'} || echo $status
@@ -630,7 +630,7 @@ fn checked_backquotes_honor_errexit_and_nested_recovery() {
     let source = r#"
 flag e +
 fn lookup_value { :vector `{exit 7} }
-echo *_{lookup_value} || echo $status
+echo **{lookup_value} || echo $status
 if (echo `{exit 7}) echo unexpected
 ! echo `{exit 7}
 echo `` ({{invalid: selector}}) {echo unexpected >[1=2]} || echo $status
@@ -841,9 +841,9 @@ fn collection_punctuation_starts_new_rc_expressions() {
 :to json {{one, ~}}
 :to json {{k:~}}
 :to json {{k: ~}}
-:to json {{a,*_{:get label {{label:x}}}}}
-:to json {{a, *_{:get label {{label: x}}}}}
-:to json {{k:*_{:get label {{label:x}}}}}
+:to json {{a,**{:get label {{label:x}}}}}
+:to json {{a, **{:get label {{label: x}}}}}
+:to json {{k:**{:get label {{label:x}}}}}
 :to json {{a,# ignore ' unmatched quote and }
  b}}
 :to json {{a, # ignore ' unmatched quote and }
@@ -878,7 +878,7 @@ fn f { echo $#*; :to json {{$*}} }
 v={{one, {{two, three}}}}
 f $v
 f *{$v}
-f *_{$v}
+f **{$v}
 fn show { :to json $1 }
 for (i in *{ {{ {{x, y}} }} }) show $i
 for (i in {{ {{x, y}} }}) show $i
@@ -951,17 +951,17 @@ fn unpack_does_not_execute_a_value_expression() {
 fn f { echo $#*; :to json {{$*}} }
 argv=(touch marker)
 f *{$argv} || echo rejected
-f *_{$argv} || echo rejected
+f **{$argv} || echo rejected
 fn producer { printf producer; yield {{x, {{y}}}} }
 f *{producer}
-f *_{producer |> :vector}
+f **{producer |> :vector}
 fn failure { printf failed; return 7 }
 f *{failure} || echo $status
 fn noresult { printf missing }
 f *{noresult} || echo rejected
 s=one
 f *{$s} || echo rejected
-f *_{$s}
+f **{$s}
 x=old
 x=*{failure} || echo $status
 echo $x
@@ -985,7 +985,7 @@ echo $x
         );
         for invalid in [
             "f *{touch marker; :vector x}",
-            "f *_{touch marker | cat}",
+            "f **{touch marker | cat}",
             "f *{touch marker && :vector x}",
         ] {
             let rejected = run(invalid);
@@ -1001,19 +1001,19 @@ fn recursive_projection_preserves_bytes_and_keys() {
     use std::os::unix::ffi::OsStringExt;
     let source = r#"
 d={{a: {{b: 2}}, c: {{}}}}
-:to json {{*_{$d}}}
+:to json {{**{$d}}}
 v={{null, true, false, 1.234567890123456789e99, '', $1, '*', 'x
 y'}}
 fn inspect { echo $#*; :type $1 |> :to json }
 inspect $v
 inspect *{$v}
 /usr/bin/printf '<%s>' $v
-/usr/bin/printf '\n<%s>' *_{$v}
+/usr/bin/printf '\n<%s>' **{$v}
 ~ $v true && echo match
-~ 'abc' *_{:vector '*'} || echo literal
+~ 'abc' **{:vector '*'} || echo literal
 for (i in $d) echo $i
 /usr/bin/printf '<%s>\n' $d
-printf '<%s>\n' *_{:parse toml 'date = 2000-01-02T03:04:05Z
+printf '<%s>\n' **{:parse toml 'date = 2000-01-02T03:04:05Z
 nan = nan
 inf = inf
 negative = -inf'}
@@ -1057,7 +1057,7 @@ fn f { yield callable }
 f_ref={:ref f}
 args={{safe, $f_ref}}
 /usr/bin/touch closure-marker $args || echo rejected
-words=*_{:parse json '"a\u0000b"'}
+words=**{:parse json '"a\u0000b"'}
 :to json {{$words}}
 /usr/bin/touch nul-marker $words || echo rejected
 /usr/bin/touch typed-marker {{safe, $words}} || echo rejected
@@ -1087,7 +1087,7 @@ cat target
 
 #[test]
 fn projected_nul_is_allowed_by_internal_word_operations_only() {
-    let source = r#"w=*_{:parse json '"a\u0000b"'}
+    let source = r#"w=**{:parse json '"a\u0000b"'}
 ~ $w $w || exit 1
 builtin echo $w"#;
     let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -1112,7 +1112,7 @@ builtin echo $w"#;
                 "--dialect",
                 dialect,
                 "-c",
-                r#"w=*_{:parse json '"a\u0000b"'}; /usr/bin/printf '%s' $w"#,
+                r#"w=**{:parse json '"a\u0000b"'}; /usr/bin/printf '%s' $w"#,
             ])
             .output()
             .unwrap();
@@ -1546,14 +1546,14 @@ native={:encode rcrs $v}
 fn eligible { :parse json false }
 fn ready { :parse json true }
 eligible || printf wrong
-if (~ *_{eligible} false) printf ok
-if (~ *_{eligible} true) printf wrong
-if (~ *_{ready} true) printf ok
-if (~ *_{ready} false) printf wrong
+if (~ **{eligible} false) printf ok
+if (~ **{eligible} true) printf wrong
+if (~ **{ready} true) printf ok
+if (~ **{ready} false) printf wrong
 bool={eligible}
 if (~ $bool false) printf ok
 if (~ false $bool) printf ok
-if (~ true *_{ready}) printf ok
+if (~ true **{ready}) printf ok
 if (~ false false) printf ok
 eligible |> :type |> :to json
 :filter lam{ ':eq?' {{a}} $1 } {{{{a}}, {{b}}}} |> :to json

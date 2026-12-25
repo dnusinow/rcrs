@@ -50,8 +50,8 @@ leave validity to the parser selected for the workspace.
 | --- | --- |
 | Comments and strings | Recognize a comment at a token boundary, single quotes, doubled apostrophes, and multiline strings. |
 | Heredocs | Capture the literal terminator, including a quoted terminator or descriptor redirect. Treat the body as text and resume normal highlighting after the matching line. Highlight expansions for unquoted terminators where the grammar can identify them. |
-| Names and keywords | Highlight literal `fn` names, assignment names, control forms, and expansion operators such as `$#`, `$"`, `*{`, and `*_{`. |
-| Structured syntax | Recognize nested lists and dictionaries, `lam{...}`, `*{...}`, `*_{...}`, and the distinction between `|` and `|>`. |
+| Names and keywords | Highlight literal `fn` names, assignment names, control forms, and expansion operators such as `$#`, `$"`, `*{`, and `**{`. |
+| Structured syntax | Recognize nested lists and dictionaries, `lam{...}`, `*{...}`, `**{...}`, and the distinction between `|` and `|>`. |
 
 Add small snippets for a named function, a heredoc, and a data pipeline.
 Use Outline and **Go to Symbol** for navigation when the server is running.

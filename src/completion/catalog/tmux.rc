@@ -40,11 +40,11 @@ if (~ $pending -L -S -f) exit 0
 if (~ $pending target) {
     switch ($target) {
     case sessions
-        comp-group sessions *_{comp-run line tmux $socket list-sessions -F '#{session_name}'}
+        comp-group sessions **{comp-run line tmux $socket list-sessions -F '#{session_name}'}
     case windows
-        comp-group windows *_{comp-run line tmux $socket list-windows -a -F '#{session_name}:#{window_index}'}
+        comp-group windows **{comp-run line tmux $socket list-windows -a -F '#{session_name}:#{window_index}'}
     case panes
-        comp-group panes *_{comp-run line tmux $socket list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}'}
+        comp-group panes **{comp-run line tmux $socket list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}'}
     }
     exit 0
 }

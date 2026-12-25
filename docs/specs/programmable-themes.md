@@ -36,7 +36,7 @@ fn demo-prompt {
     directory={:get cwd $1}
     clock=`{date '+%H:%M'}
     accent=ok
-    if (~ *_{:get {{status, failed}} $1} true)
+    if (~ **{:get {{status, failed}} $1} true)
         accent=error
 
     yield {{

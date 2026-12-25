@@ -96,7 +96,7 @@ fn git-refs {
     if (! ~ $#repository 0) return
     groups=(refs/heads refs/remotes)
     if (~ $1 all) groups=($groups refs/tags)
-    prefix=*_{comp-glob-prefix $comp_prefix}
+    prefix=**{comp-glob-prefix $comp_prefix}
     patterns=()
     for (group in $groups) {
         if (~ $prefix '' || { ~ $1 all && ~ HEAD $comp_prefix^* }) {
@@ -106,16 +106,16 @@ fn git-refs {
             patterns=($patterns $group^/^$prefix^'*' $group^/^$prefix^'*/**')
         }
     }
-    refs=*_{comp-run line git $repository for-each-ref '--count=512' '--format=%(refname)' $patterns}
+    refs=**{comp-run line git $repository for-each-ref '--count=512' '--format=%(refname)' $patterns}
     for (ref in $refs) {
         switch ($ref) {
         case refs/heads/*
-            comp-item *_{comp-drop-prefix refs/heads/ $ref} branches '' space
+            comp-item **{comp-drop-prefix refs/heads/ $ref} branches '' space
         case refs/remotes/*/HEAD
         case refs/remotes/*
-            comp-item *_{comp-drop-prefix refs/remotes/ $ref} 'remote branches' '' space
+            comp-item **{comp-drop-prefix refs/remotes/ $ref} 'remote branches' '' space
         case refs/tags/*
-            comp-item *_{comp-drop-prefix refs/tags/ $ref} tags '' space
+            comp-item **{comp-drop-prefix refs/tags/ $ref} tags '' space
         }
     }
     if (~ $1 all && ! ~ $#refs 0 && ~ HEAD $comp_prefix^*) comp-item HEAD '' '' space
@@ -123,19 +123,19 @@ fn git-refs {
 
 fn git-remotes {
     if (! ~ $#repository 0) return
-    comp-group remotes *_{comp-run line git $repository remote}
+    comp-group remotes **{comp-run line git $repository remote}
 }
 
 fn git-paths {
     if (! ~ $#repository 0) return
-    prefix=*_{comp-drop-prefix ./ $comp_prefix}
+    prefix=**{comp-drop-prefix ./ $comp_prefix}
     dot=''
     if (~ $comp_prefix ./*) dot=./
-    escaped=*_{comp-glob-prefix $prefix}
-    for (path in *_{comp-run nul git $repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
+    escaped=**{comp-glob-prefix $prefix}
+    for (path in **{comp-run nul git $repository ls-files -z --cached --others --exclude-standard -- ':()'^$escaped^'*'}) {
         if (~ $path $prefix^*) {
-            tail=*_{comp-drop-prefix $prefix $path}
-            parts=*_{comp-split-first / $tail}
+            tail=**{comp-drop-prefix $prefix $path}
+            parts=**{comp-split-first / $tail}
             candidate=$dot^$prefix^$parts(1)
             if (~ $#parts 1) comp-item $candidate 'repository paths' '' space
             if not comp-item $candidate 'repository paths' '' slash

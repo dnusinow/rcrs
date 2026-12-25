@@ -50,7 +50,7 @@ slots, including a singleton sequence containing a nested collection.
 
 - `*{$name}` unpacks one structured list into its immediate elements, or a
   dictionary into its keys. An empty collection contributes no arguments.
-- `*_{$name}` recursively projects one structured value into ordinary words.
+- `**{$name}` recursively projects one structured value into ordinary words.
   Lists contribute their elements, dictionaries contribute each key followed by
   the words projected from its value, and scalars contribute one word. Shell-local
   callables cannot be projected.
@@ -66,7 +66,7 @@ slots, including a singleton sequence containing a nested collection.
 ```rc
 args={{-v, {{$files}}}}
 ls $args
-flatargs=*_{$args}
+flatargs=**{$args}
 ls $flatargs
 label=$"args
 ```

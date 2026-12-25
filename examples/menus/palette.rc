@@ -1,19 +1,19 @@
 fn palette-records {
-    if (! ~ *_{':empty?' $1} true)
-        printf '%s\t%s\t%s\t%s\n' *_{$1}
+    if (! ~ **{':empty?' $1} true)
+        printf '%s\t%s\t%s\t%s\n' **{$1}
 }
 
 fn palette-match {
-    query=*_{:get query $1}
+    query=**{:get query $1}
     if (~ $query '') :get ids $1
     if not {
         menu_context=$1
         ranked=``$nl{
             { :get ids $menu_context |> :map lam{
                 id=$1
-                yield {{$id, *_{:get {{items, $id, label}} $menu_context},
-                    *_{:get {{items, $id, description}} '' $menu_context},
-                    *_{:get {{items, $id, group}} '' $menu_context}}}
+                yield {{$id, **{:get {{items, $id, label}} $menu_context},
+                    **{:get {{items, $id, description}} '' $menu_context},
+                    **{:get {{items, $id, group}} '' $menu_context}}}
             } |> palette-records } | palette_query=$query awk -F $tab '
                 function subsequence(term, label,    i, j, at, first) {
                     for (i = 1; i <= length(term); i++) {
@@ -81,8 +81,8 @@ fn palette-match {
 }
 
 fn palette-update {
-    query=*_{:get query $1}
-    if (~ *_{:get {{event, name}} '' $1} cancel && ! ~ $query '')
+    query=**{:get query $1}
+    if (~ **{:get {{event, name}} '' $1} cancel && ! ~ $query '')
         yield {{action: set-query, query: ''}}
     yield {{action: default}}
 }
@@ -101,19 +101,19 @@ fn palette-visible-count {
 
 fn palette-view {
     menu_context=$1
-    query=*_{:get query $1}
-    focused=*_{:get selected $1}
+    query=**{:get query $1}
+    focused=**{:get selected $1}
     header={{{{text: 'Actions > '^$query, role: completion_query}}}}
     if (~ $focused '') {
         status_text='No matches'
-        if (~ *_{:get loading $1} true) status_text='Searching…'
+        if (~ **{:get loading $1} true) status_text='Searching…'
         yield {{rows: {{{{$header(1), {{text: '  ·  '^$status_text, role: completion_description}}}}}}}}
     }
-    if (~ *_{:get rows $1} 1) {
-        label=*_{:get {{items, $focused, label}} $1}
+    if (~ **{:get rows $1} 1) {
+        label=**{:get {{items, $focused, label}} $1}
         yield {{rows: {{{{$header(1), {{text: '  ›  '^$label, role: completion_selected}}}}}}}}
     }
-    if (~ *_{:get rows $1} *_{palette-visible-count $1})
+    if (~ **{:get rows $1} **{palette-visible-count $1})
         :get visible $1 |> :drop 1 |> palette-items $header $menu_context
     if not
         :get visible $1 |> palette-items $header $menu_context
@@ -123,12 +123,12 @@ fn palette-items {
     menu_context=$2
     :map lam{
         id=$1
-        label=*_{:get {{items, $id, label}} $menu_context}
-        description=*_{:get {{items, $id, description}} '' $menu_context}
-        annotation=*_{:get {{items, $id, annotation}} '' $menu_context}
+        label=**{:get {{items, $id, label}} $menu_context}
+        description=**{:get {{items, $id, description}} '' $menu_context}
+        annotation=**{:get {{items, $id, annotation}} '' $menu_context}
         if (! ~ $annotation '') description=$annotation
         role=completion_group
-        if (~ $id *_{:get selected $menu_context}) {
+        if (~ $id **{:get selected $menu_context}) {
             label='> '^$label
             role=completion_selected
         }

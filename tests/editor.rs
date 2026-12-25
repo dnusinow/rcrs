@@ -808,8 +808,8 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
             concat!(
                 "\x1b[200~",
                 "fn pty-theme { badge=LIVE-ONLY; ",
-                "if (~ *_{:get preview $1} true) badge=PREVIEW-ONLY; ",
-                "if (! ~ *_{:get preview $1} true) ",
+                "if (~ **{:get preview $1} true) badge=PREVIEW-ONLY; ",
+                "if (! ~ **{:get preview $1} true) ",
                 "/bin/sh -c 'while [ ! -f release ]; do sleep 0.01; done'; ",
                 "yield {{primary: {{{{text: $badge}}, {{kind: fill, glyph: '-'}}, ",
                 "{{kind: line_break}}, {{text: 'dynamic> '}}}}, ",
@@ -1025,7 +1025,7 @@ fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
         tty.write_all(
             concat!(
                 "rcrs_keymap=vi; ",
-                "fn mode-right { yield {{right: {{ {{text: *_{:get mode $1} }} }}, right_line: 1}} }; ",
+                "fn mode-right { yield {{right: {{ {{text: **{:get mode $1} }} }}, right_line: 1}} }; ",
                 "theme define mode-test (-- segment primary mode prefix LEFT- ",
                 "-- segment primary line_break -- segment primary text value 'READY> ' ",
                 "-- segment continuation text value 'MORE> ' -- prompt mode-right); ",
@@ -1355,7 +1355,7 @@ fn picker_function_gets_the_query_and_inserts_data_without_running_it() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut received = Vec::new();
         read_until(&mut tty, &mut received, "% ");
-        tty.write_all(b"theme use rc; prompt=(keys^'> ' ''); fn suggest-args { if (~ *_{:get query $1} x) { /bin/sleep 1; yield {{{{label: 'x stale', value: stale}}}} }; if (~ *_{:get query $1} xy) { yield {{{{label: 'xy result', value: 'a; echo INJECTED', description: 'description'}}}} }; yield {{{{label: 'initial result', value: initial}}}} }; bind emacs ctrl-o editor pick-provider suggest-args\r").unwrap();
+        tty.write_all(b"theme use rc; prompt=(keys^'> ' ''); fn suggest-args { if (~ **{:get query $1} x) { /bin/sleep 1; yield {{{{label: 'x stale', value: stale}}}} }; if (~ **{:get query $1} xy) { yield {{{{label: 'xy result', value: 'a; echo INJECTED', description: 'description'}}}} }; yield {{{{label: 'initial result', value: initial}}}} }; bind emacs ctrl-o editor pick-provider suggest-args\r").unwrap();
         wait_for_keys_prompt(&mut tty, &mut received);
         tty.write_all(b"/usr/bin/printf '%s\\n' \x0f").unwrap();
         read_until(&mut tty, &mut received, "initial result");
@@ -1959,7 +1959,7 @@ fn menu_frontend_renders_completion_and_editor_actions() {
             submit_setup(
                 tty,
                 received,
-                "fn ui-ribbon { yield {{rows: {{ {{ {{text: 'RIBBON '}}, {{text: *_{:get context $1} }}, {{text: ' '}}, {{text: *_{:get query $1} }} }} }} }} }; menu define ribbon {{offer: query, render: ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only",
+                "fn ui-ribbon { yield {{rows: {{ {{ {{text: 'RIBBON '}}, {{text: **{:get context $1} }}, {{text: ' '}}, {{text: **{:get query $1} }} }} }} }} }; menu define ribbon {{offer: query, render: ui-ribbon}}; menu use completion ribbon; menu use picker.editor-actions ribbon; complete static echo -- programmable-only",
             );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "RIBBON completion.argument");
@@ -1983,7 +1983,7 @@ fn menu_frontend_updates_keys_and_returns_a_foreground_choice() {
             submit_setup(
                 tty,
                 received,
-                "fn ribbon-key { if (~ *_{:get {{event, name}} '' $1} cancel && ! ~ *_{:get query $1} '') yield {{action: set-query, query: ''}}; yield {{action: default}} }; fn ribbon-choice { yield {{action: accept, id: c1}} }; menu define ribbon {{offer: query, update: ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west",
+                "fn ribbon-key { if (~ **{:get {{event, name}} '' $1} cancel && ! ~ **{:get query $1} '') yield {{action: set-query, query: ''}}; yield {{action: default}} }; fn ribbon-choice { yield {{action: accept, id: c1}} }; menu define ribbon {{offer: query, update: ribbon-key}}; menu bind ribbon ctrl-t foreground ribbon-choice; menu use completion.argument ribbon; complete static echo -- program-east program-west",
             );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "Filter (2)");
@@ -2009,7 +2009,7 @@ fn menu_frontend_accept_is_a_command_and_annotations_reach_stock_rows() {
             submit_setup(
                 tty,
                 received,
-                "fn stop-enter { if (~ *_{:get {{event, name}} '' $1} accept) yield {{action: stay}}; yield {{action: default}} }; fn show-note { yield {{c0: 'ROW-NOTE'}} }; menu define ribbon {{offer: query, update: stop-enter, annotate: show-note}}; menu use completion ribbon; complete static echo -- program-east",
+                "fn stop-enter { if (~ **{:get {{event, name}} '' $1} accept) yield {{action: stay}}; yield {{action: default}} }; fn show-note { yield {{c0: 'ROW-NOTE'}} }; menu define ribbon {{offer: query, update: stop-enter, annotate: show-note}}; menu use completion ribbon; complete static echo -- program-east",
             );
             tty.write_all(b"echo program\t").unwrap();
             read_until(tty, received, "ROW-NOTE");
@@ -2712,7 +2712,7 @@ fn programmable_preference_value_picker_returns_a_preview_before_apply() {
             submit_setup(
                 tty,
                 received,
-                "fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: *_{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences",
+                "fn value-ui { yield {{rows: {{ {{ {{text: 'VALUE PICKER '}}, {{text: **{:get context $1} }} }} }} }} }; fn value-choose { yield {{action: accept, id: c1}} }; menu define value-ui {{offer: query, render: value-ui}}; menu bind value-ui ctrl-t foreground value-choose; menu use picker.preferences value-ui; menu use picker.preferences.settings stock; bind emacs ctrl-o editor preferences",
             );
 
             tty.write_all(b"\x0f").unwrap();
@@ -2758,7 +2758,7 @@ fn menu_frontend_preview_renders_the_proposed_route_and_preserves_the_shell_draf
             submit_setup(
                 tty,
                 received,
-                "fn sample-render { if (~ *_{:get preview $1} true) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: *_{:get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences",
+                "fn sample-render { if (~ **{:get preview $1} true) { yield {{rows: {{ {{ {{text: 'SAMPLE FRONTEND '}}, {{text: **{:get context $1} }} }} }} }} }; yield {{rows: {{ {{ {{text: 'LIVE FRONTEND'}} }} }} }} }; menu define zzpreview {{offer: query, render: sample-render}}; menu use completion.git.branch stock; bind completion ctrl-v echo UNEXPECTED; bind emacs ctrl-o editor preferences",
             );
             tty.write_all(b"echo original draft\x0f").unwrap();
             read_until(tty, received, "Preferences · This terminal only");

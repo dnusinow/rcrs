@@ -29,7 +29,7 @@ fn pytest-options {
 }
 
 fn pytest-markers {
-    for (marker in *_{comp-pytest-markers}) comp-item $marker markers 'pytest marker' space
+    for (marker in **{comp-pytest-markers}) comp-item $marker markers 'pytest marker' space
 }
 
 pending=''

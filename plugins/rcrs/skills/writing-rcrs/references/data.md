@@ -6,14 +6,14 @@ structured value. Decide which result the next step needs.
 - **Unix filter** — `producer | filter-command` connects stdout to stdin.
 - **Value** — `:read json - |> :get files` passes the value as the **last** argument.
 - **JSON bytes** — finish with `|> :to json`. A data pipe binds more tightly than a byte pipe.
-- **Arguments** — `*_{:get files $cfg}` recursively projects a scalar or collection.
-- **Condition** — `if (~ *_{':has?' files $cfg} true) …` tests a boolean via status.
+- **Arguments** — `**{:get files $cfg}` recursively projects a scalar or collection.
+- **Condition** — `if (~ **{':has?' files $cfg} true) …` tests a boolean via status.
 
 ## Follow a small example
 
 ```rc
 cfg={{files: {{'read me', 'literal*'}}}}
-printf '<%s>\n' *_{:get files $cfg}
+printf '<%s>\n' **{:get files $cfg}
 :get files $cfg |> :count |> :to json
 ```
 
@@ -51,7 +51,7 @@ A stage with written arguments receives the incoming value after them.
 In [changed.rc](../examples/changed.rc), `deliver $1` receives the caller's
 tool name as its first argument and a single list of paths as its second.
 `selected` checks every path before returning the record's `changed` flag.
-It first requires a string because `*_{…}` can also convert numbers.
+It first requires a string because `**{…}` can also convert numbers.
 The wildcard match against `$nul` rejects paths containing a NUL byte,
 which Unix arguments cannot contain. The check runs even for skipped rows,
 so preview and execution reject the same bad records. `filter` checks the boolean.
@@ -81,11 +81,11 @@ can still be an option.
   Dots in a string are literal. `:get key fallback $cfg` supplies a default
   for an absent key. A present JSON null remains null.
 - **Numbers become strings.** Ordinary shell words such as `80` are strings.
-  Decode JSON or use `:to-number` for a numeric value. Use `*_{…}` for
+  Decode JSON or use `:to-number` for a numeric value. Use `**{…}` for
   scalar arguments. Select fields or serialize a dictionary before passing
   it to a byte-oriented program.
 - **Lost errors.** A failed data stage stops the chain. A successful stage
-  can return `false` or `null`. `~ *_{PREDICATE VALUE} true` explicitly tests
+  can return `false` or `null`. `~ **{PREDICATE VALUE} true` explicitly tests
   the projected boolean with ordinary rc match status.
 
 For signatures, use `help :get |> :get usage |> :to json`. For examples,

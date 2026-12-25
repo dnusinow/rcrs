@@ -4,12 +4,12 @@ fn cargo-options {
 }
 
 fn cargo-packages {
-    for (package in *_{comp-json-field packages.name cargo metadata --no-deps --format-version 1})
+    for (package in **{comp-json-field packages.name cargo metadata --no-deps --format-version 1})
         comp-item $package packages 'Workspace package' space
 }
 
 fn cargo-targets {
-    for (target in *_{comp-json-field packages.targets.name cargo metadata --no-deps --format-version 1})
+    for (target in **{comp-json-field packages.targets.name cargo metadata --no-deps --format-version 1})
         comp-item $target targets 'Workspace target' space
 }
 

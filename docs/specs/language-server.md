@@ -166,7 +166,7 @@ Make the risk especially clear for values read or parsed from external input.
 
 Example warning: Structured data entering `|` is flattened and executed.
 Use `|> :to FORMAT` to serialize it, or pass the value as arguments to an
-explicitly named word-oriented command using `*_{...}` for a producing
+explicitly named word-oriented command using `**{...}` for a producing
 call. An explicit choice of data consumer, such as `:to json`, resolves
 this warning. Ordinary rc argument-list dispatch is
 legal and retains its existing behavior. Run this rule only in dialect modes

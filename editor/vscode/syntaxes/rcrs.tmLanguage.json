@@ -80,7 +80,7 @@
           "captures": { "1": { "name": "storage.type.function.rcrs" } }
         },
         {
-          "match": "(?<![^\\s;{}()&|^=<>`$'])(\\*_?)(?=\\{)",
+          "match": "(?<![^\\s;{}()&|^=<>`$'])(\\*{1,2})(?=\\{)",
           "captures": { "1": { "name": "keyword.operator.expansion.rcrs" } }
         }
       ]

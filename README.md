@@ -372,12 +372,12 @@ and bind it with `menu bind palette ctrl-t foreground finder-select`.
 
 Use ordinary `=` assignment, parentheses for rc argument sequences, and double
 braces for structured lists and dictionaries. Collections can nest. Use `*{$name}`
-to unpack one level, `*_{$name}` to recursively project words, or `$"name` to
+to unpack one level, `**{$name}` to recursively project words, or `$"name` to
 join the projected words into one string.
 
 ```rc
 cfg={{server: {{host: example.test, ports: {{80, 443}}}}}}
-printf '%s\n' *_{:get {{server, host}} $cfg}
+printf '%s\n' **{:get {{server, host}} $cfg}
 :to rcrs $cfg
 :read json settings.json |> :get {{server, ports}} |> :to json
 ```

@@ -1,23 +1,23 @@
 fn grid-records {
-    if (! ~ *_{':empty?' $1} true)
-        printf '%s\t%s\t%s\n' *_{$1}
+    if (! ~ **{':empty?' $1} true)
+        printf '%s\t%s\t%s\n' **{$1}
 }
 
 fn grid-candidates {
     menu_context=$1
     :get matches $1 |> :map lam{
         id=$1
-        yield {{$id, *_{:get {{items, $id, label}} $menu_context},
-            *_{:get {{items, $id, description}} '' $menu_context}}}
+        yield {{$id, **{:get {{items, $id, label}} $menu_context},
+            **{:get {{items, $id, description}} '' $menu_context}}}
     } |> grid-records
 }
 
 fn grid-layout {
-    columns=*_{:get columns $1}
-    row_budget=*_{:get rows $1}
-    selected=*_{:get selected $1}
-    query=*_{:get query '' $1}
-    loading=*_{:get loading false $1}
+    columns=**{:get columns $1}
+    row_budget=**{:get rows $1}
+    selected=**{:get selected $1}
+    query=**{:get query '' $1}
+    loading=**{:get loading false $1}
     grid-candidates $1 | LC_ALL=C grid_columns=$columns grid_rows=$row_budget \
         grid_selected=$selected grid_query=$query grid_loading=$loading \
         grid_action=$2 awk -F $tab '
@@ -113,16 +113,16 @@ fn grid-layout {
 }
 
 fn grid-update {
-    kind=*_{:get {{event, kind}} $1}
+    kind=**{:get {{event, kind}} $1}
     if (! ~ $kind key command) yield {{action: default}}
-    key=*_{:get {{event, key}} '' $1}
+    key=**{:get {{event, key}} '' $1}
     if (~ $key '') {
-        if (~ *_{:get {{event, name}} '' $1} next) key=down
-        if (~ *_{:get {{event, name}} '' $1} previous) key=up
+        if (~ **{:get {{event, name}} '' $1} next) key=down
+        if (~ **{:get {{event, name}} '' $1} previous) key=up
     }
     if (~ $key ctrl-u) key=page-up
     if (~ $key ctrl-d) key=page-down
-    if (~ $key tab back-tab && ~ *_{:get multiple false $1} true) yield {{action: default}}
+    if (~ $key tab back-tab && ~ **{:get multiple false $1} true) yield {{action: default}}
     if (! ~ $key up down left right page-up page-down tab back-tab) yield {{action: default}}
     id=``$nl{grid-layout $1 $key} || return 1
     if (~ $#id 1) yield {{action: select, id: $id(1)}}

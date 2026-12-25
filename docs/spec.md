@@ -64,7 +64,7 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
 - **Lists and expansion.** In rcrs mode, use `=` to bind scalar or collection
   values, `()` for ordinary argument sequences, and `{{...}}` for structured
   lists and dictionaries. Preserve nested values. Use `*{...}` for one-level
-  unpacking, `*_{...}` for recursive word projection, or `$"` to project and
+  unpacking, `**{...}` for recursive word projection, or `$"` to project and
   join words. Classic mode retains flat word lists, temporary
   assignments, computed names, one-based subscripts, counts, dialect-specific
   flattening, and pairwise or singleton-broadcast concatenation.

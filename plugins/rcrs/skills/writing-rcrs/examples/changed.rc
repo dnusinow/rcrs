@@ -6,11 +6,11 @@ if (! ~ $#* 1) {
 }
 
 fn selected {
-    if (! ~ *_{:get path $1 |> ':string?'} true) {
+    if (! ~ **{:get path $1 |> ':string?'} true) {
         echo 'expected a string path on every record' >[1=2]
         return 2
     }
-    checked_path=*_{:get path $1} {
+    checked_path=**{:get path $1} {
         if (~ $checked_path *^$nul^*) {
             echo 'NUL in path' >[1=2]
             return 2
@@ -25,7 +25,7 @@ fn deliver {
         :to json $2
         return
     }
-    if (~ *_{':empty?' $2} true) return 0
+    if (~ **{':empty?' $2} true) return 0
     # Replace this standalone script with the external tool, even for a name like deliver.
     exec $1 $2
 }
