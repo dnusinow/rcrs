@@ -110,8 +110,15 @@ pub fn replace_fd(old: RawFd, new: RawFd) -> io::Result<()> {
     if old == new {
         return make_inheritable(new);
     }
-    // SAFETY: `dup2` operates solely on kernel descriptor table entries.
-    syscall(unsafe { libc::dup2(old, new) }).map(|_| ())
+    loop {
+        // SAFETY: `dup2` operates solely on kernel descriptor table entries,
+        // and retrying it on `EINTR` is safe and idempotent per POSIX.1-2008.
+        match syscall(unsafe { libc::dup2(old, new) }) {
+            Ok(_) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 pub fn install_fd(source: OwnedFd, target: RawFd) -> io::Result<()> {
