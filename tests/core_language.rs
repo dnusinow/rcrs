@@ -576,3 +576,34 @@ fn classic_signals_report_the_actual_wait_outcome_once() {
         }
     }
 }
+
+#[test]
+fn closed_stdout_substitutions_do_not_clobber_pipe_descriptors() {
+    use std::process::Command;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let cmd_sub = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args([
+                &format!("--dialect={dialect}"),
+                "-c",
+                "{ x=`{echo ok}; ~ $x ok } >[1=]",
+            ])
+            .output()
+            .unwrap();
+        assert!(cmd_sub.status.success(), "{dialect} cmd_sub: {cmd_sub:?}");
+
+        let proc_sub = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            .args([
+                &format!("--dialect={dialect}"),
+                "-c",
+                "{ cat <{echo ok} >[1=2] } >[1=] <[0=]",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            proc_sub.status.success(),
+            "{dialect} proc_sub: {proc_sub:?}"
+        );
+        assert_eq!(proc_sub.stderr, b"ok\n", "{dialect} proc_sub: {proc_sub:?}");
+    }
+}

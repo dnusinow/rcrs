@@ -1379,7 +1379,7 @@ impl Shell {
         let output_error = |error: io::Error| Error::runtime(format!("to: {error}"));
         // Write through an owned duplicate of the active stdout descriptor.
         // Rust's global stdout stream silently accepts writes to a closed fd.
-        let descriptor = super::process::duplicate_above(libc::STDOUT_FILENO, 3)
+        let descriptor = crate::unix::dup_above_cloexec(libc::STDOUT_FILENO, 3)
             .map_err(output_error)?
             .ok_or_else(|| Error::runtime("to: stdout is closed"))?;
         let mut stdout = std::fs::File::from(descriptor);

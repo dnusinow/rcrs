@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, Write};
-use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -713,36 +713,41 @@ impl Shell {
         command: String,
         evaluate: impl FnOnce(&mut Shell, &mut File) -> io::Result<()>,
     ) -> io::Result<Option<File>> {
-        use std::os::fd::FromRawFd;
+        // SAFETY: `tmpfile()` takes no pointers and returns either null or a valid `FILE*`.
         let temporary = unsafe { libc::tmpfile() };
         if temporary.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let fd = unsafe { libc::fcntl(libc::fileno(temporary), libc::F_DUPFD_CLOEXEC, 3) };
-        let error = (fd < 0).then(io::Error::last_os_error);
+        // SAFETY: `temporary` is non-null and stays open until `fclose` below.
+        let duplicated = crate::unix::dup_above_cloexec(unsafe { libc::fileno(temporary) }, 3);
+        // SAFETY: `temporary` was created by `tmpfile()` and is closed exactly once here.
         unsafe { libc::fclose(temporary) };
-        if let Some(error) = error {
-            return Err(error);
-        }
-        let mut output = unsafe { File::from_raw_fd(fd) };
+        let fd =
+            duplicated?.ok_or_else(|| io::Error::other("temporary file descriptor invalid"))?;
+        let mut output = File::from(fd);
         let jobs = self
             .jobs
             .as_ref()
             .ok_or_else(|| io::Error::other("foreground job control unavailable"))?;
         let mut launch = jobs.prepare_launch()?;
-        let pid = process::spawn()?;
-        if pid == 0 {
-            let ok = launch
-                .in_child()
-                .and_then(|()| {
-                    self.detach_interactive();
-                    evaluate(self, &mut output)
-                })
-                .is_ok();
-            let _ = io::stdout().flush();
-            let _ = io::stderr().flush();
-            process::child_exit(i32::from(!ok));
-        }
+        // SAFETY: `rcrs` runs shell evaluation strictly single-threaded in the
+        // standalone CLI (with `--lsp` separated before any `Shell` exists),
+        // and the child exits immediately via `crate::unix::run_in_child`.
+        let pid = match unsafe { crate::unix::fork_single_threaded() }? {
+            crate::unix::ForkResult::Child => crate::unix::run_in_child(|| {
+                let ok = launch
+                    .in_child()
+                    .and_then(|()| {
+                        self.detach_interactive();
+                        evaluate(self, &mut output)
+                    })
+                    .is_ok();
+                let _ = io::stdout().flush();
+                let _ = io::stderr().flush();
+                i32::from(!ok)
+            }),
+            crate::unix::ForkResult::Parent(pid) => pid,
+        };
         launch.add_child(pid)?;
         let result = self.jobs.as_mut().unwrap().start(launch, command, false)?;
         if !matches!(result, Started::Foreground(outcomes) if outcomes == [WaitOutcome::Exited(0)])
@@ -1902,18 +1907,21 @@ impl Shell {
                 }
             }
             WordKind::ProcessSubstitute(kind, body) => {
-                let (read, write) = process::channel()?;
+                let (read, write) = crate::unix::pipe_above(3)?;
                 let (child_end, parent_end, fd) = if *kind == RedirectKind::Read {
                     (write, read, 1)
                 } else {
                     (read, write, 0)
                 };
+                let mut parent_end = Some(parent_end);
+                let mut child_end = Some(child_end);
                 let child = self.fork_eval(body, || {
-                    process::close_fd(parent_end.as_raw_fd());
-                    process::replace(child_end.as_raw_fd(), fd)
+                    drop(parent_end.take());
+                    crate::unix::install_fd(child_end.take().unwrap(), fd)
                 })?;
+                let parent_end = parent_end.take().unwrap();
                 drop(child_end);
-                process::make_inheritable(parent_end.as_raw_fd())?;
+                crate::unix::make_inheritable(parent_end.as_raw_fd())?;
                 let path = format!("/dev/fd/{}", parent_end.as_raw_fd()).into_bytes();
                 self.substitutions.push((child, parent_end));
                 vec![Field::new(path, false)]
@@ -1940,7 +1948,7 @@ impl Shell {
         for saved in self.saved_fds.iter().filter_map(Weak::upgrade) {
             let mut saved = saved.borrow_mut();
             if fds.contains(&saved.as_raw_fd()) {
-                *saved = process::duplicate_above(saved.as_raw_fd(), minimum)?
+                *saved = crate::unix::dup_above_cloexec(saved.as_raw_fd(), minimum)?
                     .ok_or_else(|| io::Error::other("saved descriptor disappeared"))?;
             }
         }
@@ -1962,10 +1970,10 @@ impl Shell {
         fd: i32,
         minimum: i32,
     ) -> io::Result<Option<SavedDescriptor>> {
-        let Some(flags) = process::descriptor_flags(fd)? else {
+        let Some(flags) = crate::unix::descriptor_flags(fd)? else {
             return Ok(None);
         };
-        let copy = process::duplicate_above(fd, minimum)?
+        let copy = crate::unix::dup_above_cloexec(fd, minimum)?
             .ok_or_else(|| io::Error::other("redirection descriptor disappeared"))?;
         let copy = Rc::new(RefCell::new(copy));
         self.saved_fds.push(Rc::downgrade(&copy));
@@ -2005,9 +2013,9 @@ impl Shell {
             let minimum = self.reserve_descriptors(&[1])?;
             self.save_descriptor(&mut saved, 1, minimum)?;
             if let Some((fd, _)) = caller {
-                process::replace(fd.borrow().as_raw_fd(), 1)?;
+                crate::unix::replace_fd(fd.borrow().as_raw_fd(), 1)?;
             } else {
-                process::close_fd(1);
+                crate::unix::close_fd(1);
             }
         }
         Ok(saved)
@@ -2023,8 +2031,10 @@ impl Shell {
         for (redirect, word) in redirects {
             self.save_descriptor(&mut saved, redirect.fd, minimum)?;
             match redirect.kind {
-                RedirectKind::Close => process::close_fd(redirect.fd),
-                RedirectKind::Dup => process::replace(redirect.source.unwrap(), redirect.fd)?,
+                RedirectKind::Close => crate::unix::close_fd(redirect.fd),
+                RedirectKind::Dup => {
+                    crate::unix::replace_fd(redirect.source.unwrap(), redirect.fd)?
+                }
                 kind => {
                     let file = if let Some((source, quoted)) = &redirect.here {
                         let source = if *quoted {
@@ -2080,11 +2090,7 @@ impl Shell {
                             })?
                         }
                     };
-                    if file.as_raw_fd() == redirect.fd {
-                        process::make_inheritable(file.into_raw_fd())?;
-                    } else {
-                        process::replace(file.as_raw_fd(), redirect.fd)?;
-                    }
+                    crate::unix::install_fd(file.into(), redirect.fd)?;
                 }
             }
         }
@@ -2203,45 +2209,53 @@ impl Shell {
     ) -> Result<i32, Error> {
         io::stdout().flush()?;
         io::stderr().flush()?;
-        let pid = process::spawn()?;
-        if pid == 0 {
-            jobs::reset_pipeline_interrupt_in_child();
-            self.enter_subshell(true);
-            self.function_depth = 0;
-            self.loop_depth = 0;
-            self.flow = Flow::Normal;
-            let evaluation = setup(self).and_then(|output| match body {
-                Command::Simple(words, redirects) => {
-                    let result = self.eval_simple(words, redirects, true, false, output.as_ref());
-                    let result = self.finish_runtime_failure(result);
-                    self.finish_expansion(result)
-                }
-                _ => self.eval_output(body, false, output.as_ref()),
-            });
-            let code = match evaluation {
-                Ok(()) => self.status(),
-                Err(error) => {
-                    if self.dialect == Dialect::Rakitzis && !self.structured_data() {
-                        eprintln!("rc: {}", error.message);
-                    } else {
-                        eprintln!("rcrs: {error}");
+        // SAFETY: `rcrs` runs shell evaluation strictly single-threaded in the
+        // standalone CLI (with `--lsp` separated before any `Shell` exists),
+        // and the child exits immediately via `crate::unix::run_in_child`.
+        match unsafe { crate::unix::fork_single_threaded() }? {
+            crate::unix::ForkResult::Child => crate::unix::run_in_child(|| {
+                jobs::reset_pipeline_interrupt_in_child();
+                self.enter_subshell(true);
+                self.function_depth = 0;
+                self.loop_depth = 0;
+                self.flow = Flow::Normal;
+                let evaluation = setup(self).and_then(|output| match body {
+                    Command::Simple(words, redirects) => {
+                        let result =
+                            self.eval_simple(words, redirects, true, false, output.as_ref());
+                        let result = self.finish_runtime_failure(result);
+                        self.finish_expansion(result)
                     }
-                    1
-                }
-            };
-            let _ = io::stdout().flush();
-            let _ = io::stderr().flush();
-            process::child_exit(code);
+                    _ => self.eval_output(body, false, output.as_ref()),
+                });
+                let code = match evaluation {
+                    Ok(()) => self.status(),
+                    Err(error) => {
+                        if self.dialect == Dialect::Rakitzis && !self.structured_data() {
+                            eprintln!("rc: {}", error.message);
+                        } else {
+                            eprintln!("rcrs: {error}");
+                        }
+                        1
+                    }
+                };
+                let _ = io::stdout().flush();
+                let _ = io::stderr().flush();
+                code
+            }),
+            crate::unix::ForkResult::Parent(pid) => Ok(pid),
         }
-        Ok(pid)
     }
 
     fn capture(&mut self, body: &Command) -> Result<(Vec<u8>, Outcome), Error> {
-        let (read, write) = process::channel()?;
+        let (read, write) = crate::unix::pipe_above(3)?;
+        let mut read = Some(read);
+        let mut write = Some(write);
         let child = self.fork_eval(body, || {
-            process::close_fd(read.as_raw_fd());
-            process::replace(write.as_raw_fd(), 1)
+            drop(read.take());
+            crate::unix::install_fd(write.take().unwrap(), 1)
         })?;
+        let read = read.take().unwrap();
         drop(write);
         let mut output = Vec::new();
         let mut children = process::Children::default();
@@ -2307,7 +2321,7 @@ impl Shell {
             relay.reserve_descriptors(&fds, minimum)?;
         }
         let pipes = (0..connections.len())
-            .map(|_| process::channel_above(minimum))
+            .map(|_| crate::unix::pipe_above(minimum))
             .collect::<io::Result<Vec<_>>>()?;
         let mut children = process::Children::default();
         let forked_count = stages.len() - usize::from(local_tail);
@@ -2323,7 +2337,7 @@ impl Shell {
                     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
                 }
                 if i > 0 {
-                    process::replace(pipes[i - 1].0.as_raw_fd(), connections[i - 1].1)?;
+                    crate::unix::replace_fd(pipes[i - 1].0.as_raw_fd(), connections[i - 1].1)?;
                 }
                 let output = if let Some(&(from, _)) = connections.get(i) {
                     let boundary = if from == 1 && shell.structured_data() {
@@ -2333,14 +2347,17 @@ impl Shell {
                     } else {
                         None
                     };
-                    process::replace(pipes[i].1.as_raw_fd(), from)?;
+                    crate::unix::replace_fd(pipes[i].1.as_raw_fd(), from)?;
                     boundary
                 } else {
                     None
                 };
+                // `run_in_child` prevents unwinding into the parent's `pipes`
+                // before `_exit`, so closing raw descriptors here cannot
+                // double-close an `OwnedFd` in the child or parent.
                 for (read, write) in &pipes {
-                    process::close_fd(read.as_raw_fd());
-                    process::close_fd(write.as_raw_fd());
+                    crate::unix::close_fd(read.as_raw_fd());
+                    crate::unix::close_fd(write.as_raw_fd());
                 }
                 Ok(output)
             })?;
@@ -2355,7 +2372,7 @@ impl Shell {
             let fd = connections.last().unwrap().1;
             let mut saved = RestoreFds(Vec::new());
             self.save_descriptor(&mut saved, fd, minimum)?;
-            process::replace(pipes.last().unwrap().0.as_raw_fd(), fd)?;
+            crate::unix::replace_fd(pipes.last().unwrap().0.as_raw_fd(), fd)?;
             drop(pipes);
             let pipeline = launch
                 .map(|launch| {
@@ -3278,11 +3295,11 @@ impl Drop for RestoreFds {
     fn drop(&mut self) {
         for (fd, saved) in self.0.drain(..).rev() {
             if let Some((saved, flags)) = saved {
-                if process::replace(saved.borrow().as_raw_fd(), fd).is_ok() {
-                    let _ = process::set_descriptor_flags(fd, flags);
+                if crate::unix::replace_fd(saved.borrow().as_raw_fd(), fd).is_ok() {
+                    let _ = crate::unix::set_descriptor_flags(fd, flags);
                 }
             } else {
-                process::close_fd(fd);
+                crate::unix::close_fd(fd);
             }
         }
     }
