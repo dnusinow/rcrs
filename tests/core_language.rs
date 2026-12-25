@@ -1,5 +1,24 @@
 use rcrs::core::{Dialect, Shell, check};
 
+fn run_isolated_test(test_name: &str, sentinel: &str) -> bool {
+    if std::env::var_os(sentinel).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--test-threads=1", "--nocapture"])
+        .env(sentinel, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "isolated test {test_name} failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    true
+}
+
 #[test]
 fn parent_redirection_restores_close_on_exec_flag() {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -238,6 +257,12 @@ fn classic_rakitzis_status_assignment_is_ignored() {
 
 #[test]
 fn status_preserves_dialect_pipeline_and_signal_encodings() {
+    if run_isolated_test(
+        "status_preserves_dialect_pipeline_and_signal_encodings",
+        "RCRS_ISOLATED_STATUS_ENCODINGS",
+    ) {
+        return;
+    }
     for (dialect, name, pipeline, signal, code) in [
         (
             Dialect::Plan9Port,
@@ -527,6 +552,12 @@ fn local_pipeline_keeps_raw_status_and_restores_nested_descriptors() {
 
 #[test]
 fn local_pipeline_restores_closed_destinations_and_reaps_short_producers() {
+    if run_isolated_test(
+        "local_pipeline_restores_closed_destinations_and_reaps_short_producers",
+        "RCRS_ISOLATED_LOCAL_PIPELINE",
+    ) {
+        return;
+    }
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::process::Command;
 

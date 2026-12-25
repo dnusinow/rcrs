@@ -122,6 +122,25 @@ fn failed_callback_restores_arguments_variables_and_scope() {
 
 const DIALECTS: [Dialect; 2] = [Dialect::Plan9Port, Dialect::Rakitzis];
 
+fn run_isolated_test(test_name: &str, sentinel: &str) -> bool {
+    if std::env::var_os(sentinel).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--test-threads=1", "--nocapture"])
+        .env(sentinel, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "isolated test {test_name} failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    true
+}
+
 fn native_shell(dialect: Dialect) -> Shell {
     let mut shell = Shell::new(dialect, "rcrs".into(), vec!["outer".into()]);
     shell.set_structured_data(true);
@@ -283,6 +302,12 @@ fn live_aliases_and_definition_context() {
 
 #[test]
 fn namespace_object_is_live_and_local() {
+    if run_isolated_test(
+        "namespace_object_is_live_and_local",
+        "RCRS_ISOLATED_NAMESPACE_OBJECT",
+    ) {
+        return;
+    }
     for dialect in DIALECTS {
         let mut shell = native_shell(dialect);
         assert_eq!(
@@ -370,6 +395,12 @@ fn namespace_object_is_live_and_local() {
 
 #[test]
 fn shell_control_bindings_survive_namespace_scope() {
+    if run_isolated_test(
+        "shell_control_bindings_survive_namespace_scope",
+        "RCRS_ISOLATED_NAMESPACE_CONTROLS",
+    ) {
+        return;
+    }
     for dialect in DIALECTS {
         let mut shell = native_shell(dialect);
         assert_eq!(

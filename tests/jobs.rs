@@ -68,6 +68,27 @@ fn dropping_a_partial_launch_reaps_the_children_it_owns() {
 
 #[test]
 fn pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume() {
+    if std::env::var_os("RCRS_ISOLATED_JOBS_PTY").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pty_transfers_a_pipeline_and_restores_modes_across_stop_and_resume",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("RCRS_ISOLATED_JOBS_PTY", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "isolated test failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+        return;
+    }
+
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     use std::time::{Duration, Instant};
