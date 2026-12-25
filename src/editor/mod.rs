@@ -217,40 +217,12 @@ impl EditorAction {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Choice {
-    pub value: String,
-    pub display: String,
-    pub description: Option<String>,
-    pub group: Option<String>,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Completion {
-    pub replace: Range<usize>,
-    pub choices: Vec<Choice>,
-    pub common: Option<String>,
-}
+pub use crate::completion::{CategorizedCompletion, Choice, Completion};
 
 #[derive(Clone, Debug)]
 pub struct Highlight {
     pub range: Range<usize>,
     pub style: String,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct CategorizedCompletion {
-    pub completion: Completion,
-    pub context: String,
-}
-
-impl From<Completion> for CategorizedCompletion {
-    fn from(completion: Completion) -> Self {
-        Self {
-            completion,
-            context: "completion".into(),
-        }
-    }
 }
 
 pub trait Hooks {
@@ -418,8 +390,8 @@ pub trait Hooks {
         )
     }
 
-    fn word_context(&self, source: &str, cursor: usize) -> Option<crate::completion::Context> {
-        crate::completion::context(source, cursor, crate::core::Dialect::Plan9Port)
+    fn word_context(&self, source: &str, cursor: usize) -> Option<crate::core::cursor::Context> {
+        crate::core::cursor::context(source, cursor, crate::core::Dialect::Plan9Port)
     }
 
     fn abbreviation(&self, _source: &str, _cursor: usize) -> Option<(Range<usize>, String)> {
@@ -706,7 +678,7 @@ impl State {
         }
     }
 
-    fn delete_path_component(&mut self, context: Option<crate::completion::Context>) {
+    fn delete_path_component(&mut self, context: Option<crate::core::cursor::Context>) {
         let Some(context) = context else { return };
         let word = &self.text[context.replace.start..self.cursor];
         let closes_quote = context.quoted
@@ -2679,7 +2651,7 @@ fn delete_path_component_preserves_the_directory_and_quotes() {
         ("cat /", "cat /"),
     ] {
         state.load(source.into());
-        let context = crate::completion::context(
+        let context = crate::core::cursor::context(
             state.source(),
             state.cursor(),
             crate::core::Dialect::Plan9Port,

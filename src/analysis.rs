@@ -2,7 +2,7 @@
 mod flow;
 mod lint;
 
-use crate::completion::{self, Context, Position};
+use crate::core::cursor::{self, Context, Position};
 use crate::core::{Dialect, Error, syntax};
 use crate::help_catalog::{self, CatalogContext, Category, Entry};
 use flow::{Flow, Index};
@@ -334,32 +334,29 @@ fn syntax_topic(source: &str, cursor: usize, options: Options) -> Option<(Entry,
 }
 
 pub fn completion_context(source: &str, cursor: usize, options: Options) -> Option<Context> {
-    completion::context_with_mode(source, cursor, options.dialect, !options.rc_compat).or_else(
-        || {
-            // A lexical error outside the current command shouldn't disable help on
-            // the rest of the draft. The regular path understands multiline input.
-            let error =
-                syntax::lex_with_data(source.as_bytes(), options.dialect, !options.rc_compat)
-                    .err()?;
-            if error.is_incomplete() {
-                return None;
-            }
-            let before = source.get(..cursor)?;
-            let start = before.rfind('\n').map_or(0, |index| index + 1);
-            let end = source[cursor..]
-                .find('\n')
-                .map_or(source.len(), |index| cursor + index);
-            let mut ctx = completion::context_with_mode(
-                &source[start..end],
-                cursor - start,
-                options.dialect,
-                !options.rc_compat,
-            )?;
-            ctx.cursor += start;
-            ctx.replace = ctx.replace.start + start..ctx.replace.end + start;
-            Some(ctx)
-        },
-    )
+    cursor::context_with_mode(source, cursor, options.dialect, !options.rc_compat).or_else(|| {
+        // A lexical error outside the current command shouldn't disable help on
+        // the rest of the draft. The regular path understands multiline input.
+        let error =
+            syntax::lex_with_data(source.as_bytes(), options.dialect, !options.rc_compat).err()?;
+        if error.is_incomplete() {
+            return None;
+        }
+        let before = source.get(..cursor)?;
+        let start = before.rfind('\n').map_or(0, |index| index + 1);
+        let end = source[cursor..]
+            .find('\n')
+            .map_or(source.len(), |index| cursor + index);
+        let mut ctx = cursor::context_with_mode(
+            &source[start..end],
+            cursor - start,
+            options.dialect,
+            !options.rc_compat,
+        )?;
+        ctx.cursor += start;
+        ctx.replace = ctx.replace.start + start..ctx.replace.end + start;
+        Some(ctx)
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -488,5 +485,5 @@ pub fn static_completions(
 }
 
 pub fn completion_edit(item: &CompletionItem, context: &Context, trailing_space: bool) -> String {
-    completion::candidate_edit(&item.name, context.position, trailing_space)
+    cursor::candidate_edit(&item.name, context.position, trailing_space)
 }

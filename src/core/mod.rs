@@ -1,3 +1,4 @@
+pub mod cursor;
 mod environment;
 mod eval;
 mod format;
