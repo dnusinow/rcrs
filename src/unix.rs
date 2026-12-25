@@ -163,9 +163,38 @@ pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     syscall(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) }).map(|_| ())
 }
 
+/// Moves `pid` (or the calling process when `pid == 0`) into process group
+/// `pgid` (or its own PID when `pgid == 0`).
+///
+/// Treats `EPERM`/`EACCES` as success when `getpgid(pid)` confirms the target
+/// is already in the requested process group, handling the standard
+/// parent/child `setpgid` race on macOS and Linux while still propagating
+/// genuine failures. Uses only POSIX async-signal-safe syscalls.
 pub fn set_process_group(pid: Pid, pgid: Pid) -> io::Result<()> {
     // SAFETY: `setpgid` only updates process-group metadata in the kernel.
-    syscall(unsafe { libc::setpgid(pid, pgid) }).map(|_| ())
+    match syscall(unsafe { libc::setpgid(pid, pgid) }) {
+        Ok(_) => Ok(()),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES)) => {
+            let expected = if pgid == 0 {
+                if pid == 0 {
+                    // SAFETY: `getpid` is always safe and async-signal-safe.
+                    unsafe { libc::getpid() }
+                } else {
+                    pid
+                }
+            } else {
+                pgid
+            };
+            // SAFETY: `getpgid` is async-signal-safe and only queries kernel metadata.
+            let current = unsafe { libc::getpgid(pid) };
+            if current > 0 && current == expected {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub fn kill_process_group(pgid: Pid, signal: i32) -> io::Result<()> {
@@ -429,6 +458,81 @@ mod tests {
                 let mut buf = Vec::new();
                 std::io::Read::read_to_end(&mut std::fs::File::from(read), &mut buf).unwrap();
                 assert_eq!(buf, b"D"); // Only parent's Drop ran, never child's.
+            }
+        }
+    }
+
+    #[test]
+    fn set_process_group_succeeds_when_child_already_joined_group() {
+        if std::env::var_os("RCRS_ISOLATED_SETPGID_TEST").is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "unix::tests::set_process_group_succeeds_when_child_already_joined_group",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env("RCRS_ISOLATED_SETPGID_TEST", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "isolated test failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status
+            );
+            return;
+        }
+
+        // Case 1: child already called setpgid(0, 0) and exec'd (EACCES/EPERM race).
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let execd_pid = child.id() as Pid;
+        let _guard = ProcessGroupGuard::new(execd_pid);
+        assert!(
+            set_process_group(execd_pid, execd_pid).is_ok(),
+            "set_process_group should succeed when child is already in target group"
+        );
+        assert!(
+            set_process_group(execd_pid, 1).is_err(),
+            "set_process_group must still fail when child is not in target group"
+        );
+        drop(_guard);
+
+        // Case 2: child won setpgid(0, 0) before exec while blocked on a gate pipe.
+        let (ready_r, ready_w) = pipe_cloexec().unwrap();
+        let (gate_r, gate_w) = pipe_cloexec().unwrap();
+        // SAFETY: isolated single-threaded test subprocess (--test-threads=1).
+        match unsafe { fork_single_threaded() }.unwrap() {
+            ForkResult::Child => run_in_child(|| {
+                drop(ready_r);
+                drop(gate_w);
+                if set_process_group(0, 0).is_err() {
+                    return 1;
+                }
+                let _ = unsafe { libc::write(ready_w.as_raw_fd(), b"1".as_ptr().cast(), 1) };
+                let mut byte = 0u8;
+                let _ = unsafe { libc::read(gate_r.as_raw_fd(), (&mut byte as *mut u8).cast(), 1) };
+                0
+            }),
+            ForkResult::Parent(pid) => {
+                drop(ready_w);
+                drop(gate_r);
+                let mut guard = ProcessGroupGuard::new(pid);
+                let mut ready = [0u8; 1];
+                std::io::Read::read_exact(&mut std::fs::File::from(ready_r), &mut ready).unwrap();
+                set_process_group(pid, pid).unwrap();
+                drop(gate_w);
+                let (_, status) = waitpid_retry(pid, 0).unwrap().unwrap();
+                guard.disarm();
+                assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
             }
         }
     }
