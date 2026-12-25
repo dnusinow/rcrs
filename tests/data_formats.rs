@@ -170,12 +170,12 @@ fn readers_reject_oversized_documents_and_alias_expansion() {
 #[test]
 fn shell_strings_preserve_non_utf8_bytes_until_serialization() {
     use rcrs::core::Argument;
-    use rcrs::data::operations::{as_value, operate, project};
+    use rcrs::data::operations::{operate, project};
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
     let filename = OsString::from_vec(b"a\xff b".to_vec());
-    let value = as_value(&Argument::Word(filename)).unwrap();
+    let value = Argument::Word(filename).to_value();
     assert_eq!(value, Value::Bytes(b"a\xff b".to_vec()));
     assert_eq!(project(&value).unwrap(), [b"a\xff b".to_vec()]);
     assert_eq!(
@@ -405,4 +405,46 @@ fn recursive_projection_preserves_all_scalar_byte_representations() {
         .map(<[u8]>::to_vec)
     );
     assert!(project(&Value::Vector(vec![Value::Null, Value::Function(0)])).is_err());
+}
+
+#[test]
+fn operate_read_requires_shell_evaluator() {
+    use rcrs::data::operations::operate;
+    assert_eq!(
+        operate(
+            b"read",
+            vec![
+                Value::String("json".into()),
+                Value::String("/rcrs-nonexistent-operate-read-check".into()),
+            ],
+            |_, _| unreachable!(),
+        ),
+        Err("read requires a shell evaluator".into())
+    );
+}
+
+#[test]
+fn read_accepts_structured_string_path_and_rejects_non_string_path() {
+    use std::process::Command;
+
+    let path = std::env::temp_dir().join(format!(
+        "rcrs-read-structured-path-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&path, br#"{"ok":true}"#).unwrap();
+    let path_str = path.to_str().unwrap();
+    let script = format!("p={{:parse json '\"{path_str}\"'}}; :read json $p |> :to json");
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-c", &script])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"{\"ok\":true}\n");
+
+    let bad = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--structured-data", "-c", ":read json {:parse json 42}"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success(), "{bad:?}");
 }

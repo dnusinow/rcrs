@@ -452,7 +452,7 @@ impl Shell {
         }
         let slots = self.lookup_slots(key).unwrap_or_default();
         Ok(Some(match slots.as_slice() {
-            [slot] => operations::as_value(slot)?,
+            [slot] => slot.to_value(),
             _ => super::structured::list_value(slots),
         }))
     }
@@ -475,7 +475,7 @@ impl Shell {
         let function = match *field {
             "name" => {
                 let name = Argument::Word(OsString::from_vec(namespace.to_vec()));
-                return Ok(Some((operations::as_value(&name)?, 1)));
+                return Ok(Some((name.to_value(), 1)));
             }
             "functions" => true,
             "variables" => false,

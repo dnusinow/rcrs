@@ -152,7 +152,7 @@ fn value(shell: &Shell, name: &[u8]) -> Value {
     let [slot] = slots.as_slice() else {
         panic!("expected one slot: {slots:?}")
     };
-    rcrs::data::operations::as_value(slot).unwrap()
+    slot.to_value()
 }
 
 #[test]

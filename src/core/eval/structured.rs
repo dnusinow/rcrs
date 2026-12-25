@@ -16,6 +16,16 @@ pub enum Argument {
 }
 
 impl Argument {
+    pub fn to_value(&self) -> Value {
+        match self {
+            Self::Value(value) => value.clone(),
+            Self::Word(word) => match word.to_str() {
+                Some(text) => Value::String(text.into()),
+                None => Value::Bytes(word.as_bytes().to_vec()),
+            },
+        }
+    }
+
     pub(super) fn bytes(&self) -> Result<&[u8], Error> {
         match self {
             Self::Word(word) => Ok(word.as_bytes()),
@@ -1283,7 +1293,7 @@ impl Shell {
                 let [argument] = args else {
                     return Err(Error::runtime("yield requires one value"));
                 };
-                let value = operations::as_value(argument).map_err(Error::runtime)?;
+                let value = argument.to_value();
                 self.set_data_result(value);
                 self.set_status(0);
                 self.flow = super::Flow::Return;
@@ -1314,7 +1324,7 @@ impl Shell {
                 }
             },
             b"get" => {
-                let values = arguments_to_values(args)?;
+                let values = arguments_to_values(args);
                 let [path, default @ .., value] = values.as_slice() else {
                     return Err(Error::runtime("usage: get PATH [DEFAULT] VALUE"));
                 };
@@ -1341,9 +1351,9 @@ impl Shell {
             _ if operations::is_operation(command) => {
                 let mut callback_error = None;
                 let result = if command == b"read" {
-                    operations::evaluate(command, args).expect("read operation registered")
+                    read_document(args)
                 } else {
-                    let values = arguments_to_values(args)?;
+                    let values = arguments_to_values(args);
                     operations::operate(command, values, |id, args| {
                         self.callback(id, args).map_err(|error| {
                             let message = error.to_string();
@@ -1369,7 +1379,7 @@ impl Shell {
         pretty: bool,
         argument: &Argument,
     ) -> Result<(), Error> {
-        let value = operations::as_value(argument).map_err(Error::runtime)?;
+        let value = argument.to_value();
         let document = if pretty {
             crate::data::encode_pretty_document(&value)
         } else {
@@ -1398,10 +1408,65 @@ fn utf8(word: &OsStr) -> Result<&str, Error> {
         .ok_or_else(|| Error::runtime("format must be UTF-8"))
 }
 
-fn arguments_to_values(args: &[Argument]) -> Result<Vec<Value>, Error> {
-    args.iter()
-        .map(|arg| operations::as_value(arg).map_err(Error::runtime))
-        .collect()
+fn arguments_to_values(args: &[Argument]) -> Vec<Value> {
+    args.iter().map(Argument::to_value).collect()
+}
+
+fn read_document(args: &[Argument]) -> Result<Value, String> {
+    use std::os::fd::AsRawFd;
+
+    let [format, path] = args else {
+        return Err("invalid arguments to read".into());
+    };
+    let format_value = format.to_value();
+    let format = match &format_value {
+        Value::String(text) => text.as_str(),
+        Value::Bytes(_) => return Err("string must be valid UTF-8".into()),
+        other => return Err(format!("expected string, got {}", data_type_name(other))),
+    };
+    let path_value = path.to_value();
+    let path_bytes = match &path_value {
+        Value::String(text) => text.as_bytes(),
+        Value::Bytes(bytes) => bytes.as_slice(),
+        other => return Err(format!("expected string, got {}", data_type_name(other))),
+    };
+    let path = std::path::Path::new(OsStr::from_bytes(path_bytes));
+    let mut input = Vec::new();
+    if path_bytes == b"-" {
+        crate::core::process::read_pipeline_input(
+            io::stdin(),
+            libc::STDIN_FILENO,
+            &mut input,
+            crate::data::MAX_INPUT_BYTES + 1,
+        )
+    } else {
+        std::fs::File::open(path).and_then(|file| {
+            let fd = file.as_raw_fd();
+            crate::core::process::read_pipeline_input(
+                file,
+                fd,
+                &mut input,
+                crate::data::MAX_INPUT_BYTES + 1,
+            )
+        })
+    }
+    .map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::data::parse_document(format, &input)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn data_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) | Value::NonFinite(_) => "number",
+        Value::String(_) | Value::Bytes(_) => "string",
+        Value::DateTime(_) => "datetime",
+        Value::Vector(_) => "vector",
+        Value::Dict(_) => "dict",
+        Value::Function(_) => "function",
+        Value::Namespace(_) => "namespace",
+    }
 }
 
 // Conventional function environment entries are parsed by a legacy rc reader.

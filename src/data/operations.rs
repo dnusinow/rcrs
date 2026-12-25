@@ -1,12 +1,6 @@
-use super::{
-    MAX_INPUT_BYTES, NonFinite, Value, decimal_parts, encode_document, is_number, parse,
-    parse_document,
-};
-use crate::core::Argument;
+use super::{NonFinite, Value, decimal_parts, encode_document, is_number, parse};
 use num_bigint::BigInt;
 use std::cmp::Ordering;
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 
 // The evaluator and help catalog share the operation inventory.
 macro_rules! operations {
@@ -72,48 +66,6 @@ operations!(
 
 pub fn is_operation(name: &[u8]) -> bool {
     OPERATIONS.contains(&name)
-}
-
-pub fn as_value(argument: &Argument) -> Result<Value, String> {
-    match argument {
-        Argument::Value(value) => Ok(value.clone()),
-        Argument::Word(word) => Ok(match word.to_str() {
-            Some(text) => Value::String(text.into()),
-            None => Value::Bytes(word.as_bytes().to_vec()),
-        }),
-    }
-}
-
-pub fn evaluate(name: &[u8], args: &[Argument]) -> Option<Result<Value, String>> {
-    is_operation(name).then(|| {
-        if let (b"read", [format, Argument::Word(path)]) = (name, args) {
-            return read_file(string(&as_value(format)?)?, path);
-        }
-        let args = args.iter().map(as_value).collect::<Result<Vec<_>, _>>()?;
-        operate(name, args, |_, _| {
-            Err("this operation requires a shell callback".into())
-        })
-    })
-}
-
-fn read_file(format: &str, path: impl AsRef<std::path::Path>) -> Result<Value, String> {
-    let path = path.as_ref();
-    let mut input = Vec::new();
-    if path.as_os_str().as_bytes() == b"-" {
-        crate::core::process::read_pipeline_input(
-            std::io::stdin(),
-            libc::STDIN_FILENO,
-            &mut input,
-            MAX_INPUT_BYTES + 1,
-        )
-    } else {
-        std::fs::File::open(path).and_then(|file| {
-            let fd = file.as_raw_fd();
-            crate::core::process::read_pipeline_input(file, fd, &mut input, MAX_INPUT_BYTES + 1)
-        })
-    }
-    .map_err(|error| format!("{}: {error}", path.display()))?;
-    parse_document(format, &input).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub fn project(value: &Value) -> Result<Vec<Vec<u8>>, String> {
@@ -427,10 +379,7 @@ pub fn operate(
     mut invoke: impl FnMut(u64, Vec<Value>) -> Result<Value, String>,
 ) -> Result<Value, String> {
     match (name, args.as_slice()) {
-        (b"read", [format, path]) => read_file(
-            string(format)?,
-            std::ffi::OsStr::from_bytes(string_bytes(path)?),
-        ),
+        (b"read", _) => Err("read requires a shell evaluator".into()),
         (b"parse", [format, text]) => parse(string(format)?, string_bytes(text)?),
         (b"encode", [format, value]) => encode_document(string(format)?, value).map(Value::String),
         (b"get", [path, default @ .., value]) if default.len() <= 1 => {

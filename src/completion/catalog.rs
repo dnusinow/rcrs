@@ -6,7 +6,7 @@ mod unix_options;
 
 use super::{Candidate, Context, Environment, Position, Suffix, paths, provider};
 use crate::core::{Dialect, Shell};
-use crate::data::{Value, operations::as_value};
+use crate::data::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -201,7 +201,7 @@ pub(super) fn candidates(
     let ctx = ctx.clone();
     shell.set_data_builtin_handler(move |shell, words| {
         let (command, args) = words.split_first()?;
-        let Value::String(command) = as_value(command).ok()? else {
+        let Value::String(command) = command.to_value() else {
             return None;
         };
         if !command.starts_with("comp-") {
@@ -209,8 +209,8 @@ pub(super) fn candidates(
         }
         let args: Vec<_> = args
             .iter()
-            .map(|word| match as_value(word) {
-                Ok(Value::String(word)) => Some(word),
+            .map(|word| match word.to_value() {
+                Value::String(word) => Some(word),
                 _ => None,
             })
             .collect::<Option<_>>()?;
