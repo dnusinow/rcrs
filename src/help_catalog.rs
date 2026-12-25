@@ -728,7 +728,7 @@ pub fn session_doc(name: &str) -> Option<Doc> {
 
 pub fn subtopics(root: &str) -> impl Iterator<Item = Doc> {
     let editor = if root == "editor" {
-        crate::editor::ACTIONS
+        crate::actions::ACTIONS
     } else {
         &[]
     };
@@ -775,7 +775,7 @@ pub fn entries(context: CatalogContext) -> Vec<Entry> {
             .is_some_and(|&(_, available)| available);
         Entry::from_doc(doc, Category::Command, available, None)
     }));
-    entries.extend(crate::editor::ACTIONS.iter().map(|&(name, summary)| {
+    entries.extend(crate::actions::ACTIONS.iter().map(|&(name, summary)| {
         Entry::from_doc(
             doc(name, name, summary),
             Category::Action,

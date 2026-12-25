@@ -7,6 +7,7 @@
 //! separate entry points; the LSP reader thread never shares a process with
 //! shell evaluation.
 
+mod actions;
 pub mod analysis;
 pub mod completion;
 pub mod core;
