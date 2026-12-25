@@ -1,6 +1,5 @@
-use super::{Slot, Style, StyledRun, Theme, display_text};
+use super::{PromptNode, Slot, Style, StyledRun, Theme, display_text};
 use crate::data::Value;
-use crate::editor::PromptNode;
 use std::ffi::OsStr;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;

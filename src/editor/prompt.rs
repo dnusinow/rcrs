@@ -1,13 +1,6 @@
-use crate::themes::{ColorCapability, Style, StyledRun};
+pub use crate::themes::PromptNode;
+use crate::themes::{ColorCapability, Style};
 use std::borrow::Cow;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PromptNode {
-    Text(StyledRun),
-    LineBreak,
-    Fill { glyph: String, style: Style },
-    Separator { glyph: String, fallback: String },
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PromptLayout {

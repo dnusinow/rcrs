@@ -62,6 +62,14 @@ pub struct StyledRun {
     pub style: Style,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PromptNode {
+    Text(StyledRun),
+    LineBreak,
+    Fill { glyph: String, style: Style },
+    Separator { glyph: String, fallback: String },
+}
+
 #[derive(Clone, Debug)]
 enum Kind {
     Text(OsString),
