@@ -218,6 +218,12 @@ fn builtin_library_requires_import_or_qualification() {
 
 #[test]
 fn live_aliases_and_definition_context() {
+    if run_isolated_test(
+        "live_aliases_and_definition_context",
+        "RCRS_ISOLATED_LIVE_ALIASES",
+    ) {
+        return;
+    }
     let path = std::env::temp_dir().join(format!("rcrs-namespace-source-{}", std::process::id()));
     std::fs::write(&path, b"root=/srv/project; fn root { yield $root }; fn build { yield {{$root, $fallback, $1}} }\n").unwrap();
     for dialect in DIALECTS {

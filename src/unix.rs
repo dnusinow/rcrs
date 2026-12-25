@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn run_in_child_catches_panic_without_running_parent_drop() {
         if std::env::var_os("RCRS_ISOLATED_UNIX_TEST").is_none() {
-            let status = Command::new(std::env::current_exe().unwrap())
+            let output = Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "unix::tests::run_in_child_catches_panic_without_running_parent_drop",
@@ -395,9 +395,15 @@ mod tests {
                     "--nocapture",
                 ])
                 .env("RCRS_ISOLATED_UNIX_TEST", "1")
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success(), "{status:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "isolated test failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status
+            );
             return;
         }
         let (read, write) = pipe_cloexec().unwrap();

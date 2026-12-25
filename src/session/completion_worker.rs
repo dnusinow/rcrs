@@ -164,7 +164,7 @@ mod tests {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
-                output.status.success() && stdout.contains("1 passed"),
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
                 "isolated test {full_name} failed ({:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
                 output.status
             );
