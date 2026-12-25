@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -94,18 +94,18 @@ impl Job {
 
     fn signal(&self, signal: i32) -> io::Result<()> {
         if let Some(pgid) = self.pgid {
-            return sys(unsafe { libc::kill(-pgid, signal) }).map(drop);
+            return crate::unix::kill_process_group(pgid, signal);
         }
         for member in &self.members {
             if member.outcome.is_none() || matches!(member.outcome, Some(WaitOutcome::Stopped(_))) {
-                sys(unsafe { libc::kill(member.pid, signal) })?;
+                crate::unix::kill_process(member.pid, signal)?;
             }
         }
         Ok(())
     }
 
     fn dispatch(&mut self, target: i32, flags: i32) -> io::Result<bool> {
-        Ok(self.dispatch_event(wait_event(target, flags)?))
+        Ok(self.dispatch_event(crate::unix::waitpid_retry(target, flags)?))
     }
 
     fn dispatch_event(&mut self, event: Option<(i32, i32)>) -> bool {
@@ -184,7 +184,7 @@ impl Launch {
             return Ok(());
         }
 
-        sys(unsafe { libc::setpgid(0, self.pgid.unwrap_or(0)) })?;
+        crate::unix::set_process_group(0, self.pgid.unwrap_or(0))?;
         for signal in [
             libc::SIGINT,
             libc::SIGQUIT,
@@ -218,7 +218,7 @@ impl Launch {
         self.members.push(Member { pid, outcome: None });
         if self.grouping {
             let pgid = *self.pgid.get_or_insert(pid);
-            sys(unsafe { libc::setpgid(pid, pgid) })?;
+            crate::unix::set_process_group(pid, pgid)?;
         }
         Ok(())
     }
@@ -240,10 +240,10 @@ impl Drop for Launch {
     fn drop(&mut self) {
         for member in &self.members {
             // The child has not been reaped and the PID still denotes it.
-            unsafe { libc::kill(member.pid, libc::SIGKILL) };
+            let _ = crate::unix::kill_process(member.pid, libc::SIGKILL);
         }
         for member in &self.members {
-            let _ = wait_event(member.pid, 0);
+            crate::unix::reap_blocking(member.pid);
         }
     }
 }
@@ -329,7 +329,9 @@ impl Jobs {
             let foreground_group = unsafe { libc::tcgetpgrp(fd) };
             let shell_group = unsafe { libc::getpgrp() };
             if foreground_group == shell_group {
-                terminal = Some(Terminal(Rc::new(RefCell::new(duplicate(fd, 3)?))));
+                let dup = crate::unix::dup_above_cloexec(fd, 3)?
+                    .ok_or_else(|| io::Error::other("terminal descriptor became invalid"))?;
+                terminal = Some(Terminal(Rc::new(RefCell::new(dup))));
             } else if foreground_group < 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(libc::ENOTTY) {
@@ -354,7 +356,8 @@ impl Jobs {
         if let Some(terminal) = &self.terminal {
             let mut fd = terminal.0.borrow_mut();
             if fds.contains(&fd.as_raw_fd()) {
-                *fd = duplicate(fd.as_raw_fd(), minimum)?;
+                *fd = crate::unix::dup_above_cloexec(fd.as_raw_fd(), minimum)?
+                    .ok_or_else(|| io::Error::other("terminal descriptor became invalid"))?;
             }
         }
         Ok(())
@@ -366,7 +369,7 @@ impl Jobs {
 
     fn prepare_group_launch(&self, pgid: Option<i32>) -> io::Result<Launch> {
         let (gate_read, gate_write) = if self.terminal.is_some() {
-            let (read, write) = channel()?;
+            let (read, write) = crate::unix::pipe_cloexec()?;
             (Some(read), Some(write))
         } else {
             (None, None)
@@ -432,7 +435,7 @@ impl Jobs {
                 _ => {}
             }
             let event = if stopping {
-                wait_event(member.pid, libc::WUNTRACED)
+                crate::unix::waitpid_retry(member.pid, libc::WUNTRACED)
             } else {
                 wait_pipeline_member(member.pid)
             };
@@ -718,7 +721,7 @@ impl ForegroundPipeline {
                 .into_iter()
                 .filter(|member| matches!(member.outcome, None | Some(WaitOutcome::Stopped(_))))
             {
-                let _ = wait_event(member.pid, 0);
+                crate::unix::reap_blocking(member.pid);
             }
         }
     }
@@ -798,7 +801,8 @@ pub fn reserve_interrupt_descriptors(fds: &[RawFd], minimum: RawFd) -> io::Resul
     for descriptor in [&WAKE_READ, &WAKE_WRITE] {
         let fd = descriptor.load(Ordering::Relaxed);
         if fds.contains(&fd) {
-            let copy = duplicate(fd, minimum)?;
+            let copy = crate::unix::dup_above_cloexec(fd, minimum)?
+                .ok_or_else(|| io::Error::other("interrupt descriptor became invalid"))?;
             descriptor.store(copy.into_raw_fd(), Ordering::Relaxed);
             unsafe { libc::close(fd) };
         }
@@ -845,9 +849,9 @@ fn wait_for_pipeline_event(input: RawFd) -> io::Result<bool> {
 
 fn wait_pipeline_member(pid: i32) -> io::Result<Option<(i32, i32)>> {
     if WAKE_READ.load(Ordering::Relaxed) < 0 {
-        return wait_once(pid, libc::WUNTRACED);
+        return crate::unix::waitpid_once(pid, libc::WUNTRACED);
     }
-    if let Some(status) = wait_once(pid, libc::WUNTRACED | libc::WNOHANG)? {
+    if let Some(status) = crate::unix::waitpid_once(pid, libc::WUNTRACED | libc::WNOHANG)? {
         return Ok(Some(status));
     }
     wait_for_pipeline_event(-1)?;
@@ -884,9 +888,9 @@ impl PipelineInterrupt {
         let mut guard = Self {
             actions: Vec::new(),
         };
-        let (read, write) = channel()?;
+        let (read, write) = crate::unix::pipe_cloexec()?;
         for fd in [&read, &write] {
-            sys(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) })?;
+            crate::unix::set_nonblocking(fd.as_raw_fd())?;
         }
         WAKE_READ.store(read.into_raw_fd(), Ordering::Relaxed);
         WAKE_WRITE.store(write.into_raw_fd(), Ordering::Relaxed);
@@ -914,7 +918,8 @@ impl PipelineRelay {
     pub fn reserve_descriptors(&self, fds: &[RawFd], minimum: RawFd) -> io::Result<()> {
         let mut fd = self.lifetime.borrow_mut();
         if fds.contains(&fd.as_raw_fd()) {
-            *fd = duplicate(fd.as_raw_fd(), minimum)?;
+            *fd = crate::unix::dup_above_cloexec(fd.as_raw_fd(), minimum)?
+                .ok_or_else(|| io::Error::other("pipeline relay descriptor became invalid"))?;
         }
         Ok(())
     }
@@ -925,31 +930,40 @@ impl PipelineRelay {
 
     fn start() -> io::Result<Self> {
         let parent = unsafe { libc::getpid() };
-        let (ready, notify) = channel()?;
-        let (lifetime, keepalive) = channel()?;
-        let pid = sys(unsafe { libc::fork() })?;
-        if pid == 0 {
-            drop(ready);
-            drop(keepalive);
-            reset_pipeline_interrupt_in_child();
-            RELAY_PARENT.store(parent, Ordering::Relaxed);
-            if unsafe { libc::setpgid(0, 0) } < 0
-                || handle_signal(libc::SIGINT, relay_signal).is_err()
-                || handle_signal(libc::SIGTSTP, relay_signal).is_err()
-                || unsafe { libc::write(notify.as_raw_fd(), b"x".as_ptr().cast(), 1) } != 1
-            {
-                unsafe { libc::_exit(125) };
-            }
-            drop(notify);
-            let mut byte = 0_u8;
-            loop {
-                let result =
-                    unsafe { libc::read(lifetime.as_raw_fd(), (&mut byte as *mut u8).cast(), 1) };
-                if result >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                    unsafe { libc::_exit(0) };
+        let (ready, notify) = crate::unix::pipe_cloexec()?;
+        let (lifetime, keepalive) = crate::unix::pipe_cloexec()?;
+        // SAFETY: `rcrs` runs shell evaluation strictly single-threaded in the
+        // standalone CLI (with `--lsp` separated before any `Shell` exists),
+        // and the relay child runs only async-signal-safe setup and exits via
+        // `crate::unix::run_in_child`.
+        let pid = match unsafe { crate::unix::fork_single_threaded() }? {
+            crate::unix::ForkResult::Child => crate::unix::run_in_child(|| {
+                drop(ready);
+                drop(keepalive);
+                reset_pipeline_interrupt_in_child();
+                RELAY_PARENT.store(parent, Ordering::Relaxed);
+                if crate::unix::set_process_group(0, 0).is_err()
+                    || handle_signal(libc::SIGINT, relay_signal).is_err()
+                    || handle_signal(libc::SIGTSTP, relay_signal).is_err()
+                    || unsafe { libc::write(notify.as_raw_fd(), b"x".as_ptr().cast(), 1) } != 1
+                {
+                    return 125;
                 }
-            }
-        }
+                drop(notify);
+                let mut byte = 0_u8;
+                loop {
+                    let result = unsafe {
+                        libc::read(lifetime.as_raw_fd(), (&mut byte as *mut u8).cast(), 1)
+                    };
+                    if result >= 0
+                        || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
+                    {
+                        return 0;
+                    }
+                }
+            }),
+            crate::unix::ForkResult::Parent(pid) => pid,
+        };
         drop(lifetime);
         let relay = Self {
             pid,
@@ -976,8 +990,8 @@ impl PipelineRelay {
 impl Drop for PipelineRelay {
     fn drop(&mut self) {
         if self.pid != 0 {
-            unsafe { libc::kill(self.pid, libc::SIGKILL) };
-            let _ = wait_event(self.pid, 0);
+            let _ = crate::unix::kill_process(self.pid, libc::SIGKILL);
+            crate::unix::reap_blocking(self.pid);
         }
     }
 }
@@ -989,37 +1003,6 @@ fn handle_signal(signal: i32, handler: extern "C" fn(i32)) -> io::Result<libc::s
     sys(unsafe { libc::sigemptyset(&mut action.sa_mask) })?;
     sys(unsafe { libc::sigaction(signal, &action, previous.as_mut_ptr()) })?;
     Ok(unsafe { previous.assume_init() })
-}
-
-fn duplicate(fd: RawFd, minimum: RawFd) -> io::Result<OwnedFd> {
-    let fd = sys(unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, minimum) })?;
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
-    let mut fds = [0; 2];
-    sys(unsafe { libc::pipe(fds.as_mut_ptr()) })?;
-    let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-    for fd in [&read, &write] {
-        sys(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })?;
-    }
-    Ok((read, write))
-}
-
-fn wait_once(target: i32, flags: i32) -> io::Result<Option<(i32, i32)>> {
-    let mut status = 0;
-    let pid = sys(unsafe { libc::waitpid(target, &mut status, flags) })?;
-    Ok((pid > 0).then_some((pid, status)))
-}
-
-fn wait_event(target: i32, flags: i32) -> io::Result<Option<(i32, i32)>> {
-    loop {
-        match wait_once(target, flags) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => return result,
-        }
-    }
 }
 
 fn without_sigttou<T>(operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {

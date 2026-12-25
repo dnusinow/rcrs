@@ -1,13 +1,9 @@
-#[allow(dead_code)]
-#[path = "../src/jobs.rs"]
-mod jobs;
-
-use jobs::{Jobs, Started, WaitOutcome};
+use rcrs::jobs::{self, Jobs, Started, WaitOutcome};
 use std::io;
 
 fn fork_child(launch: &mut jobs::Launch, code: i32) -> io::Result<i32> {
-    // The child performs launch setup and immediately exits without running
-    // Rust destructors or accessing test runner state.
+    // The child runs only async-signal-safe launch setup and `_exit` without
+    // unwinding, running Rust destructors, or accessing test runner state.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         return Err(io::Error::last_os_error());
@@ -281,6 +277,7 @@ fn exit_warns_for_a_child_that_stopped_since_last_poll() {
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0);
     if pid == 0 {
+        // Only async-signal-safe setup (`signal`, `raise`) and `_exit`.
         unsafe {
             libc::signal(libc::SIGHUP, libc::SIG_DFL);
             libc::raise(libc::SIGSTOP);
