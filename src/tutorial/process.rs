@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 128 * 1024;
@@ -10,28 +10,6 @@ pub(super) struct Capture {
     pub(super) status: ExitStatus,
     pub(super) stdout: Vec<u8>,
     pub(super) stderr: Vec<u8>,
-}
-
-struct Running(Child, bool);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        if !self.1 {
-            // The unreaped group leader keeps the process ID from being reused.
-            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
-            let _ = self.0.wait();
-        }
-    }
-}
-
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // The caller holds the pipe endpoint while its status flags are updated.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }
 
 fn drain<R: Read>(pipe: &mut Option<R>, buffer: &mut Vec<u8>) -> io::Result<()> {
@@ -71,18 +49,16 @@ pub(super) fn run_process(
 
 fn capture(command: &mut Command, mut input: &[u8], timeout: Duration) -> io::Result<Capture> {
     let deadline = Instant::now() + timeout;
-    let mut running = Running(
-        command
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?,
-        false,
-    );
-    let mut stdin = running.0.stdin.take().filter(|_| !input.is_empty());
-    let mut stdout = running.0.stdout.take();
-    let mut stderr = running.0.stderr.take();
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut guard = rcrs::unix::ProcessGroupGuard::new(child.id() as rcrs::unix::Pid);
+    let mut stdin = child.stdin.take().filter(|_| !input.is_empty());
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
     for fd in [
         stdin.as_ref().map(AsRawFd::as_raw_fd),
         stdout.as_ref().map(AsRawFd::as_raw_fd),
@@ -91,7 +67,7 @@ fn capture(command: &mut Command, mut input: &[u8], timeout: Duration) -> io::Re
     .into_iter()
     .flatten()
     {
-        nonblocking(fd)?;
+        rcrs::unix::set_nonblocking(fd)?;
     }
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -115,9 +91,9 @@ fn capture(command: &mut Command, mut input: &[u8], timeout: Duration) -> io::Re
         drain(&mut stderr, &mut err)?;
         if stdout.is_none()
             && stderr.is_none()
-            && let Some(status) = running.0.try_wait()?
+            && let Some(status) = child.try_wait()?
         {
-            running.1 = true;
+            guard.disarm();
             return Ok(Capture {
                 status,
                 stdout: out,

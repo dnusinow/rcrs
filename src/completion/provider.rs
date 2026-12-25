@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const LIMIT: usize = 64 * 1024;
@@ -278,32 +278,6 @@ fn decode(output: &[u8]) -> io::Result<Vec<Candidate>> {
         .collect()
 }
 
-struct Process {
-    child: Child,
-    reaped: bool,
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if !self.reaped {
-            let pid = self.child.id() as libc::pid_t;
-            // An unreaped leader keeps its PID reserved while the group is canceled.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-            let _ = self.child.wait();
-        }
-    }
-}
-
-fn nonblocking(fd: RawFd) -> io::Result<()> {
-    // fcntl reads and updates the flags of a live pipe endpoint.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
 pub(super) fn exchange(
     command: &mut Command,
     input: &[u8],
@@ -311,22 +285,23 @@ pub(super) fn exchange(
 ) -> io::Result<Vec<u8>> {
     check_cancellation()?;
     let deadline = Instant::now() + env.provider_timeout.unwrap_or(DEADLINE);
-    let child = command
+    // Keep the provider in its own process group so a 125 ms provider timeout
+    // kills only the provider without killing an enclosing CompletionWorker or
+    // shell; when running inside CompletionWorker, cancellation is observed
+    // cooperatively via check_cancellation().
+    let mut child = command
         .current_dir(&env.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
-    let mut process = Process {
-        child,
-        reaped: false,
-    };
-    let mut stdout = process.child.stdout.take().expect("piped stdout");
-    let mut stdin = process.child.stdin.take();
-    nonblocking(stdout.as_raw_fd())?;
+    let mut guard = crate::unix::ProcessGroupGuard::new(child.id() as crate::unix::Pid);
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stdin = child.stdin.take();
+    crate::unix::set_nonblocking(stdout.as_raw_fd())?;
     if let Some(stdin) = &stdin {
-        nonblocking(stdin.as_raw_fd())?;
+        crate::unix::set_nonblocking(stdin.as_raw_fd())?;
     }
     let mut sent = 0;
     let mut output = Vec::new();
@@ -377,8 +352,8 @@ pub(super) fn exchange(
             }
             Err(error) => return Err(error),
         };
-        if eof && let Some(status) = process.child.try_wait()? {
-            process.reaped = true;
+        if eof && let Some(status) = child.try_wait()? {
+            guard.disarm();
             return if status.success() {
                 Ok(output)
             } else {

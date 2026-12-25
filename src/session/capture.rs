@@ -6,7 +6,7 @@ use rcrs::themes::FunctionRequest;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -31,7 +31,7 @@ pub fn run_foreground(shell: &mut Shell, name: &str, context: Value) -> io::Resu
 const DEADLINE: Duration = Duration::from_millis(500);
 
 pub struct Capture {
-    worker: Option<libc::pid_t>,
+    worker: rcrs::unix::ProcessGroupGuard,
     read: File,
     output: Vec<u8>,
     deadline: Instant,
@@ -114,32 +114,33 @@ impl Capture {
         framed: bool,
         evaluate: impl FnOnce(&mut Shell, OwnedFd) -> i32,
     ) -> io::Result<Self> {
-        let mut fds = [-1; 2];
-        syscall(unsafe { libc::pipe(fds.as_mut_ptr()) })?;
-        // pipe() returned two independent descriptors owned by this process.
-        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-        let read = private_descriptor(read)?;
-        let write = private_descriptor(write)?;
-        syscall(unsafe { libc::fcntl(read.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) })?;
+        let (read, write) = rcrs::unix::pipe_above(libc::STDERR_FILENO + 1)?;
+        rcrs::unix::set_nonblocking(read.as_raw_fd())?;
         // The shell evaluates callbacks in a forked copy of its evaluator. The
         // interactive event loop and providers keep I/O on the main thread.
-        let pid = syscall(unsafe { libc::fork() })?;
-        if pid == 0 {
-            drop(read);
-            if configure_child(&write, framed).is_err() {
-                unsafe { libc::_exit(1) };
-            }
-            shell.detach_interactive();
-            shell.restore_status(status, status_words.to_vec());
-            let code = evaluate(shell, write);
-            unsafe { libc::_exit(code) };
-        }
+        // SAFETY: `rcrs` runs shell evaluation strictly single-threaded in the
+        // standalone CLI (with `--lsp` separated before any `Shell` exists),
+        // and the child exits via `rcrs::unix::run_in_child` without unwinding
+        // into parent stack frames.
+        let pid = match unsafe { rcrs::unix::fork_single_threaded() }? {
+            rcrs::unix::ForkResult::Child => rcrs::unix::run_in_child(|| {
+                drop(read);
+                if configure_child(&write, framed).is_err() {
+                    return 1;
+                }
+                shell.detach_interactive();
+                shell.restore_status(status, status_words.to_vec());
+                evaluate(shell, write)
+            }),
+            rcrs::unix::ForkResult::Parent(pid) => pid,
+        };
         drop(write);
         // Both sides attempt group creation so cancellation can start as soon
         // as the parent returns, even if the worker was not scheduled first.
-        unsafe { libc::setpgid(pid, pid) };
+        // Ignore EACCES/ESRCH when the child already exec'd or exited.
+        let _ = rcrs::unix::set_process_group(pid, pid);
         Ok(Self {
-            worker: Some(pid),
+            worker: rcrs::unix::ProcessGroupGuard::new(pid),
             read: File::from(read),
             output: Vec::new(),
             deadline: Instant::now() + DEADLINE,
@@ -149,7 +150,7 @@ impl Capture {
     }
 
     pub fn poll(&mut self) -> Option<io::Result<Vec<u8>>> {
-        let Some(worker) = self.worker else {
+        let Some(worker) = self.worker.pid() else {
             return Some(Err(io::Error::other("prompt function already completed")));
         };
         if Instant::now() >= self.deadline {
@@ -178,11 +179,10 @@ impl Capture {
             }
         }
 
-        let mut status = 0;
-        match syscall(unsafe { libc::waitpid(worker, &mut status, libc::WNOHANG) }) {
-            Ok(0) => None,
-            Ok(_) => {
-                self.worker = None;
+        match rcrs::unix::waitpid_once(worker, libc::WNOHANG) {
+            Ok(None) => None,
+            Ok(Some((_, status))) => {
+                self.worker.disarm();
                 if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
                     Some(Ok(std::mem::take(&mut self.output)))
                 } else {
@@ -191,7 +191,7 @@ impl Capture {
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => None,
             Err(error) => {
-                self.worker = None;
+                self.worker.disarm();
                 Some(Err(error))
             }
         }
@@ -208,15 +208,7 @@ impl Capture {
     }
 
     fn cancel(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            unsafe {
-                libc::kill(-worker, libc::SIGKILL);
-                while libc::waitpid(worker, std::ptr::null_mut(), 0) < 0
-                    && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-                {
-                }
-            }
-        }
+        self.worker.kill_and_reap();
     }
 }
 
@@ -226,37 +218,15 @@ impl Drop for Capture {
     }
 }
 
-fn private_descriptor(fd: OwnedFd) -> io::Result<OwnedFd> {
-    if fd.as_raw_fd() <= libc::STDERR_FILENO {
-        let duplicated = syscall(unsafe {
-            libc::fcntl(
-                fd.as_raw_fd(),
-                libc::F_DUPFD_CLOEXEC,
-                libc::STDERR_FILENO + 1,
-            )
-        })?;
-        // F_DUPFD_CLOEXEC returned a fresh descriptor above the standard streams.
-        Ok(unsafe { OwnedFd::from_raw_fd(duplicated) })
-    } else {
-        syscall(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })?;
-        Ok(fd)
-    }
-}
-
 fn configure_child(write: &OwnedFd, framed: bool) -> io::Result<()> {
-    syscall(unsafe { libc::setpgid(0, 0) })?;
-    let null = private_descriptor(OpenOptions::new().write(true).open("/dev/null")?.into())?;
+    rcrs::unix::set_process_group(0, 0)?;
+    let null = rcrs::unix::relocate_above_cloexec(
+        OpenOptions::new().write(true).open("/dev/null")?.into(),
+        libc::STDERR_FILENO + 1,
+    )?;
     let stdout = if framed { &null } else { write };
-    syscall(unsafe { libc::dup2(stdout.as_raw_fd(), libc::STDOUT_FILENO) })?;
-    syscall(unsafe { libc::dup2(null.as_raw_fd(), libc::STDERR_FILENO) })?;
-    unsafe { libc::close(libc::STDIN_FILENO) };
+    rcrs::unix::replace_fd(stdout.as_raw_fd(), libc::STDOUT_FILENO)?;
+    rcrs::unix::replace_fd(null.as_raw_fd(), libc::STDERR_FILENO)?;
+    rcrs::unix::close_fd(libc::STDIN_FILENO);
     Ok(())
-}
-
-fn syscall(result: i32) -> io::Result<i32> {
-    if result >= 0 {
-        Ok(result)
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
