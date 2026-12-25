@@ -111,11 +111,11 @@ fn type_name(value: &Value) -> &'static str {
     }
 }
 
-fn string(value: &Value) -> Result<&str, String> {
+pub(crate) fn string(value: &Value) -> Result<&str, String> {
     std::str::from_utf8(string_bytes(value)?).map_err(|_| "expected a valid UTF-8 string".into())
 }
 
-fn string_bytes(value: &Value) -> Result<&[u8], String> {
+pub(crate) fn string_bytes(value: &Value) -> Result<&[u8], String> {
     match value {
         Value::String(text) => Ok(text.as_bytes()),
         Value::Bytes(bytes) => Ok(bytes),

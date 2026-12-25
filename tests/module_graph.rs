@@ -242,10 +242,11 @@ fn match_char_literal(source: &str, quote_pos: usize) -> Option<usize> {
     }
     if bytes[i] == b'\\' {
         i += 1;
-        if i >= len {
+        if i >= len || bytes[i] == b'\n' {
             return None;
         }
-        // Escape sequence continues until closing single quote on the same line.
+        // Consume the escaped byte (handles '\'' and '\\') before scanning to closing `'`.
+        i += 1;
         while i < len && bytes[i] != b'\'' && bytes[i] != b'\n' {
             i += 1;
         }
@@ -678,6 +679,20 @@ fn scanner_detects_direct_and_transitive_cycles_and_handles_cfg_test_forms() {
         .or_insert_with(BTreeMap::new)
         .insert("c".to_string(), vec!["b.rs:1".to_string()]);
     assert_eq!(find_cycle(&modules, &dag), None);
+}
+
+#[test]
+fn scanner_handles_escaped_quote_char_literals_adjacent_to_strings() {
+    let modules: BTreeSet<String> = ["a", "b"].into_iter().map(str::to_string).collect();
+    let source = r#"
+        const Q: [char; 2] = ['\'','"'];
+        use crate::b::AfterCharLiteral;
+        const B: [u8; 2] = [b'\'',b'"'];
+        use crate::b::AfterByteLiteral;
+    "#;
+    let (found, _) = extract_edges(source, "a", &modules);
+    let targets: Vec<&str> = found.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(targets, vec!["b", "b"]);
 }
 
 #[test]

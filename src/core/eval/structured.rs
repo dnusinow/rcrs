@@ -1419,17 +1419,9 @@ fn read_document(args: &[Argument]) -> Result<Value, String> {
         return Err("invalid arguments to read".into());
     };
     let format_value = format.to_value();
-    let format = match &format_value {
-        Value::String(text) => text.as_str(),
-        Value::Bytes(_) => return Err("string must be valid UTF-8".into()),
-        other => return Err(format!("expected string, got {}", data_type_name(other))),
-    };
+    let format = operations::string(&format_value)?;
     let path_value = path.to_value();
-    let path_bytes = match &path_value {
-        Value::String(text) => text.as_bytes(),
-        Value::Bytes(bytes) => bytes.as_slice(),
-        other => return Err(format!("expected string, got {}", data_type_name(other))),
-    };
+    let path_bytes = operations::string_bytes(&path_value)?;
     let path = std::path::Path::new(OsStr::from_bytes(path_bytes));
     let mut input = Vec::new();
     if path_bytes == b"-" {
@@ -1453,20 +1445,6 @@ fn read_document(args: &[Argument]) -> Result<Value, String> {
     .map_err(|error| format!("{}: {error}", path.display()))?;
     crate::data::parse_document(format, &input)
         .map_err(|error| format!("{}: {error}", path.display()))
-}
-
-fn data_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) | Value::NonFinite(_) => "number",
-        Value::String(_) | Value::Bytes(_) => "string",
-        Value::DateTime(_) => "datetime",
-        Value::Vector(_) => "vector",
-        Value::Dict(_) => "dict",
-        Value::Function(_) => "function",
-        Value::Namespace(_) => "namespace",
-    }
 }
 
 // Conventional function environment entries are parsed by a legacy rc reader.
@@ -1543,6 +1521,34 @@ mod tests {
             shell.run_function_value(b"render", Vec::new()).unwrap(),
             Value::String("new".into())
         );
+    }
+
+    #[test]
+    fn read_document_preserves_utf8_bytes_format_and_dictionary_type_error() {
+        let valid_bytes_format = read_document(&[
+            Argument::Value(Value::Bytes(b"json".to_vec())),
+            Argument::Word(OsString::from("/rcrs-nonexistent-bytes-format-check")),
+        ])
+        .unwrap_err();
+        assert!(
+            valid_bytes_format.contains("/rcrs-nonexistent-bytes-format-check"),
+            "valid UTF-8 Value::Bytes format should proceed to open path, got: {valid_bytes_format}"
+        );
+
+        let invalid_utf8_format = read_document(&[
+            Argument::Value(Value::Bytes(vec![0xff])),
+            Argument::Word(OsString::from("-")),
+        ]);
+        assert_eq!(
+            invalid_utf8_format,
+            Err("expected a valid UTF-8 string".into())
+        );
+
+        let dict_path = read_document(&[
+            Argument::Word(OsString::from("json")),
+            Argument::Value(Value::Dict(Vec::new())),
+        ]);
+        assert_eq!(dict_path, Err("expected string, got dictionary".into()));
     }
 }
 
