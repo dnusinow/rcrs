@@ -30,8 +30,9 @@ use rcrs::completion::Registry;
 use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
-    BindingMap, BindingRun, Bindings, CategorizedCompletion, Editor, EditorAction, Highlight,
-    Hooks, Keymap, Mode, Outcome, PickerKind, Prompt, Validation, terminal_viewport,
+    BindingHooks, BindingMap, BindingRun, Bindings, CategorizedCompletion, CompletionHooks,
+    EditingHooks, Editor, EditorAction, Highlight, Keymap, MenuHooks, Mode, Outcome, PickerKind,
+    Prompt, PromptHooks, SessionHooks, Validation, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{EditorMode, PromptContext, Slot, ThemeAction, ThemeManager, ansi, git_branch};
@@ -933,7 +934,7 @@ impl EditSession<'_> {
     }
 }
 
-impl Hooks for EditSession<'_> {
+impl SessionHooks for EditSession<'_> {
     fn refresh_preferences(&mut self) -> bool {
         let completion_modes = |session: &Session| {
             let registry = session.completions.borrow();
@@ -989,6 +990,20 @@ impl Hooks for EditSession<'_> {
         )
     }
 
+    fn edit_buffer(&mut self, source: &str, cursor: usize) -> io::Result<Option<String>> {
+        buffer_editor::edit(self.shell, source, cursor).map(Some)
+    }
+
+    fn help_at_cursor(&mut self, source: &str, cursor: usize) -> io::Result<()> {
+        help_host::help_at_cursor(self.shell, &self.session.keys, source, cursor)
+    }
+
+    fn browse_help(&mut self) -> io::Result<()> {
+        let pages = crate::help::browser_pages(self.shell, Some(&self.session.keys))
+            .map_err(io::Error::other)?;
+        self.open_help(&pages, rcrs::editor::HelpStart::Home)
+    }
+
     fn browse_preferences(&mut self) -> io::Result<()> {
         if self.session.preferences.borrow().is_none() {
             return Err(io::Error::other("preferences unavailable"));
@@ -999,16 +1014,31 @@ impl Hooks for EditSession<'_> {
         self.reconfigure_preferences();
         result
     }
+
+    fn navigate_directory(&mut self, older: bool) -> io::Result<bool> {
+        if !self.shell.navigate_directory_trail(older) {
+            return Ok(false);
+        }
+        self.refresh_directory()?;
+        Ok(true)
+    }
+}
+
+impl MenuHooks for EditSession<'_> {
+    fn menu_frontend(&self, context: &str) -> rcrs::editor::ResolvedMenu {
+        if self.shell.structured_data() {
+            self.session.menus.borrow().resolve(context)
+        } else {
+            rcrs::editor::ResolvedMenu::default()
+        }
+    }
+
     fn open_menu(&mut self, session_id: u64, frontend: &rcrs::editor::ResolvedMenu) {
         self.menu_host.open(self.shell, session_id, frontend);
     }
 
     fn close_menu(&mut self) {
         self.menu_host.close();
-    }
-
-    fn run_menu_foreground(&mut self, name: &str, snapshot: Value) -> io::Result<Option<Value>> {
-        MenuHost::run_foreground(self.shell, name, snapshot)
     }
 
     fn menu_cwd(&self) -> Value {
@@ -1033,6 +1063,12 @@ impl Hooks for EditSession<'_> {
         self.menu_host.cancel();
     }
 
+    fn run_menu_foreground(&mut self, name: &str, snapshot: Value) -> io::Result<Option<Value>> {
+        MenuHost::run_foreground(self.shell, name, snapshot)
+    }
+}
+
+impl BindingHooks for EditSession<'_> {
     fn bindings(&self) -> Option<&RefCell<Bindings>> {
         Some(&self.session.keys.bindings)
     }
@@ -1048,16 +1084,12 @@ impl Hooks for EditSession<'_> {
         chord_timeout(self.shell)
     }
 
-    fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
-        binding_action(self.shell, words)
+    fn prefix_hints(&self) -> bool {
+        prefix_hints_enabled(self.shell)
     }
 
-    fn navigate_directory(&mut self, older: bool) -> io::Result<bool> {
-        if !self.shell.navigate_directory_trail(older) {
-            return Ok(false);
-        }
-        self.refresh_directory()?;
-        Ok(true)
+    fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
+        binding_action(self.shell, words)
     }
 
     fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {
@@ -1106,43 +1138,9 @@ impl Hooks for EditSession<'_> {
             reset_overlays,
         })
     }
+}
 
-    fn edit_buffer(&mut self, source: &str, cursor: usize) -> io::Result<Option<String>> {
-        buffer_editor::edit(self.shell, source, cursor).map(Some)
-    }
-
-    fn browse_help(&mut self) -> io::Result<()> {
-        let pages = crate::help::browser_pages(self.shell, Some(&self.session.keys))
-            .map_err(io::Error::other)?;
-        self.open_help(&pages, rcrs::editor::HelpStart::Home)
-    }
-
-    fn prefix_hints(&self) -> bool {
-        prefix_hints_enabled(self.shell)
-    }
-
-    fn help_at_cursor(&mut self, source: &str, cursor: usize) -> io::Result<()> {
-        help_host::help_at_cursor(self.shell, &self.session.keys, source, cursor)
-    }
-
-    fn prompt_viewport(&mut self, viewport: (usize, usize)) {
-        self.viewport = viewport;
-    }
-
-    fn redraw_primary(&mut self) -> Option<(String, String)> {
-        let theme = self.session.themes.borrow().active().clone();
-        self.prompt_host.redraw_primary(
-            self.shell,
-            &theme,
-            &self.context,
-            &self.status_words,
-            self.appearance,
-        )
-    }
-    fn semantic_prompt(&self) -> bool {
-        self.semantic_prompt
-    }
-
+impl EditingHooks for EditSession<'_> {
     fn check(&mut self, source: &str) -> Validation {
         match rcrs::analysis::draft_diagnostic(source.as_bytes(), self.analysis_options()) {
             None => Validation::Complete,
@@ -1158,10 +1156,6 @@ impl Hooks for EditSession<'_> {
                 diagnostic.message
             )),
         }
-    }
-
-    fn prompt_open(&mut self, _continuation: bool) {
-        self.prompt_host.clear_captures();
     }
 
     fn history(&mut self) -> Vec<String> {
@@ -1229,15 +1223,9 @@ impl Hooks for EditSession<'_> {
     fn suggestion(&self, prefix: &str) -> Option<&str> {
         self.history.suggestion(prefix, Some(&self.context.cwd))
     }
+}
 
-    fn menu_frontend(&self, context: &str) -> rcrs::editor::ResolvedMenu {
-        if self.shell.structured_data() {
-            self.session.menus.borrow().resolve(context)
-        } else {
-            rcrs::editor::ResolvedMenu::default()
-        }
-    }
-
+impl CompletionHooks for EditSession<'_> {
     fn complete_menu(&mut self, source: &str, cursor: usize) -> Option<CategorizedCompletion> {
         self.completion_host
             .complete_menu(self.session, self.shell, &self.context, source, cursor)
@@ -1248,13 +1236,9 @@ impl Hooks for EditSession<'_> {
             .poll(&mut self.session.completion_worker.borrow_mut())
     }
 
-    fn pick_directory(&mut self, path: &str) -> io::Result<()> {
-        self.shell.change_directory(std::path::Path::new(path))?;
-        self.refresh_directory()
-    }
-
-    fn picker_binding(&self, words: &[OsString]) -> Option<OsString> {
-        CompletionHost::picker_binding(self.shell, words)
+    fn cancel_completion(&mut self) {
+        self.completion_host
+            .cancel(&mut self.session.completion_worker.borrow_mut());
     }
 
     fn start_picker(
@@ -1276,9 +1260,56 @@ impl Hooks for EditSession<'_> {
         )
     }
 
-    fn cancel_completion(&mut self) {
-        self.completion_host
-            .cancel(&mut self.session.completion_worker.borrow_mut());
+    fn pick_directory(&mut self, path: &str) -> io::Result<()> {
+        self.shell.change_directory(std::path::Path::new(path))?;
+        self.refresh_directory()
+    }
+
+    fn picker_binding(&self, words: &[OsString]) -> Option<OsString> {
+        CompletionHost::picker_binding(self.shell, words)
+    }
+}
+
+impl PromptHooks for EditSession<'_> {
+    fn prompt(&mut self, continuation: bool, mode: Mode) -> Prompt {
+        self.context.mode = match mode {
+            Mode::Emacs => None,
+            Mode::ViInsert => Some(EditorMode::Insert),
+            Mode::ViNormal => Some(EditorMode::Normal),
+        };
+        let theme = self.session.themes.borrow().active().clone();
+        self.prompt_host.prompt(
+            self.shell,
+            &theme,
+            continuation,
+            &self.context,
+            &self.status_words,
+            self.appearance,
+            self.viewport,
+        )
+    }
+
+    fn prompt_open(&mut self, _continuation: bool) {
+        self.prompt_host.clear_captures();
+    }
+
+    fn prompt_viewport(&mut self, viewport: (usize, usize)) {
+        self.viewport = viewport;
+    }
+
+    fn redraw_primary(&mut self) -> Option<(String, String)> {
+        let theme = self.session.themes.borrow().active().clone();
+        self.prompt_host.redraw_primary(
+            self.shell,
+            &theme,
+            &self.context,
+            &self.status_words,
+            self.appearance,
+        )
+    }
+
+    fn semantic_prompt(&self) -> bool {
+        self.semantic_prompt
     }
 
     fn notifications(&mut self) -> Vec<String> {
@@ -1351,24 +1382,6 @@ impl Hooks for EditSession<'_> {
                 })
             })
             .collect()
-    }
-
-    fn prompt(&mut self, continuation: bool, mode: Mode) -> Prompt {
-        self.context.mode = match mode {
-            Mode::Emacs => None,
-            Mode::ViInsert => Some(EditorMode::Insert),
-            Mode::ViNormal => Some(EditorMode::Normal),
-        };
-        let theme = self.session.themes.borrow().active().clone();
-        self.prompt_host.prompt(
-            self.shell,
-            &theme,
-            continuation,
-            &self.context,
-            &self.status_words,
-            self.appearance,
-            self.viewport,
-        )
     }
 }
 

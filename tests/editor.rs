@@ -42,7 +42,10 @@ fn completion_replaces_only_its_word() {
 
 #[test]
 fn editor_pty_child() {
-    use rcrs::editor::{Editor, Hooks, Outcome, Prompt, Validation};
+    use rcrs::editor::{
+        BindingHooks, CompletionHooks, EditingHooks, Editor, MenuHooks, Outcome, Prompt,
+        PromptHooks, SessionHooks, Validation,
+    };
     use std::mem::MaybeUninit;
 
     if std::env::var_os("RCRS_TEST_EDITOR_CHILD").is_none() {
@@ -50,7 +53,7 @@ fn editor_pty_child() {
     }
 
     struct TestHooks;
-    impl Hooks for TestHooks {
+    impl PromptHooks for TestHooks {
         fn prompt(&mut self, continuation: bool, mode: Mode) -> Prompt {
             Prompt {
                 left: if continuation {
@@ -62,7 +65,9 @@ fn editor_pty_child() {
                 layout: None,
             }
         }
+    }
 
+    impl EditingHooks for TestHooks {
         fn check(&mut self, source: &str) -> Validation {
             if source.starts_with('{') && !source.ends_with('}') {
                 Validation::Incomplete
@@ -87,7 +92,9 @@ fn editor_pty_child() {
                 .strip_prefix(prefix)
                 .filter(|suffix| !suffix.is_empty())
         }
+    }
 
+    impl CompletionHooks for TestHooks {
         fn complete(&mut self, _: &str, cursor: usize) -> Option<Completion> {
             Some(Completion {
                 replace: cursor..cursor,
@@ -107,6 +114,10 @@ fn editor_pty_child() {
             })
         }
     }
+
+    impl MenuHooks for TestHooks {}
+    impl BindingHooks for TestHooks {}
+    impl SessionHooks for TestHooks {}
 
     fn flags() -> libc::tcflag_t {
         let mut result = MaybeUninit::<libc::termios>::uninit();

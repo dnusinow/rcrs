@@ -603,7 +603,10 @@ pub(super) fn vi(state: &mut State, pending: &mut bool, event: input::Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::{Choice, Keymap, Prompt};
+    use crate::editor::{
+        BindingHooks, Choice, CompletionHooks, EditingHooks, Keymap, MenuHooks, Prompt,
+        PromptHooks, SessionHooks,
+    };
 
     struct StubHooks {
         check_fn: Box<dyn FnMut(&str) -> Validation>,
@@ -619,16 +622,23 @@ mod tests {
         }
     }
 
-    impl Hooks for StubHooks {
+    impl PromptHooks for StubHooks {
         fn prompt(&mut self, _continuation: bool, _mode: Mode) -> Prompt {
             Prompt::default()
         }
+    }
 
+    impl EditingHooks for StubHooks {
         fn check(&mut self, source: &str) -> Validation {
             self.seen_checks.push(source.to_owned());
             (self.check_fn)(source)
         }
     }
+
+    impl MenuHooks for StubHooks {}
+    impl CompletionHooks for StubHooks {}
+    impl BindingHooks for StubHooks {}
+    impl SessionHooks for StubHooks {}
 
     fn sample_menu() -> CompletionMenu {
         CompletionMenu::new(Completion {

@@ -2,8 +2,9 @@ use super::EditSession;
 use super::prompt_program::{Appearance, Evaluation, Input};
 use rcrs::data::Value;
 use rcrs::editor::{
-    BindingMap, BindingRun, Bindings, BrowserHooks, Choice, Editor, EditorAction, HelpStart, Hooks,
-    Keymap, PreferenceEdit, PreferenceRow, PreferencesHooks, ThemePreview, browse_preferences,
+    BindingHooks, BindingMap, BindingRun, Bindings, BrowserHooks, Choice, CompletionHooks, Editor,
+    EditorAction, HelpStart, Keymap, MenuHooks, PreferenceEdit, PreferenceRow, PreferencesHooks,
+    SessionHooks, ThemePreview, browse_preferences,
 };
 use rcrs::themes::{Slot, ansi};
 use std::cell::RefCell;
@@ -43,15 +44,15 @@ impl BrowserHooks for Adapter<'_, '_> {
     }
 
     fn chord_timeout(&self) -> std::time::Duration {
-        Hooks::chord_timeout(self.edit)
+        BindingHooks::chord_timeout(self.edit)
     }
 
     fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
-        Hooks::binding_action(self.edit, words)
+        BindingHooks::binding_action(self.edit, words)
     }
 
     fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {
-        Hooks::run_binding(self.edit, words, map)
+        BindingHooks::run_binding(self.edit, words, map)
     }
 }
 
