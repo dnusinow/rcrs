@@ -4,7 +4,10 @@ use super::menu::{CompletionMenu, ResolvedMenu};
 use super::picker::PickerKind;
 use super::render;
 use super::state::{History, Search, State};
-use super::{CategorizedCompletion, Completion, EditorAction, Hooks, Mode, Outcome, Validation};
+use super::{
+    CategorizedCompletion, Completion, CompletionHooks, EditingHooks, EditorAction, MenuHooks,
+    Mode, Outcome, PromptHooks, Validation,
+};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
@@ -13,7 +16,7 @@ pub(super) fn submit(
     state: &mut State,
     display: &mut render::Display,
     output: &mut impl Write,
-    hooks: &mut impl Hooks,
+    hooks: &mut (impl EditingHooks + PromptHooks),
 ) -> io::Result<Option<Outcome>> {
     // Let the lexer see the newline supplied by Enter when a backslash may
     // escape it. A blank line following an escaped newline also needs its
@@ -193,7 +196,7 @@ pub(super) fn apply_editor_action(
     search: &mut Option<Search>,
     menu: &mut Option<CompletionMenu>,
     delete_pending: &mut bool,
-    hooks: &mut impl Hooks,
+    hooks: &mut (impl EditingHooks + CompletionHooks + MenuHooks),
 ) -> ActionEffect {
     use EditorAction::*;
     if !matches!(
@@ -429,7 +432,7 @@ pub(super) fn enter_vi_normal(state: &mut State) {
 pub(super) fn offer_menu_completion(
     state: &mut State,
     result: CategorizedCompletion,
-    hooks: &impl Hooks,
+    hooks: &impl MenuHooks,
 ) -> Option<CompletionMenu> {
     let frontend = hooks.menu_frontend(&result.context);
     let mut menu = offer_completion(state, result.completion, &frontend)?;
@@ -603,10 +606,7 @@ pub(super) fn vi(state: &mut State, pending: &mut bool, event: input::Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::{
-        BindingHooks, Choice, CompletionHooks, EditingHooks, Keymap, MenuHooks, Prompt,
-        PromptHooks, SessionHooks,
-    };
+    use crate::editor::{Choice, Keymap, Prompt};
 
     struct StubHooks {
         check_fn: Box<dyn FnMut(&str) -> Validation>,
@@ -637,8 +637,6 @@ mod tests {
 
     impl MenuHooks for StubHooks {}
     impl CompletionHooks for StubHooks {}
-    impl BindingHooks for StubHooks {}
-    impl SessionHooks for StubHooks {}
 
     fn sample_menu() -> CompletionMenu {
         CompletionMenu::new(Completion {

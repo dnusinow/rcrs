@@ -83,6 +83,55 @@ mod menu_tests {
     }
 
     #[test]
+    fn program_rows_accepts_minimal_menu_hooks_only() {
+        use crate::editor::{Keymap, MenuHooks, State};
+        struct OnlyMenuHooks;
+
+        impl MenuHooks for OnlyMenuHooks {
+            fn menu_callback(
+                &mut self,
+                _session_id: u64,
+                name: &str,
+                _snapshot: Value,
+            ) -> Option<Result<Value, String>> {
+                assert_eq!(name, "render_menu");
+                Some(Ok(crate::data::parse(
+                    "json",
+                    br#"{"rows":[[{"text":"isolated","role":"completion_selected"}]]}"#,
+                )
+                .unwrap()))
+            }
+        }
+
+        let mut menu = CompletionMenu::new(Completion {
+            replace: 0..0,
+            choices: vec![Choice {
+                value: "alpha".into(),
+                display: "alpha".into(),
+                description: None,
+                group: None,
+            }],
+            common: None,
+        });
+        menu.frontend = Some(ResolvedMenu {
+            name: "custom".into(),
+            definition: MenuDefinition {
+                render: Some("render_menu".into()),
+                ..MenuDefinition::default()
+            },
+            ..ResolvedMenu::default()
+        });
+        let state = State::new(Keymap::Emacs);
+        let mut hooks = OnlyMenuHooks;
+        let rows = menu
+            .program_rows(&state, &mut hooks, (80, 24))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows[0][0].text, "isolated");
+        assert_eq!(rows[0][0].role.as_deref(), Some("completion_selected"));
+    }
+
+    #[test]
     fn menu_routes_are_specific_atomic_and_inspectable() {
         let mut menus = MenuRegistry::default();
         menus
@@ -537,7 +586,7 @@ impl CompletionMenu {
     pub(super) fn program_rows(
         &mut self,
         state: &super::State,
-        hooks: &mut impl super::Hooks,
+        hooks: &mut impl super::MenuHooks,
         viewport: (usize, usize),
     ) -> Result<Option<Vec<Vec<MenuSpan>>>, String> {
         let definition = self.frontend.as_ref().unwrap().definition.clone();

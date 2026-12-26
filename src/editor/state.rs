@@ -1,4 +1,4 @@
-use super::{Completion, Hooks, Keymap, Mode};
+use super::{Completion, EditingHooks, Keymap, Mode};
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -364,7 +364,7 @@ pub(super) struct HistoryWord {
 }
 
 impl History {
-    pub(super) fn insert_last_word(&mut self, state: &mut State, hooks: &mut impl Hooks) {
+    pub(super) fn insert_last_word(&mut self, state: &mut State, hooks: &mut impl EditingHooks) {
         let cycle = self.last_word.get_or_insert_with(|| HistoryWord {
             remaining: hooks.history().into_iter(),
             range: state.cursor..state.cursor,
@@ -378,7 +378,12 @@ impl History {
         }
     }
 
-    pub(super) fn move_to(&mut self, state: &mut State, older: bool, hooks: &mut impl Hooks) {
+    pub(super) fn move_to(
+        &mut self,
+        state: &mut State,
+        older: bool,
+        hooks: &mut impl EditingHooks,
+    ) {
         if self.position.is_none() {
             if state.move_line(older) || !older {
                 return;
@@ -583,5 +588,38 @@ mod tests {
         search.update_matches();
         assert_eq!(search.matches, vec![3]);
         assert_eq!(search.selected_index(), Some(3));
+    }
+
+    #[test]
+    fn history_navigation_and_last_word_accept_minimal_editing_hooks_only() {
+        struct OnlyEditingHooks(Vec<String>);
+
+        impl EditingHooks for OnlyEditingHooks {
+            fn check(&mut self, _source: &str) -> crate::editor::Validation {
+                crate::editor::Validation::Complete
+            }
+
+            fn history(&mut self) -> Vec<String> {
+                self.0.clone()
+            }
+        }
+
+        let mut hooks = OnlyEditingHooks(vec!["echo first".into(), "printf second".into()]);
+        let mut state = State::new(Keymap::Emacs);
+        let mut history = History::default();
+
+        history.move_to(&mut state, true, &mut hooks);
+        assert_eq!(state.source(), "printf second");
+        history.move_to(&mut state, true, &mut hooks);
+        assert_eq!(state.source(), "echo first");
+        history.move_to(&mut state, false, &mut hooks);
+        assert_eq!(state.source(), "printf second");
+
+        let mut word_state = State::new(Keymap::Emacs);
+        let mut word_history = History::default();
+        word_history.insert_last_word(&mut word_state, &mut hooks);
+        assert_eq!(word_state.source(), "second");
+        word_history.insert_last_word(&mut word_state, &mut hooks);
+        assert_eq!(word_state.source(), "first");
     }
 }
