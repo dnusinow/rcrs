@@ -117,7 +117,8 @@ help.
   or an empty array if it is already formatted or cannot be parsed.
 - Use UTF-16 positions for the initial LSP adapter. Translate them to
   zero-based, half-open byte ranges at the library boundary. Test conversions
-  around non-BMP characters, combining characters, and CRLF. Reject source
+  around non-BMP characters, combining characters, and CR, LF, and CRLF
+  line endings. Reject source
   that cannot be represented as LSP text instead of returning misleading
   positions. The parser and `--check` continue accepting Unix source bytes.
 - Use the selected dialect and native or classic mode throughout a request.

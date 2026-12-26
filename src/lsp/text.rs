@@ -21,37 +21,40 @@ pub(super) struct TextEdit {
     new_text: String,
 }
 
-pub(super) struct Lines(Vec<usize>);
+pub(super) struct Lines(Vec<Range<usize>>);
 
 impl Lines {
     pub fn new(text: &str) -> Self {
-        Self(
-            std::iter::once(0)
-                .chain(text.match_indices('\n').map(|(index, _)| index + 1))
-                .collect(),
-        )
+        let mut endings = text.match_indices(['\r', '\n']).peekable();
+        let mut lines = Vec::new();
+        let mut start = 0;
+        while let Some((end, ending)) = endings.next() {
+            lines.push(start..end);
+            start = end + 1;
+            if ending == "\r"
+                && endings
+                    .next_if(|&(next, ending)| next == start && ending == "\n")
+                    .is_some()
+            {
+                start += 1;
+            }
+        }
+        lines.push(start..text.len());
+        Self(lines)
     }
 
     pub fn offset(&self, text: &str, position: Position) -> Option<usize> {
-        let start = *self.0.get(position.line)?;
-        let end = self
-            .0
-            .get(position.line + 1)
-            .copied()
-            .map_or(text.len(), |next| next - 1);
-        let line = text
-            .get(start..end)?
-            .strip_suffix('\r')
-            .unwrap_or(&text[start..end]);
+        let span = self.0.get(position.line)?;
+        let line = text.get(span.clone())?;
         let mut remaining = position.character;
         for (byte, ch) in line.char_indices() {
             if remaining == 0 {
-                return Some(start + byte);
+                return Some(span.start + byte);
             }
             remaining = remaining.checked_sub(ch.len_utf16())?;
         }
         // LSP positions beyond the line length map to the end of the line.
-        Some(start + line.len())
+        Some(span.end)
     }
 
     fn position(&self, text: &str, byte: usize, round_up: bool) -> Position {
@@ -63,13 +66,9 @@ impl Lines {
                 byte -= 1;
             }
         }
-        let line = self.0.partition_point(|&start| start <= byte) - 1;
-        let prefix = &text[self.0[line]..byte];
-        let character = prefix
-            .strip_suffix('\r')
-            .unwrap_or(prefix)
-            .encode_utf16()
-            .count();
+        let line = self.0.partition_point(|span| span.start <= byte) - 1;
+        let span = &self.0[line];
+        let character = text[span.start..byte.min(span.end)].encode_utf16().count();
         Position { line, character }
     }
 

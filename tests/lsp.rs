@@ -112,12 +112,17 @@ fn at(uri: &str, line: u32, character: u32) -> Value {
 fn byte_offset(text: &str, position: &Value) -> usize {
     let line = position["line"].as_u64().unwrap() as usize;
     let column = position["character"].as_u64().unwrap() as usize;
-    let start = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(byte, _)| byte + 1))
-        .nth(line)
-        .unwrap();
-    let content = text[start..].split('\n').next().unwrap();
-    let content = content.strip_suffix('\r').unwrap_or(content);
+    let mut start = 0;
+    for _ in 0..line {
+        let end = start + text[start..].find(['\r', '\n']).unwrap();
+        start = end
+            + if text[end..].starts_with("\r\n") {
+                2
+            } else {
+                1
+            };
+    }
+    let content = text[start..].split(['\r', '\n']).next().unwrap();
     let mut utf16 = 0;
     for (offset, ch) in content.char_indices() {
         if utf16 == column {
@@ -186,6 +191,24 @@ fn formats_unsaved_buffers_with_utf16_edits() {
             .is_empty()
     );
     assert_eq!(client.request("textDocument/formatting", params), json!([]));
+    client.stop();
+}
+
+#[test]
+fn formats_edits_after_a_lone_carriage_return() {
+    use rcrs::core::{Dialect, source_format::format_source};
+
+    let mut client = Client::spawn(json!({"capabilities":{}}));
+    let uri = "file:///lone-cr.rc";
+    let source = "echo a\rb   c\n";
+    client.open(uri, source);
+    client.diagnostics();
+    let result = client.request(
+        "textDocument/formatting",
+        json!({"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}}),
+    );
+    let expected = format_source(source.as_bytes(), Dialect::Plan9Port, true).unwrap();
+    assert_eq!(apply_text_edits(source, &result).as_bytes(), expected.bytes);
     client.stop();
 }
 
