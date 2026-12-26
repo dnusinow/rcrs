@@ -1,0 +1,1 @@
+fn f { value='a b' echo   $value; value=lam{ echo ok }; name=x { echo hi } }

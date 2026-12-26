@@ -1,0 +1,1 @@
+fn f { echo   first; echo second; }
