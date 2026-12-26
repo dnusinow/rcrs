@@ -5,6 +5,7 @@ mod keymap;
 mod picker;
 mod preferences;
 mod preferences_browser;
+mod prompt_host;
 mod prompt_program;
 mod starship;
 mod terminal_integration;
@@ -15,6 +16,7 @@ use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
 use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
 use self::preferences::Preferences;
+use self::prompt_host::PromptHost;
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
 use self::terminal_policy::{ResolvedColors, TerminalCapabilities};
@@ -24,15 +26,14 @@ use rcrs::core::{self, Argument, Dialect, PinnedFunction, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
     BindingMap, BindingRun, Bindings, CategorizedCompletion, Editor, EditorAction, Highlight,
-    Hooks, Keymap, Mode, Outcome, PickerKind, Prompt, Validation, render_prompt, terminal_viewport,
+    Hooks, Keymap, Mode, Outcome, PickerKind, Prompt, Validation, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{
-    ColorCapability, EditorMode, FunctionRequest, PromptContext, Slot, Theme, ThemeAction,
-    ThemeManager, ansi, display_text, git_branch,
+    EditorMode, FunctionRequest, PromptContext, Slot, ThemeAction, ThemeManager, ansi, git_branch,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -324,7 +325,7 @@ impl Session {
                 Ok(ThemeAction::Preview(name)) => {
                     let theme = registry.borrow().get(&name).cloned();
                     match theme {
-                        Some(theme) => preview_theme(
+                        Some(theme) => prompt_host::preview_theme(
                             shell,
                             &name,
                             &theme,
@@ -844,12 +845,10 @@ struct EditSession<'a> {
     context: PromptContext,
     semantic_prompt: bool,
     status_words: Vec<OsString>,
-    captures: HashMap<FunctionRequest, Capture>,
+    prompt_host: PromptHost,
     picker_capture: Option<(Capture, Range<usize>)>,
     menu_callback: Option<MenuCallback>,
     menu_functions: Option<MenuFunctions>,
-    results: HashMap<FunctionRequest, Vec<u8>>,
-    program: Evaluation,
     appearance: Appearance,
     viewport: (usize, usize),
     preference_notice: Option<String>,
@@ -875,12 +874,10 @@ impl<'a> EditSession<'a> {
             context,
             semantic_prompt: false,
             status_words,
-            captures: HashMap::new(),
+            prompt_host: PromptHost::default(),
             picker_capture: None,
             menu_callback: None,
             menu_functions: None,
-            results: HashMap::new(),
-            program: Evaluation::default(),
             appearance,
             viewport: (80, 24),
             preference_notice: None,
@@ -888,8 +885,7 @@ impl<'a> EditSession<'a> {
     }
 
     fn refresh_directory(&mut self) -> io::Result<()> {
-        self.prompt_open(false);
-        self.program = Evaluation::default();
+        self.prompt_host.reset();
         self.context = prompt_context(
             self.shell,
             self.context.status,
@@ -917,42 +913,8 @@ impl<'a> EditSession<'a> {
         {
             self.preference_notice = Some(format!("history: {error}"));
         }
-        self.program = Evaluation::default();
-        self.captures.clear();
-        self.results.clear();
+        self.prompt_host.reset();
         self.context.git = git_branch(&self.context.cwd);
-    }
-
-    fn render(&mut self, slot: Slot) -> String {
-        let theme = self.session.themes.borrow().active().clone();
-        for request in theme.requests(slot, &self.context) {
-            if !self.results.contains_key(&request) && !self.captures.contains_key(&request) {
-                match Capture::start(
-                    self.shell,
-                    &request,
-                    self.context.status,
-                    &self.status_words,
-                ) {
-                    Ok(capture) => {
-                        self.captures.insert(request, capture);
-                    }
-                    Err(_) => {
-                        self.results.insert(request, Vec::new());
-                    }
-                }
-            }
-        }
-        self.captures.retain(|request, capture| {
-            if let Some(output) = capture.poll() {
-                self.results
-                    .insert(request.clone(), output.unwrap_or_default());
-                false
-            } else {
-                true
-            }
-        });
-        let runs = theme.render(slot, &self.context, &self.results);
-        ansi(&runs, self.appearance.color, self.appearance.no_color)
     }
 }
 
@@ -1226,9 +1188,7 @@ impl Hooks for EditSession<'_> {
     fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {
         self.editing_map(map);
         self.cancel_completion();
-        self.captures.clear();
-        self.results.clear();
-        self.program = Evaluation::default();
+        self.prompt_host.reset();
         if self.semantic_prompt {
             self.terminal.command_start(&mut io::stderr().lock())?;
         }
@@ -1381,18 +1341,14 @@ impl Hooks for EditSession<'_> {
     }
 
     fn redraw_primary(&mut self) -> Option<(String, String)> {
-        if !self.shell.structured_data()
-            || self
-                .session
-                .themes
-                .borrow()
-                .active()
-                .prompt_function()
-                .is_none()
-        {
-            return None;
-        }
-        Some((self.render(Slot::Primary), self.render(Slot::Right)))
+        let theme = self.session.themes.borrow().active().clone();
+        self.prompt_host.redraw_primary(
+            self.shell,
+            &theme,
+            &self.context,
+            &self.status_words,
+            self.appearance,
+        )
     }
     fn semantic_prompt(&self) -> bool {
         self.semantic_prompt
@@ -1416,8 +1372,7 @@ impl Hooks for EditSession<'_> {
     }
 
     fn prompt_open(&mut self, _continuation: bool) {
-        self.captures.clear();
-        self.results.clear();
+        self.prompt_host.clear_captures();
     }
 
     fn history(&mut self) -> Vec<String> {
@@ -1752,124 +1707,16 @@ impl Hooks for EditSession<'_> {
             Mode::ViNormal => Some(EditorMode::Normal),
         };
         let theme = self.session.themes.borrow().active().clone();
-        self.program.refresh(
+        self.prompt_host.prompt(
             self.shell,
             &theme,
-            PromptInput {
-                context: &self.context,
-                status_words: &self.status_words,
-                appearance: self.appearance,
-                viewport: self.viewport,
-                preview: false,
-            },
-        );
-        if continuation {
-            let left = self.render(Slot::Continuation);
-            self.appearance
-                .prompt(self.program.result.as_ref(), left, String::new())
-        } else {
-            let left = self.render(Slot::Primary);
-            let right = self.render(Slot::Right);
-            self.appearance
-                .prompt(self.program.result.as_ref(), left, right)
-        }
+            continuation,
+            &self.context,
+            &self.status_words,
+            self.appearance,
+            self.viewport,
+        )
     }
-}
-
-fn preview_theme(
-    shell: &mut Shell,
-    name: &str,
-    theme: &Theme,
-    duration: Option<Duration>,
-    color: ColorCapability,
-    no_color: bool,
-) -> i32 {
-    let mut context = prompt_context(shell, shell.status(), duration);
-    context.mode = configured_editor_mode(shell);
-    let viewport = terminal_viewport();
-    let appearance = Appearance::new(shell, color, no_color);
-    let status_words = shell.variable(b"status").unwrap_or_default();
-    let input = || PromptInput {
-        context: &context,
-        status_words: &status_words,
-        appearance,
-        viewport,
-        preview: true,
-    };
-    let mut program = Evaluation::default();
-    program.refresh(shell, theme, input());
-    while program.pending() {
-        std::thread::sleep(Duration::from_millis(5));
-        program.refresh(shell, theme, input());
-    }
-    let mut failed = false;
-    if let Some(error) = &program.error {
-        eprintln!("theme: {name}: {}", display_text(error.as_bytes()));
-        failed = true;
-    }
-
-    let slots = [
-        ("primary", Slot::Primary),
-        ("continuation", Slot::Continuation),
-        ("right", Slot::Right),
-    ];
-    let result = program.result.as_ref();
-    let fallback_slots = slots
-        .iter()
-        .map(|&(_, slot)| slot)
-        .filter(|&slot| !result.is_some_and(|value| value.overrides(slot)))
-        .collect::<Vec<_>>();
-    let requests: HashSet<_> = fallback_slots
-        .into_iter()
-        .flat_map(|slot| theme.requests(slot, &context))
-        .collect();
-    let mut captures = HashMap::new();
-    let mut results = HashMap::new();
-    for request in requests {
-        match Capture::start(shell, &request, context.status, &status_words) {
-            Ok(capture) => {
-                captures.insert(request, capture);
-            }
-            Err(error) => {
-                eprintln!("theme: {:?}: {error}", request.name);
-                failed = true;
-            }
-        }
-    }
-    while !captures.is_empty() {
-        captures.retain(|request, capture| match capture.poll() {
-            Some(Ok(output)) => {
-                results.insert(request.clone(), output);
-                false
-            }
-            Some(Err(error)) => {
-                eprintln!("theme: {:?}: {error}", request.name);
-                failed = true;
-                false
-            }
-            None => true,
-        });
-        if !captures.is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    let fallback = |slot| ansi(&theme.render(slot, &context, &results), color, no_color);
-    if result.is_some() {
-        let prompt = appearance.prompt(result, fallback(Slot::Primary), fallback(Slot::Right));
-        println!("primary: {}", render_prompt(&prompt, viewport.0).join("\n"));
-        println!(
-            "continuation: {}",
-            appearance
-                .slot(result, Slot::Continuation)
-                .unwrap_or_else(|| fallback(Slot::Continuation))
-        );
-    } else {
-        for (label, slot) in slots {
-            println!("{label}: {}", fallback(slot));
-        }
-    }
-    i32::from(failed)
 }
 
 fn configured_editor_mode(shell: &Shell) -> Option<EditorMode> {
