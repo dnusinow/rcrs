@@ -357,6 +357,7 @@ fn wraps_a_long_pipeline_before_a_multiline_stage() {
 
 #[test]
 fn normalizes_collection_punctuation_across_bare_newlines() {
+    assert_stable_layout(b"echo {{\n:\n}}\n", b"echo {{\n    :\n}}\n");
     assert_stable_layout(b"echo {{a\n,b}}\n", b"echo {{\n    a,\n    b\n}}\n");
     assert_stable_layout(
         b"echo {{a\n:\nb,c:d}}\n",
