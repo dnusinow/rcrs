@@ -18,7 +18,7 @@ use std::process::ExitCode;
 const USAGE: &str =
     "Usage: rcrs [--dialect=plan9port|rakitzis] [--rc-compat] [--clean] [-eIilnpsvx] [-c COMMAND | SCRIPT] [ARG ...]
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --check FILE
-       rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --format [--check | --diff] [--] FILE ...
+       rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --format [--check | --diff | --write] [--] FILE ...
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --analyze FILE
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
        rcrs --tutorial [beginner | experienced]

@@ -1,16 +1,19 @@
 use rcrs::core::Dialect;
 use rcrs::core::source_format::{Formatted, format_source};
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Print,
     Check,
     Diff,
+    Write,
 }
 
 pub(crate) fn run(
@@ -47,14 +50,14 @@ fn arguments(args: &[OsString]) -> Result<(Mode, &[OsString]), String> {
                 break;
             }
             b"-" => break,
-            b"--check" | b"--diff" => {
+            flag @ (b"--check" | b"--diff" | b"--write") => {
                 if mode != Mode::Print {
                     return Err("--format accepts only one output mode".into());
                 }
-                mode = if arg == "--check" {
-                    Mode::Check
-                } else {
-                    Mode::Diff
+                mode = match flag {
+                    b"--check" => Mode::Check,
+                    b"--diff" => Mode::Diff,
+                    _ => Mode::Write,
                 };
                 paths = rest;
             }
@@ -70,6 +73,9 @@ fn arguments(args: &[OsString]) -> Result<(Mode, &[OsString]), String> {
         } else {
             "--format requires at least one input".into()
         });
+    }
+    if mode == Mode::Write && paths.iter().any(|path| path == "-") {
+        return Err("--format --write requires file paths and cannot read from stdin".into());
     }
     if paths.len() > 1 && paths.iter().any(|path| path == "-") {
         return Err("--format requires a single input when reading from stdin".into());
@@ -94,6 +100,17 @@ fn format_input(
     structured_data: bool,
     out: &mut impl Write,
 ) -> Result<bool, String> {
+    if mode == Mode::Write {
+        let path = Path::new(path);
+        let (source, metadata) = read_write_target(path).map_err(|error| error.to_string())?;
+        let formatted =
+            format_source(&source, dialect, structured_data).map_err(|error| error.to_string())?;
+        if formatted.bytes != source {
+            replace_source(path, &metadata, &source, &formatted.bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(false);
+    }
     let source = if path == "-" {
         super::stdin_source()
     } else {
@@ -110,9 +127,94 @@ fn format_input(
             .and_then(|()| out.write_all(b"\n")),
         Mode::Diff if changed => unified_diff(out, path.as_bytes(), &source, &formatted),
         Mode::Check | Mode::Diff => Ok(()),
+        Mode::Write => unreachable!(),
     }
     .map_err(|error| format!("stdout: {error}"))?;
     Ok(changed && mode != Mode::Print)
+}
+
+fn read_write_target(path: &Path) -> io::Result<(Vec<u8>, Metadata)> {
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file() {
+        return Err(io::Error::other(
+            "--write requires a regular file (symbolic links are refused)",
+        ));
+    }
+    if before.nlink() != 1 {
+        return Err(io::Error::other(
+            "--write refuses files with multiple hard links",
+        ));
+    }
+
+    // A raced replacement with a symlink or FIFO must neither redirect
+    // the read nor block it before we can validate the opened file.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    check_target(&before, &file.metadata()?)?;
+    let mut source = Vec::new();
+    file.read_to_end(&mut source)?;
+    check_target(&before, &fs::symlink_metadata(path)?)?;
+    Ok((source, before))
+}
+
+fn check_target(before: &Metadata, current: &Metadata) -> io::Result<()> {
+    if current.is_file()
+        && current.nlink() == 1
+        && current.dev() == before.dev()
+        && current.ino() == before.ino()
+        && current.mode() == before.mode()
+        && current.len() == before.len()
+        && (current.mtime(), current.mtime_nsec()) == (before.mtime(), before.mtime_nsec())
+        && (current.ctime(), current.ctime_nsec()) == (before.ctime(), before.ctime_nsec())
+    {
+        return Ok(());
+    }
+    Err(target_changed())
+}
+
+fn target_changed() -> io::Error {
+    io::Error::other("file changed during formatting")
+}
+
+fn replace_source(path: &Path, before: &Metadata, source: &[u8], updated: &[u8]) -> io::Result<()> {
+    let parent = path.parent().expect("a regular file has a parent");
+    let mut attempt = 0;
+    let (temporary, mut file) = loop {
+        let temporary = parent.join(format!(".rcrs-format-{}-{attempt}", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(error) => return Err(error),
+        }
+    };
+
+    let result = (|| {
+        file.write_all(updated)?;
+        file.set_permissions(before.permissions())?;
+        file.sync_all()?;
+        drop(file);
+
+        check_target(before, &fs::symlink_metadata(path)?)?;
+        let (current_bytes, current_metadata) = read_write_target(path)?;
+        if current_bytes != source {
+            return Err(target_changed());
+        }
+        check_target(before, &current_metadata)?;
+        // Unix rename is atomic, but another writer can still change the
+        // destination between the final check and replacement.
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 struct Change {
@@ -268,4 +370,48 @@ fn write_lines(out: &mut impl Write, prefix: u8, lines: &[&[u8]]) -> io::Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_destinations_survive_and_discard_staged_output() {
+        let dir = std::env::temp_dir().join(format!("rcrs-format-writer-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("source");
+        let replacement = dir.join("replacement");
+        let original = b"echo   original
+";
+        for replace_inode in [false, true] {
+            fs::write(&path, original).unwrap();
+            let (source, metadata) = read_write_target(&path).unwrap();
+            let intervening_bytes = if replace_inode {
+                // Preserve bytes and mode, so detection depends on the identity.
+                fs::write(&replacement, original).unwrap();
+                fs::set_permissions(&replacement, metadata.permissions()).unwrap();
+                fs::rename(&replacement, &path).unwrap();
+                original.as_slice()
+            } else {
+                let edited = b"echo intervening edit
+";
+                fs::write(&path, edited).unwrap();
+                edited.as_slice()
+            };
+
+            let error = replace_source(
+                &path,
+                &metadata,
+                &source,
+                b"echo original
+",
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "file changed during formatting");
+            assert_eq!(fs::read(&path).unwrap(), intervening_bytes);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
