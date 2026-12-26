@@ -112,6 +112,48 @@ pub(super) struct Checkpoint {
 }
 
 impl Capture {
+    pub fn attach_stage_redirects(&mut self, start: usize, first_word: usize) {
+        let Some(parts) = self.simple_commands.iter_mut().rev().find(|parts| {
+            parts
+                .iter()
+                .find(|part| part.kind == PartKind::Word)
+                .is_some_and(|part| part.span.start == first_word)
+        }) else {
+            return;
+        };
+        let previous_start = parts[0].span.start;
+        let mut end = previous_start;
+        let mut leading = Vec::new();
+        // A redirect operand can contain redirects of its own. The enclosing
+        // redirect was recorded after those nested spans, so walk backwards
+        // and skip spans inside each redirect already selected.
+        for span in self
+            .redirects
+            .iter()
+            .rev()
+            .take_while(|span| span.end > start)
+        {
+            if span.start >= start && span.end <= end {
+                end = span.start;
+                leading.push(SimplePart {
+                    kind: PartKind::Redirect,
+                    span: span.clone(),
+                });
+            }
+        }
+        parts.splice(..0, leading.into_iter().rev());
+        for stage in self
+            .stages
+            .iter_mut()
+            .rev()
+            .take_while(|stage| stage.operator.start >= start)
+        {
+            if stage.left.start == previous_start {
+                stage.left.start = start;
+            }
+        }
+    }
+
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             groups: self.groups.len(),
@@ -272,6 +314,44 @@ mod tests {
         assert_eq!(parsed.groups[0].kind, GroupKind::Lambda);
         assert_eq!(parsed.redirects.len(), 1);
         assert_eq!(parsed.statements.len(), 2);
+    }
+
+    #[test]
+    fn records_leading_and_interleaved_redirects_on_both_data_stages() {
+        let source = b"<in cat >out extra |> <filter grep >log word";
+        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        assert_eq!(
+            &source[parsed.stages[0].left.clone()],
+            b"<in cat >out extra"
+        );
+        assert_eq!(
+            &source[parsed.stages[0].right.clone()],
+            b"<filter grep >log word"
+        );
+        let parts = |stage: usize| {
+            parsed.simple_commands[stage]
+                .iter()
+                .map(|part| (part.kind, &source[part.span.clone()]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parts(0),
+            [
+                (PartKind::Redirect, b"<in".as_slice()),
+                (PartKind::Word, b"cat"),
+                (PartKind::Redirect, b">out"),
+                (PartKind::Word, b"extra"),
+            ]
+        );
+        assert_eq!(
+            parts(1),
+            [
+                (PartKind::Redirect, b"<filter".as_slice()),
+                (PartKind::Word, b"grep"),
+                (PartKind::Redirect, b">log"),
+                (PartKind::Word, b"word"),
+            ]
+        );
     }
 
     #[test]
