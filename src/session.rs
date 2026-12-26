@@ -21,7 +21,7 @@ use self::completion_host::CompletionHost;
 use self::completion_worker::CompletionWorker;
 use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
 use self::menu_host::MenuHost;
-use self::preferences::Preferences;
+use self::preferences::{PreferenceEffects, PreferenceError, Preferences};
 use self::prompt_host::PromptHost;
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
@@ -222,7 +222,11 @@ impl Session {
         }
     }
 
-    fn refresh_preferences(&self, shell: &mut Shell, force: bool) -> Result<bool, String> {
+    fn refresh_preferences(
+        &self,
+        shell: &mut Shell,
+        force: bool,
+    ) -> Result<PreferenceEffects, PreferenceError> {
         if let Some(prefs) = self.preferences.borrow_mut().as_mut() {
             prefs.refresh(
                 shell,
@@ -231,7 +235,7 @@ impl Session {
                 force,
             )
         } else {
-            Ok(false)
+            Ok(PreferenceEffects::NONE)
         }
     }
 
@@ -651,23 +655,26 @@ impl<'a> EditSession<'a> {
         Ok(())
     }
 
-    fn reconfigure_preferences(&mut self) {
-        let prompt = prompt_words(self.shell);
-        self.context.primary = prompt.first().cloned().unwrap_or_default();
-        self.context.continuation = prompt.get(1).cloned().unwrap_or_default();
-        self.context.home = self
-            .shell
-            .variable(b"home")
-            .and_then(|words| words.into_iter().next())
-            .map(PathBuf::from);
-        self.appearance = self.session.appearance(self.shell);
-        if self.history_active
+    fn reconfigure_preferences(&mut self, effects: PreferenceEffects) {
+        if effects.prompt || effects.environment {
+            let prompt = prompt_words(self.shell);
+            self.context.primary = prompt.first().cloned().unwrap_or_default();
+            self.context.continuation = prompt.get(1).cloned().unwrap_or_default();
+            self.context.home = self
+                .shell
+                .variable(b"home")
+                .and_then(|words| words.into_iter().next())
+                .map(PathBuf::from);
+            self.appearance = self.session.appearance(self.shell);
+            self.prompt_host.reset();
+            self.context.git = git_branch(&self.context.cwd);
+        }
+        if effects.history
+            && self.history_active
             && let Err(error) = self.session.configure_history(self.shell, self.history)
         {
             self.preference_notice = Some(format!("history: {error}"));
         }
-        self.prompt_host.reset();
-        self.context.git = git_branch(&self.context.cwd);
     }
 }
 
@@ -701,44 +708,21 @@ impl EditSession<'_> {
 
 impl SessionHooks for EditSession<'_> {
     fn refresh_preferences(&mut self) -> bool {
-        let completion_modes = |session: &Session| {
-            let registry = session.completions.borrow();
-            (
-                registry.smart_matching(),
-                registry.mixed_option_prefixes(),
-                registry.trusted_directories().to_vec(),
-            )
-        };
-        let before_modes = completion_modes(self.session);
-        let before_keymap = self.active_keymap();
-        let before_routes = self.session.menus.borrow().route_generation();
-        let before_bindings = self.session.keys.bindings.borrow().generation();
-        let before_provider = self.shell.variable(b"rcrs_picker_provider");
-        let environment = |session: &Session| {
-            session
-                .preferences
-                .borrow()
-                .as_ref()
-                .map(Preferences::environment_generation)
-        };
-        let before_environment = environment(self.session);
         match self.session.refresh_preferences(self.shell, false) {
-            Ok(changed) => {
-                if changed {
-                    self.reconfigure_preferences();
+            Ok(effects) => {
+                if effects.any() {
+                    self.reconfigure_preferences(effects);
                 }
+                effects.resets_editor_overlays()
             }
             Err(error) => {
-                self.preference_notice = Some(format!("config: {error}"));
-                self.reconfigure_preferences();
+                self.preference_notice = Some(format!("config: {}", error.message));
+                if error.effects.any() {
+                    self.reconfigure_preferences(error.effects);
+                }
+                error.effects.resets_editor_overlays()
             }
         }
-        before_modes != completion_modes(self.session)
-            || before_keymap != self.active_keymap()
-            || before_routes != self.session.menus.borrow().route_generation()
-            || before_bindings != self.session.keys.bindings.borrow().generation()
-            || before_provider != self.shell.variable(b"rcrs_picker_provider")
-            || before_environment != environment(self.session)
     }
 
     fn active_keymap(&self) -> Option<Keymap> {
@@ -775,9 +759,7 @@ impl SessionHooks for EditSession<'_> {
         }
         self.cancel_completion();
         self.close_menu();
-        let result = preferences_browser::browse(self, None);
-        self.reconfigure_preferences();
-        result
+        preferences_browser::browse(self, None)
     }
 
     fn navigate_directory(&mut self, older: bool) -> io::Result<bool> {

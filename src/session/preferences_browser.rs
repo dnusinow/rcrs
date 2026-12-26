@@ -86,18 +86,32 @@ impl PreferencesHooks for Adapter<'_, '_> {
                 &mut session.completions.borrow_mut(),
                 change,
             );
-        // A competing save can arrive after our last polling tick. Reload
-        // immediately so the browser can present the latest conflicting value.
-        if result.is_err() {
-            let _ = session.refresh_preferences(self.edit.shell, true);
+        match result {
+            Ok(effects) => {
+                if effects.any() {
+                    self.edit.reconfigure_preferences(effects);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                // A competing save can arrive after our last polling tick. Reload
+                // immediately so the browser can present the latest conflicting value.
+                let mut effects = error.effects;
+                match session.refresh_preferences(self.edit.shell, true) {
+                    Ok(reload) => effects |= reload,
+                    Err(reload_err) => effects |= reload_err.effects,
+                }
+                if effects.any() {
+                    self.edit.reconfigure_preferences(effects);
+                }
+                Err(error.message)
+            }
         }
-        self.edit.reconfigure_preferences();
-        result
     }
 
     fn ensure_entry(&mut self, id: &str) -> Result<PreferenceRow, String> {
         let session = self.edit.session;
-        session
+        let (row, effects) = session
             .preferences
             .borrow_mut()
             .as_mut()
@@ -107,7 +121,11 @@ impl PreferencesHooks for Adapter<'_, '_> {
                 self.edit.shell,
                 &session.themes.borrow(),
                 &session.completions.borrow(),
-            )
+            )?;
+        if effects.any() {
+            self.edit.reconfigure_preferences(effects);
+        }
+        Ok(row)
     }
 
     fn persistent(&self) -> bool {
@@ -312,15 +330,20 @@ impl PreferencesHooks for Adapter<'_, '_> {
             .and_then(|prefs| prefs.path().map(ToOwned::to_owned))
             .ok_or_else(|| io::Error::other("no active configuration file"))?;
         super::buffer_editor::edit_file(self.edit.shell, &path, 1, 1)?;
-        if self
-            .edit
-            .session
-            .refresh_preferences(self.edit.shell, true)
-            .map_err(io::Error::other)?
-        {
-            self.edit.reconfigure_preferences();
+        match self.edit.session.refresh_preferences(self.edit.shell, true) {
+            Ok(effects) => {
+                if effects.any() {
+                    self.edit.reconfigure_preferences(effects);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if error.effects.any() {
+                    self.edit.reconfigure_preferences(error.effects);
+                }
+                Err(io::Error::other(error.message))
+            }
         }
-        Ok(())
     }
 
     fn show_documentation(&mut self, id: &str) -> io::Result<()> {

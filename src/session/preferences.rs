@@ -15,12 +15,89 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
+use std::ops::{BitOr, BitOrAssign};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct PreferenceEffects {
+    pub(super) prompt: bool,
+    pub(super) keymap: bool,
+    pub(super) bindings: bool,
+    pub(super) completion: bool,
+    pub(super) menus: bool,
+    pub(super) environment: bool,
+    pub(super) history: bool,
+    pub(super) editor: bool,
+}
+
+impl PreferenceEffects {
+    pub(super) const NONE: Self = Self {
+        prompt: false,
+        keymap: false,
+        bindings: false,
+        completion: false,
+        menus: false,
+        environment: false,
+        history: false,
+        editor: false,
+    };
+
+    pub(super) fn any(self) -> bool {
+        self != Self::NONE
+    }
+
+    /// Domains whose changes invalidate active completion/menu/binding/keymap overlays.
+    pub(super) fn resets_editor_overlays(self) -> bool {
+        self.completion || self.keymap || self.menus || self.bindings || self.environment
+    }
+}
+
+impl BitOr for PreferenceEffects {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self {
+            prompt: self.prompt || rhs.prompt,
+            keymap: self.keymap || rhs.keymap,
+            bindings: self.bindings || rhs.bindings,
+            completion: self.completion || rhs.completion,
+            menus: self.menus || rhs.menus,
+            environment: self.environment || rhs.environment,
+            history: self.history || rhs.history,
+            editor: self.editor || rhs.editor,
+        }
+    }
+}
+
+impl BitOrAssign for PreferenceEffects {
+    fn bitor_assign(&mut self, rhs: Self) {
+        *self = *self | rhs;
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PreferenceError {
+    pub(super) message: String,
+    pub(super) effects: PreferenceEffects,
+}
+
+impl fmt::Display for PreferenceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<PreferenceError> for String {
+    fn from(error: PreferenceError) -> Self {
+        error.message
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Kind<'a> {
@@ -860,6 +937,72 @@ impl Setting<'_> {
         }
     }
 
+    fn effects(&self) -> PreferenceEffects {
+        match self.kind {
+            Kind::Theme | Kind::WordList => PreferenceEffects {
+                prompt: true,
+                ..PreferenceEffects::NONE
+            },
+            Kind::Enum(_) => match self.id {
+                "appearance.glyphs" | "appearance.color" | "system.terminal-integration" => {
+                    PreferenceEffects {
+                        prompt: true,
+                        ..PreferenceEffects::NONE
+                    }
+                }
+                "editor.keymap" => PreferenceEffects {
+                    keymap: true,
+                    prompt: true,
+                    ..PreferenceEffects::NONE
+                },
+                "completion.matching" | "completion.option-prefix" => PreferenceEffects {
+                    completion: true,
+                    ..PreferenceEffects::NONE
+                },
+                _ => PreferenceEffects {
+                    editor: true,
+                    ..PreferenceEffects::NONE
+                },
+            },
+            Kind::Binding(_, _) => PreferenceEffects {
+                bindings: true,
+                ..PreferenceEffects::NONE
+            },
+            Kind::TrustedDirectories => PreferenceEffects {
+                completion: true,
+                ..PreferenceEffects::NONE
+            },
+            Kind::Route(_) | Kind::PickerProvider => PreferenceEffects {
+                menus: true,
+                ..PreferenceEffects::NONE
+            },
+            Kind::EnvironmentWords | Kind::DelimitedEnvironment => PreferenceEffects {
+                environment: true,
+                ..PreferenceEffects::NONE
+            },
+            Kind::HistoryCapacity | Kind::HistoryRetention => PreferenceEffects {
+                history: true,
+                ..PreferenceEffects::NONE
+            },
+            Kind::Bool => match self.id {
+                "history.private" | "history.persistence" => PreferenceEffects {
+                    history: true,
+                    ..PreferenceEffects::NONE
+                },
+                _ => PreferenceEffects {
+                    editor: true,
+                    ..PreferenceEffects::NONE
+                },
+            },
+            Kind::PositiveInteger | Kind::ExternalEditor | Kind::Abbreviation(_) => {
+                PreferenceEffects {
+                    editor: true,
+                    ..PreferenceEffects::NONE
+                }
+            }
+        }
+    }
+
     fn word_list(&self) -> bool {
         matches!(
             self.kind,
@@ -1569,7 +1712,6 @@ pub(super) struct Preferences {
     retention_error: Option<String>,
     retry_history: bool,
     capabilities: TerminalCapabilities,
-    environment_generation: u64,
 }
 
 impl Preferences {
@@ -1639,10 +1781,6 @@ impl Preferences {
         self.last_check = None;
     }
 
-    pub(super) fn environment_generation(&self) -> u64 {
-        self.environment_generation
-    }
-
     pub(super) fn initialize(
         path: Option<PathBuf>,
         shell: &mut Shell,
@@ -1668,7 +1806,6 @@ impl Preferences {
             retention_error: None,
             retry_history: false,
             capabilities: TerminalCapabilities::detect(false),
-            environment_generation: 0,
         };
         if let Err(error) = instance.keys.sync_legacy(shell) {
             eprintln!("config: {error}");
@@ -1883,7 +2020,7 @@ impl Preferences {
         shell: &mut Shell,
         themes: &ThemeManager,
         completions: &Registry,
-    ) -> Result<PreferenceRow, String> {
+    ) -> Result<(PreferenceRow, PreferenceEffects), String> {
         let canonical;
         let id = if let Some(rest) = id.strip_prefix(BINDING_PREFIX) {
             let (map, keys) = rest.split_once('.').ok_or("expected binding.MAP.KEYS")?;
@@ -1897,16 +2034,17 @@ impl Preferences {
             id
         };
         let preference = setting(id)?;
-        self.observe_direct(shell, themes, completions);
+        let effects = self.observe_direct(shell, themes, completions);
         Self::ensure_dynamic(&mut self.states, preference.id);
-        Ok(self.row(
+        let row = self.row(
             &preference,
             shell,
             themes,
             completions,
             &self.menus.borrow(),
             &self.keys.bindings.borrow(),
-        ))
+        );
+        Ok((row, effects))
     }
 
     fn observe_direct(
@@ -1914,9 +2052,14 @@ impl Preferences {
         shell: &Shell,
         themes: &ThemeManager,
         completions: &Registry,
-    ) -> bool {
+    ) -> PreferenceEffects {
+        let mut effects = PreferenceEffects::NONE;
+        let before_bindings = self.keys.bindings.borrow().generation();
         if let Err(error) = self.keys.sync_legacy(shell) {
             eprintln!("config: {error}");
+        }
+        if self.keys.bindings.borrow().generation() != before_bindings {
+            effects.bindings = true;
         }
         let dynamic_ids = self
             .menus
@@ -1930,8 +2073,6 @@ impl Preferences {
         }
         let menus = &*self.menus.borrow();
         let bindings = &*self.keys.bindings.borrow();
-        let mut changed = false;
-        let mut environment_changed = false;
         for (id, state) in &mut self.states {
             let setting = setting(id).expect("registered preference");
             if setting.session_policy() {
@@ -1942,14 +2083,10 @@ impl Preferences {
                 state.last = value.clone();
                 state.local = Some(value);
                 state.applied = Source::Local;
-                changed = true;
-                environment_changed |= setting.group == "environment";
+                effects |= setting.effects();
             }
         }
-        if environment_changed {
-            self.environment_generation = self.environment_generation.wrapping_add(1);
-        }
-        changed
+        effects
     }
 
     fn apply_resolved(
@@ -1957,37 +2094,30 @@ impl Preferences {
         shell: &mut Shell,
         themes: &mut ThemeManager,
         completions: &mut Registry,
-    ) -> bool {
+    ) -> PreferenceEffects {
         let menus = &mut *self.menus.borrow_mut();
         let bindings = &*self.keys.bindings.borrow();
+        let mut effects = PreferenceEffects::NONE;
         // Availability of an external editor depends on the resolved path.
         let path = "environment.path";
-        let mut changed = self
+        let path_setting = setting(path).expect("registered search path");
+        if self
             .states
             .get_mut(path)
             .expect("registered search path")
-            .apply_resolved(
-                &setting(path).expect("registered search path"),
-                shell,
-                themes,
-                completions,
-                menus,
-                bindings,
-            );
-        let mut environment_changed = changed;
+            .apply_resolved(&path_setting, shell, themes, completions, menus, bindings)
+        {
+            effects |= path_setting.effects();
+        }
         for (id, state) in &mut self.states {
             if id != path {
                 let preference = setting(id).expect("registered preference");
-                let applied =
-                    state.apply_resolved(&preference, shell, themes, completions, menus, bindings);
-                changed |= applied;
-                environment_changed |= applied && preference.group == "environment";
+                if state.apply_resolved(&preference, shell, themes, completions, menus, bindings) {
+                    effects |= preference.effects();
+                }
             }
         }
-        if environment_changed {
-            self.environment_generation = self.environment_generation.wrapping_add(1);
-        }
-        changed
+        effects
     }
 
     /// Validate all changes against one registry clone. Remove superseded
@@ -2043,7 +2173,7 @@ impl Preferences {
         shell: &mut Shell,
         themes: &mut ThemeManager,
         completions: &mut Registry,
-    ) -> Result<bool, String> {
+    ) -> Result<PreferenceEffects, String> {
         let states = self.profile_states(&profile);
         self.install(states, Some(&profile), shell, themes, completions)
     }
@@ -2055,9 +2185,11 @@ impl Preferences {
         shell: &mut Shell,
         themes: &mut ThemeManager,
         completions: &mut Registry,
-    ) -> Result<bool, String> {
+    ) -> Result<PreferenceEffects, String> {
+        let mut effects = PreferenceEffects::NONE;
         if let Some(bindings) = self.plan_bindings(&states)? {
             *self.keys.bindings.borrow_mut() = bindings;
+            effects.bindings = true;
         }
         self.states = states;
         if let Some(profile) = profile {
@@ -2067,7 +2199,8 @@ impl Preferences {
             });
             self.invalid = None;
         }
-        Ok(self.apply_resolved(shell, themes, completions))
+        effects |= self.apply_resolved(shell, themes, completions);
+        Ok(effects)
     }
 
     fn read_source(path: &Path) -> Result<Vec<u8>, String> {
@@ -2082,11 +2215,11 @@ impl Preferences {
         themes: &mut ThemeManager,
         completions: &mut Registry,
         force: bool,
-    ) -> Result<bool, String> {
-        let mut changed = self.observe_direct(shell, themes, completions);
+    ) -> Result<PreferenceEffects, PreferenceError> {
+        let mut effects = self.observe_direct(shell, themes, completions);
         // References can become available through an ordinary legacy command,
         // even when the file revision has not changed.
-        changed |= self.apply_resolved(shell, themes, completions);
+        effects |= self.apply_resolved(shell, themes, completions);
         if let Some(path) = &self.path
             && (force
                 || self
@@ -2106,19 +2239,22 @@ impl Preferences {
                         self.accept(profile, shell, themes, completions)
                     });
                 match result {
-                    Ok(applied) => changed |= applied,
+                    Ok(applied) => effects |= applied,
                     Err(error) => {
                         let repeated_startup_error =
                             first_check && self.invalid.as_ref() == Some(&error);
                         self.invalid = Some(error.clone());
                         if force || !repeated_startup_error {
-                            return Err(error);
+                            return Err(PreferenceError {
+                                message: error,
+                                effects,
+                            });
                         }
                     }
                 }
             }
         }
-        Ok(changed)
+        Ok(effects)
     }
 
     pub(super) fn rows(
@@ -2212,7 +2348,7 @@ impl Preferences {
         themes: &mut ThemeManager,
         completions: &mut Registry,
         edit: PreferenceEdit,
-    ) -> Result<(), String> {
+    ) -> Result<PreferenceEffects, PreferenceError> {
         match edit {
             PreferenceEdit::Batch(edits) => self.edit_many(shell, themes, completions, &edits),
             edit => self.edit_many(shell, themes, completions, std::slice::from_ref(&edit)),
@@ -2225,9 +2361,12 @@ impl Preferences {
         themes: &mut ThemeManager,
         completions: &mut Registry,
         edits: &[PreferenceEdit],
-    ) -> Result<(), String> {
+    ) -> Result<PreferenceEffects, PreferenceError> {
         if shell.has_isolated_bindings() {
-            return Err("preferences require the parent interactive shell".into());
+            return Err(PreferenceError {
+                message: "preferences require the parent interactive shell".into(),
+                effects: PreferenceEffects::NONE,
+            });
         }
         let mut edits = edits.to_vec();
         for edit in &mut edits {
@@ -2236,7 +2375,11 @@ impl Preferences {
                     if id == "completion.trusted-directories" =>
                 {
                     if !is_inherit(value) {
-                        let words = value_words(value, false)?;
+                        let words =
+                            value_words(value, false).map_err(|message| PreferenceError {
+                                message,
+                                effects: PreferenceEffects::NONE,
+                            })?;
                         let canonical = words
                             .into_iter()
                             .map(|word| {
@@ -2258,142 +2401,165 @@ impl Preferences {
                                 }
                                 Ok(canonical.into_os_string())
                             })
-                            .collect::<Result<Vec<_>, _>>()?;
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|message| PreferenceError {
+                                message,
+                                effects: PreferenceEffects::NONE,
+                            })?;
                         *value = words_value(&canonical);
                     }
                 }
                 _ => {}
             }
         }
-        self.observe_direct(shell, themes, completions);
-        let mut saved = Vec::new();
-        let mut saved_ids = BTreeSet::new();
-        let mut local = BTreeMap::new();
-        let mut editor_values = Vec::new();
+        let observed = self.observe_direct(shell, themes, completions);
+        let apply = (|| -> Result<PreferenceEffects, String> {
+            let mut saved = Vec::new();
+            let mut saved_ids = BTreeSet::new();
+            let mut local = BTreeMap::new();
+            let mut editor_values = Vec::new();
 
-        // Every adapter is validated before applying any part of the batch.
-        for edit in &edits {
-            let (id, value, expected) = match edit {
-                PreferenceEdit::Set(id, value, expected) => {
-                    (id, Some(value), Some(expected.as_ref()))
-                }
-                PreferenceEdit::Reset(id, expected) => (id, None, Some(expected.as_ref())),
-                PreferenceEdit::Try(id, value) => (id, Some(value), None),
-                PreferenceEdit::Follow(id) => (id, None, None),
-                PreferenceEdit::Batch(_) => {
-                    return Err("nested preference batches are unsupported".into());
-                }
-            };
-            let setting = setting(id)?;
-            if matches!(setting.kind, Kind::HistoryRetention)
-                && expected.is_none()
-                && value.is_some()
-            {
-                return Err("history.retention is a shared journal policy; use config set".into());
-            }
-            if let Some(value) = value {
-                setting.validate(value)?;
-                if matches!(setting.kind, Kind::ExternalEditor) {
-                    editor_values.push(value);
-                } else if let Some(error) =
-                    setting.pending(value, shell, themes, &self.menus.borrow())
+            // Every adapter is validated before applying any part of the batch.
+            for edit in &edits {
+                let (id, value, expected) = match edit {
+                    PreferenceEdit::Set(id, value, expected) => {
+                        (id, Some(value), Some(expected.as_ref()))
+                    }
+                    PreferenceEdit::Reset(id, expected) => (id, None, Some(expected.as_ref())),
+                    PreferenceEdit::Try(id, value) => (id, Some(value), None),
+                    PreferenceEdit::Follow(id) => (id, None, None),
+                    PreferenceEdit::Batch(_) => {
+                        return Err("nested preference batches are unsupported".into());
+                    }
+                };
+                let setting = setting(id)?;
+                if matches!(setting.kind, Kind::HistoryRetention)
+                    && expected.is_none()
+                    && value.is_some()
                 {
-                    return Err(error);
+                    return Err(
+                        "history.retention is a shared journal policy; use config set".into(),
+                    );
+                }
+                if let Some(value) = value {
+                    setting.validate(value)?;
+                    if matches!(setting.kind, Kind::ExternalEditor) {
+                        editor_values.push(value);
+                    } else if let Some(error) =
+                        setting.pending(value, shell, themes, &self.menus.borrow())
+                    {
+                        return Err(error);
+                    }
+                }
+                if let Some(expected) = expected {
+                    if !saved_ids.insert(setting.id) {
+                        return Err(format!("duplicate saved change for {}", setting.id));
+                    }
+                    saved.push(PreferenceChange {
+                        key: setting.id,
+                        value,
+                        expected,
+                    });
+                } else if local.insert(setting.id, value).is_some() {
+                    return Err(format!("duplicate local change for {}", setting.id));
                 }
             }
-            if let Some(expected) = expected {
-                if !saved_ids.insert(setting.id) {
-                    return Err(format!("duplicate saved change for {}", setting.id));
-                }
-                saved.push(PreferenceChange {
-                    key: setting.id,
-                    value,
-                    expected,
-                });
-            } else if local.insert(setting.id, value).is_some() {
-                return Err(format!("duplicate local change for {}", setting.id));
-            }
-        }
 
-        let proposed = |profile: Option<&Profile>| {
-            let mut states = profile.map_or_else(
-                || self.states.clone(),
-                |profile| self.profile_states(profile),
-            );
-            for change in &saved {
-                Self::ensure_dynamic(&mut states, change.key);
-                let state = states.get_mut(change.key).expect("registered preference");
-                state.saved = change.value.cloned();
-                state.local = None;
-            }
-            for (id, value) in &local {
-                Self::ensure_dynamic(&mut states, id);
-                let state = states.get_mut(*id).expect("registered preference");
-                state.local = value.cloned();
-                // An explicit local request may restore the exact representation
-                // of a scalar variable even when its effective value matches.
-                if value.is_some() {
-                    state.applied = Source::Startup;
+            let proposed = |profile: Option<&Profile>| {
+                let mut states = profile.map_or_else(
+                    || self.states.clone(),
+                    |profile| self.profile_states(profile),
+                );
+                for change in &saved {
+                    Self::ensure_dynamic(&mut states, change.key);
+                    let state = states.get_mut(change.key).expect("registered preference");
+                    state.saved = change.value.cloned();
+                    state.local = None;
                 }
-            }
-            states
-        };
-
-        let validate_editors = |states: &BTreeMap<String, State>| -> Result<(), String> {
-            if editor_values.is_empty() {
-                return Ok(());
-            }
-            let path = &states["environment.path"];
-            let value = path
-                .local
-                .as_ref()
-                .or(path.saved.as_ref())
-                .unwrap_or(&path.startup.effective);
-            let search_path = value_words(value, true).unwrap_or_default();
-            let editor = setting("editor.external-command").expect("registered editor");
-            for value in &editor_values {
-                if let Some(error) = editor.pending_editor(value, shell, Some(&search_path)) {
-                    return Err(error);
+                for (id, value) in &local {
+                    Self::ensure_dynamic(&mut states, id);
+                    let state = states.get_mut(*id).expect("registered preference");
+                    state.local = value.cloned();
+                    // An explicit local request may restore the exact representation
+                    // of a scalar variable even when its effective value matches.
+                    if value.is_some() {
+                        state.applied = Source::Startup;
+                    }
                 }
-            }
-            Ok(())
-        };
+                states
+            };
 
-        // The storage callback sees both the original and resulting profile.
-        // Overlay this patch when validating either revision to permit a batch
-        // that resolves a conflict, and account for unrelated concurrent edits.
-        let profile = if saved.is_empty() {
-            None
-        } else {
-            let path = self
-                .path
-                .as_ref()
-                .ok_or("the preferences profile is inactive")?;
-            Some(save_preferences_checked(
-                path,
-                shell.dialect(),
-                &saved,
-                |profile| {
-                    validate_profile(profile)?;
-                    let states = proposed(Some(profile));
-                    validate_editors(&states)?;
-                    self.plan_bindings(&states)?;
-                    Ok(())
-                },
-            )?)
-        };
-        let states = proposed(profile.as_ref());
-        if profile.is_none() {
-            validate_editors(&states)?;
-        }
-        self.install(states, profile.as_ref(), shell, themes, completions)?;
-        if edits.iter().any(|edit| matches!(edit, PreferenceEdit::Set(id, Value::Bool(true), _) | PreferenceEdit::Try(id, Value::Bool(true)) if id == "history.persistence")) {
-            self.retry_history = true;
-        }
-        if profile.is_some() {
-            self.observed = None;
-        }
-        Ok(())
+            let validate_editors = |states: &BTreeMap<String, State>| -> Result<(), String> {
+                if editor_values.is_empty() {
+                    return Ok(());
+                }
+                let path = &states["environment.path"];
+                let value = path
+                    .local
+                    .as_ref()
+                    .or(path.saved.as_ref())
+                    .unwrap_or(&path.startup.effective);
+                let search_path = value_words(value, true).unwrap_or_default();
+                let editor = setting("editor.external-command").expect("registered editor");
+                for value in &editor_values {
+                    if let Some(error) = editor.pending_editor(value, shell, Some(&search_path)) {
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            };
+
+            // The storage callback sees both the original and resulting profile.
+            // Overlay this patch when validating either revision to permit a batch
+            // that resolves a conflict, and account for unrelated concurrent edits.
+            let profile = if saved.is_empty() {
+                None
+            } else {
+                let path = self
+                    .path
+                    .as_ref()
+                    .ok_or("the preferences profile is inactive")?;
+                Some(save_preferences_checked(
+                    path,
+                    shell.dialect(),
+                    &saved,
+                    |profile| {
+                        validate_profile(profile)?;
+                        let states = proposed(Some(profile));
+                        validate_editors(&states)?;
+                        self.plan_bindings(&states)?;
+                        Ok(())
+                    },
+                )?)
+            };
+            let states = proposed(profile.as_ref());
+            if profile.is_none() {
+                validate_editors(&states)?;
+            }
+            let mut installed =
+                self.install(states, profile.as_ref(), shell, themes, completions)?;
+            if edits.iter().any(|edit| {
+                matches!(
+                    edit,
+                    PreferenceEdit::Set(id, Value::Bool(true), _)
+                        | PreferenceEdit::Try(id, Value::Bool(true))
+                        if id == "history.persistence"
+                )
+            }) {
+                self.retry_history = true;
+                installed.history = true;
+            }
+            if profile.is_some() {
+                self.observed = None;
+            }
+            Ok(installed)
+        })();
+        apply
+            .map(|installed| observed | installed)
+            .map_err(|message| PreferenceError {
+                message,
+                effects: observed,
+            })
     }
 
     fn description(
@@ -2911,7 +3077,10 @@ mod tests {
             )
         }
 
-        fn refresh(&mut self, prefs: &mut Preferences) -> Result<bool, String> {
+        fn refresh(
+            &mut self,
+            prefs: &mut Preferences,
+        ) -> Result<PreferenceEffects, PreferenceError> {
             prefs.refresh(
                 &mut self.shell,
                 &mut self.themes,
@@ -2920,7 +3089,11 @@ mod tests {
             )
         }
 
-        fn edit(&mut self, prefs: &mut Preferences, change: PreferenceEdit) -> Result<(), String> {
+        fn edit(
+            &mut self,
+            prefs: &mut Preferences,
+            change: PreferenceEdit,
+        ) -> Result<PreferenceEffects, PreferenceError> {
             prefs.edit(
                 &mut self.shell,
                 &mut self.themes,
@@ -3008,7 +3181,7 @@ mod tests {
         let path = std::ffi::CString::new(fixture.path().as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
         let error = fixture.refresh(&mut prefs).unwrap_err();
-        assert!(error.contains("expected an rc file"));
+        assert!(error.message.contains("expected an rc file"));
         assert_eq!(prefs.color_policy(), "ansi16");
         assert!(!prefs.valid_revision());
 
@@ -3429,7 +3602,7 @@ mod tests {
                 ]),
             )
             .unwrap_err();
-        assert!(error.contains("shared journal policy"));
+        assert!(error.message.contains("shared journal policy"));
         assert_eq!(prefs.history_capacity(), 2);
         assert_eq!(prefs.history_retention(), 50);
         assert_eq!(fs::read(fixture.path()).unwrap(), before);
@@ -3728,7 +3901,7 @@ mod tests {
                 PreferenceEdit::Set("history.private".into(), Value::Bool(true), None),
             ]),
         );
-        assert!(result.unwrap_err().contains("conflicts"));
+        assert!(result.unwrap_err().message.contains("conflicts"));
         assert_eq!(fs::read_to_string(fixture.path()).unwrap(), "");
         assert_eq!(abbreviation_value(&fixture.shell, "xx"), remove());
         assert_eq!(fixture.shell.variable(b"rcrs_history_private"), None);
@@ -4323,5 +4496,258 @@ mod tests {
         );
         assert!(!retention.writable);
         assert!(retention.shared_only);
+    }
+
+    #[test]
+    fn every_setting_declares_non_empty_domain_effects() {
+        for pref in SETTINGS {
+            assert!(
+                pref.effects().any(),
+                "static setting {} must declare at least one effect domain",
+                pref.id
+            );
+        }
+        for dynamic in [
+            "binding.emacs.ctrl-o",
+            "abbreviation.ll",
+            "menu.route.completion",
+            "environment.CUSTOM",
+            "environment.MANPATH",
+        ] {
+            let pref = setting(dynamic).unwrap();
+            assert!(
+                pref.effects().any(),
+                "dynamic setting {dynamic} must declare at least one effect domain"
+            );
+        }
+
+        let theme = setting("appearance.theme").unwrap().effects();
+        assert_eq!(
+            theme,
+            PreferenceEffects {
+                prompt: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(!theme.resets_editor_overlays());
+
+        let keymap = setting("editor.keymap").unwrap().effects();
+        assert_eq!(
+            keymap,
+            PreferenceEffects {
+                keymap: true,
+                prompt: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(keymap.resets_editor_overlays());
+
+        let binding = setting("binding.emacs.ctrl-o").unwrap().effects();
+        assert_eq!(
+            binding,
+            PreferenceEffects {
+                bindings: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(binding.resets_editor_overlays());
+
+        let matching = setting("completion.matching").unwrap().effects();
+        assert_eq!(
+            matching,
+            PreferenceEffects {
+                completion: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(matching.resets_editor_overlays());
+
+        for id in ["menu.route.completion", "picker.provider"] {
+            let menus = setting(id).unwrap().effects();
+            assert_eq!(
+                menus,
+                PreferenceEffects {
+                    menus: true,
+                    ..PreferenceEffects::NONE
+                }
+            );
+            assert!(menus.resets_editor_overlays());
+        }
+
+        for id in ["environment.CUSTOM", "environment.MANPATH"] {
+            let env = setting(id).unwrap().effects();
+            assert_eq!(
+                env,
+                PreferenceEffects {
+                    environment: true,
+                    ..PreferenceEffects::NONE
+                }
+            );
+            assert!(env.resets_editor_overlays());
+        }
+
+        let history = setting("history.private").unwrap().effects();
+        assert_eq!(
+            history,
+            PreferenceEffects {
+                history: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(!history.resets_editor_overlays());
+
+        for id in [
+            "editor.chord-timeout",
+            "editor.prefix-hints",
+            "abbreviation.ll",
+            "editor.external-command",
+            "navigation.autocd",
+        ] {
+            let editor = setting(id).unwrap().effects();
+            assert_eq!(
+                editor,
+                PreferenceEffects {
+                    editor: true,
+                    ..PreferenceEffects::NONE
+                },
+                "unexpected effects for {id}"
+            );
+            assert!(!editor.resets_editor_overlays(), "{id}");
+        }
+    }
+
+    #[test]
+    fn edits_and_refresh_report_exact_effects_retry_and_partial_errors() {
+        let mut fixture = Fixture::new();
+        let mut prefs = fixture.initialize("");
+
+        assert_eq!(
+            fixture.refresh(&mut prefs).unwrap(),
+            PreferenceEffects::NONE
+        );
+
+        let completion_fx = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("completion.matching".into(), string("smart")),
+            )
+            .unwrap();
+        assert_eq!(
+            completion_fx,
+            PreferenceEffects {
+                completion: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(completion_fx.resets_editor_overlays());
+
+        let history_fx = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("history.private".into(), Value::Bool(true)),
+            )
+            .unwrap();
+        assert_eq!(
+            history_fx,
+            PreferenceEffects {
+                history: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(!history_fx.resets_editor_overlays());
+
+        let theme_fx = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("appearance.theme".into(), string("rc")),
+            )
+            .unwrap();
+        assert_eq!(
+            theme_fx,
+            PreferenceEffects {
+                prompt: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(!theme_fx.resets_editor_overlays());
+
+        let chord_fx = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("editor.chord-timeout".into(), Value::Number("250".into())),
+            )
+            .unwrap();
+        assert_eq!(
+            chord_fx,
+            PreferenceEffects {
+                editor: true,
+                ..PreferenceEffects::NONE
+            }
+        );
+        assert!(!chord_fx.resets_editor_overlays());
+
+        // Retrying history.persistence = true when already true still reports history effect.
+        let retry_fx = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("history.persistence".into(), Value::Bool(true)),
+            )
+            .unwrap();
+        assert!(retry_fx.history);
+        assert!(prefs.take_history_retry());
+
+        // plan_bindings replacement sets bindings = true.
+        let binding_fx = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try(
+                    "binding.emacs.ctrl-o".into(),
+                    binding_value(&["editor".into(), "submit".into()], false),
+                ),
+            )
+            .unwrap();
+        assert!(binding_fx.bindings);
+        assert!(binding_fx.resets_editor_overlays());
+
+        // Direct legacy rcrs_bindings mutation observed via keys.sync_legacy sets bindings = true.
+        fixture
+            .shell
+            .run(b"rcrs_bindings=(emacs ctrl-p submit)")
+            .unwrap();
+        let legacy_binding_fx = fixture.refresh(&mut prefs).unwrap();
+        assert!(legacy_binding_fx.bindings);
+        assert!(legacy_binding_fx.resets_editor_overlays());
+
+        // Direct shell change followed by invalid profile on disk preserves partial effects in PreferenceError.
+        fixture.shell.run(b"rcrs_keymap=vi").unwrap();
+        fixture.write("config preferences {{ version: 2, invalid }}\n");
+        let refresh_err = fixture.refresh(&mut prefs).unwrap_err();
+        assert!(refresh_err.effects.keymap && refresh_err.effects.prompt);
+        assert!(refresh_err.effects.resets_editor_overlays());
+
+        // Direct shell change followed by failing edit preserves partial effects in PreferenceError.
+        fixture.write("");
+        fixture.refresh(&mut prefs).unwrap();
+        fixture.shell.run(b"rcrs_history_private=0").unwrap();
+        let edit_err = fixture
+            .edit(
+                &mut prefs,
+                PreferenceEdit::Try("editor.chord-timeout".into(), Value::Number("0".into())),
+            )
+            .unwrap_err();
+        assert!(edit_err.effects.history);
+
+        // ensure_entry returns direct observation effects alongside the row.
+        fixture.shell.run(b"rcrs_keymap=emacs").unwrap();
+        let (row, ensure_fx) = prefs
+            .ensure_entry(
+                "environment.CUSTOM",
+                &mut fixture.shell,
+                &fixture.themes,
+                &fixture.completions,
+            )
+            .unwrap();
+        assert_eq!(row.id, "environment.CUSTOM");
+        assert!(ensure_fx.keymap && ensure_fx.prompt);
     }
 }
