@@ -29,8 +29,10 @@ fn fzf-lines {
 }
 
 fn choose-fzf {
-    picked=``$nl{
-        fzf-lines $1 | fzf --delimiter $tab --with-nth 2.. --accept-nth 1
+    ifs=$nl {
+        picked=`{
+            fzf-lines $1 | fzf --delimiter $tab --with-nth 2.. --accept-nth 1
+        }
     } || { yield {{action: stay}} }
     if (! ~ $#picked 1) yield {{action: stay}}
     yield {{action: accept, id: $picked(1)}}

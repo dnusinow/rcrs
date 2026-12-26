@@ -124,13 +124,17 @@ fn grid-update {
     if (~ $key ctrl-d) key=page-down
     if (~ $key tab back-tab && ~ **{:get multiple false $1} true) yield {{action: default}}
     if (! ~ $key up down left right page-up page-down tab back-tab) yield {{action: default}}
-    id=``$nl{grid-layout $1 $key} || return 1
+    ifs=$nl {
+        id=`{grid-layout $1 $key}
+    } || return 1
     if (~ $#id 1) yield {{action: select, id: $id(1)}}
     yield {{action: stay}}
 }
 
 fn grid-view {
-    frame=``''{grid-layout $1 view} || return 1
+    ifs='' {
+        frame=`{grid-layout $1 view}
+    } || return 1
     :parse json $frame
 }
 

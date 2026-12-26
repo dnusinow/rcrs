@@ -15,8 +15,10 @@ fn finder-lines {
 fn finder-select {
     ids=**{:get matches $1}
     if (~ $#ids 0) yield {{action: stay}}
-    picked=``$nl{
-        finder-lines $1 | fzf --no-multi --delimiter $tab --with-nth 2.. --accept-nth 1
+    ifs=$nl {
+        picked=`{
+            finder-lines $1 | fzf --no-multi --delimiter $tab --with-nth 2.. --accept-nth 1
+        }
     } || { yield {{action: stay}} }
     if (! ~ $#picked 1) yield {{action: stay}}
     for (id in $ids)

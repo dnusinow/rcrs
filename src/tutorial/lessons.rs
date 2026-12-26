@@ -127,12 +127,12 @@ const EXPERIENCED: &[Lesson] = &[
     },
     Lesson {
         title: "Control command substitution",
-        concept: "Choose separators for one capture.",
-        walkthrough: "Backquotes capture stdout and split it using ifs. Double backquotes select separators for one capture. An empty separator keeps nonempty output as one word. Use $nl for lines or $nul for NUL-delimited filenames. A failed producer skips the enclosing command.",
-        example: "label=`{printf '%s' 'north coast'}\nprintf '<%s>\\n' $label\nlabel=``''{printf '%s' 'north coast'}\nprintf '<%s>\\n' $label",
+        concept: "Choose separators for a capture with a scoped ifs block.",
+        walkthrough: "Backquotes capture stdout and split it using ifs. Wrap a capture in a scoped block such as ifs='' { ... } to override separators temporarily without changing the caller's ifs. An empty ifs keeps nonempty output as one word. Use $nl for lines or $nul for NUL-delimited filenames. A failed producer skips the enclosing command.",
+        example: "label=`{printf '%s' 'north coast'}\nprintf '<%s>\\n' $label\nifs='' { label=`{printf '%s' 'north coast'} }\nprintf '<%s>\\n' $label",
         goal: "Capture the string red blue from printf without splitting, then print <red blue> as one argument.",
-        hint: "Use two backquotes and an empty quoted separator before the command body.",
-        solution: "label=``''{printf '%s' 'red blue'}; printf '<%s>\\n' $label",
+        hint: "Wrap label=`{printf '%s' 'red blue'} in a scoped ifs='' { ... } block.",
+        solution: "ifs='' { label=`{printf '%s' 'red blue'} }; printf '<%s>\\n' $label",
         expected: "<red blue>",
     },
     Lesson {

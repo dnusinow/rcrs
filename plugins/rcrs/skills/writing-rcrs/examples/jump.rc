@@ -1,7 +1,9 @@
 # Source this file in the shell that should change directory.
 fn workroot {
     root=() {
-        root=``$nl{git rev-parse '--path-format=relative' --show-toplevel} || return
+        ifs=$nl {
+            root=`{git rev-parse '--path-format=relative' --show-toplevel}
+        } || return
         if (! ~ $#root 1) return 1
         cd $root
     }

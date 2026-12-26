@@ -105,9 +105,13 @@
 #     if not {
 #         if (~ $#* 1 && /bin/test -d $1) cd $1
 #         if not {
-#             dir=()
-#             dir=``$nl{zoxide query --exclude ``$nl{/bin/pwd} -- $*} || return
-#             if (~ $#dir 1) cd $dir
+#             dir=() here=() {
+#                 ifs=$nl {
+#                     here=`{/bin/pwd} || return
+#                     dir=`{zoxide query --exclude $here -- $*} || return
+#                 }
+#                 if (~ $#dir 1) cd $dir
+#             }
 #         }
 #     }
 # }
@@ -144,8 +148,9 @@
 # home=$HOME
 
 # Native command substitution defaults to space, tab, LF and CR.
-# Reset the separators with ifs=$defaultifs. Double backquotes select
-# separators for one capture, such as ``$nl{date +%F} or ``''{printf '%s' text}.
+# Reset the separators with ifs=$defaultifs. Wrap a capture in a scoped block
+# to choose separators temporarily, such as ifs=$nl { stamp=`{date +%F} } or
+# ifs='' { text=`{printf '%s' text} }.
 
 # Exit on an unhandled command failure in execution contexts that honor -e.
 # The flag is off by default. Use + in place of - to enable it.

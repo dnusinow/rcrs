@@ -72,17 +72,24 @@ to pass a serializable structured variable to a new native child.
 ## Capturing output
 
 A backquote captures stdout and splits on `$ifs`. Native rcrs defaults
-to space, tab, newline and carriage return. Double backquotes choose the
-separator for one capture. Use `$nl` for lines, `($nl $cr)` for CRLF
-lines, and `$nul` with producers such as `git ls-files -z` for filenames.
-Captured words keep wildcard characters literal.
+to space, tab, newline and carriage return. Wrap a capture in a scoped
+`ifs` block to choose separators temporarily without changing the
+caller's `$ifs`. Use `ifs=$nl { ... }` for lines, `ifs=($nl $cr) { ... }`
+for CRLF lines, `ifs=$nul { ... }` with producers such as `git ls-files -z`
+for filenames, and `ifs='' { ... }` to keep nonempty stdout as one word.
+Keep the braces around assignments: bare ``ifs=$nl x=`{...}``
+without a block overwrites `$ifs` permanently. Double backquotes
+(` ``SEP{...} `) belong to `--rc-compat`. Captured words keep wildcard
+characters literal.
 
 ```rc
-text=``''{printf 'one line\nanother\n'}
+ifs='' {
+    text=`{printf 'one line\nanother\n'}
+}
 printf '<%s>\n' $text
 ```
 
-An empty selector preserves trailing newlines. A failed producer skips
+An empty `$ifs` preserves trailing newlines. A failed producer skips
 the enclosing command and leaves its outcome in `$bqstatus`. Handle
 failure with `||` or an `if` condition. Successful empty output produces
 zero words. [jump.rc](../examples/jump.rc) checks for exactly one result

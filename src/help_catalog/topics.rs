@@ -288,10 +288,10 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "command-substitution",
         "Capture command output as rc words.",
-        "A backquote followed by a braced command captures stdout and splits on $ifs. Double backquotes take separators for one substitution. Use $space, $tab, $nl, $cr, $nul or $defaultifs in native mode. An empty selector keeps nonempty stdout as one word. A failed producer skips the enclosing command in native mode. $bqstatus records the outcome.",
+        "A backquote followed by a braced command captures stdout and splits on $ifs. Bind $ifs in a scoped block to choose separators for one capture. Use $space, $tab, $nl, $cr, $nul or $defaultifs in native mode. An empty $ifs keeps nonempty stdout as one word. A failed producer skips the enclosing command in native mode. $bqstatus records the outcome.",
         &[
-            "files=``$nul{find . -type f -print0}",
-            "stamp=``$nl{date +%F}",
+            "ifs=$nul { files=(`{find . -type f -print0}) }",
+            "ifs=$nl { stamp=`{date +%F} }",
         ],
         "stdout capture strings backtick backquote ifs separators",
         &[("setting", "ifs"), ("syntax", "byte-pipe")],
