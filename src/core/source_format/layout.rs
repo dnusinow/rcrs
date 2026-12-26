@@ -306,15 +306,16 @@ impl Measurement {
             .iter()
             .rposition(|&byte| byte == b'\n')
             .map_or(0, |index| index + 1);
-        let tail = &self.output[start..end];
-        if tail.contains(&b'\n') {
-            return false;
-        }
         self.output[line_start..end]
-            .utf8_chunks()
-            .map(|chunk| chunk.valid().width() + chunk.invalid().len())
-            .sum::<usize>()
-            > 100
+            .split(|&byte| byte == b'\n')
+            .any(|line| {
+                line.strip_suffix(b"\r")
+                    .unwrap_or(line)
+                    .utf8_chunks()
+                    .map(|chunk| chunk.valid().width() + chunk.invalid().len())
+                    .sum::<usize>()
+                    > 100
+            })
     }
 }
 
@@ -436,7 +437,15 @@ fn render(
             vertical_collection && (collection_open || collection_close || after_comma);
         let pipe_break =
             previous.is_some_and(|item| wrapping.after_pipe.contains(&item.slice.span.start));
-        let wrap_break = !pending_here && !comment && (pipe_break || collection_break);
+        let continuation = item.slice.kind == SliceKind::Continuation;
+        let wrap_break =
+            !pending_here && !comment && !continuation && (pipe_break || collection_break);
+        let join_punctuation = newlines != 0
+            && !pending_here
+            && !comment
+            && !continuation
+            && previous.is_some_and(|left| left.slice.kind != SliceKind::Comment)
+            && (comma || colon || (after_colon && !collection_close));
         let block_break = !pending_here && block_edge && (!comment || newlines != 0);
         let after_here = previous.is_some_and(|item| item.slice.kind == SliceKind::HereTerminator);
         let verbatim = (item.verbatim_boundary()
@@ -449,6 +458,9 @@ fn render(
                     && closing == Some(Layout::InlineLambda))
             {
                 replace(source, &mut edits, range, &[]);
+            } else if join_punctuation {
+                let separator: &[u8] = if comma || colon { b"" } else { b" " };
+                replace(source, &mut edits, range, separator);
             } else if newlines > 0
                 || wrap_break
                 || statement_break

@@ -345,3 +345,25 @@ fn counts_invalid_bytes_as_single_display_columns() {
     assert_stable_layout(&compact, &compact);
     assert_stable_layout(&long, &wrapped);
 }
+
+#[test]
+fn wraps_a_long_pipeline_before_a_multiline_stage() {
+    let word = "x".repeat(96);
+    let source = format!("echo {word} | cat | {{echo a; echo b}}\n");
+    let expected =
+        format!("echo {word} |\n    cat |\n    {{\n        echo a\n        echo b\n    }}\n");
+    assert_stable_layout(source.as_bytes(), expected.as_bytes());
+}
+
+#[test]
+fn normalizes_collection_punctuation_across_bare_newlines() {
+    assert_stable_layout(b"echo {{a\n,b}}\n", b"echo {{\n    a,\n    b\n}}\n");
+    assert_stable_layout(
+        b"echo {{a\n:\nb,c:d}}\n",
+        b"echo {{\n    a: b,\n    c: d\n}}\n",
+    );
+    assert_stable_layout(
+        b"echo {{a: # keep \n b # trailing\n, c: \\\nd}}\n",
+        b"echo {{\n    a: # keep \n    b # trailing\n    ,\n    c: \\\nd\n}}\n",
+    );
+}
