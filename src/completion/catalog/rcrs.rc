@@ -79,6 +79,7 @@ case format
     if (~ $comp_prefix -*) {
         comp-item --check options 'List inputs that would change' space
         comp-item --diff options 'Show formatting changes as a unified diff' space
+        comp-item --write options 'Update changed source files in place' space
     }
 case dialect
     comp-item plan9port dialects 'Use plan9port rc compatibility' space

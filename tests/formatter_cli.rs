@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -177,7 +178,7 @@ fn reports_usage_errors_and_preserves_legacy_entry_points() {
 }
 
 #[test]
-fn inspection_leaves_startup_and_script_sentinels_untouched() {
+fn formatting_leaves_startup_and_script_sentinels_untouched() {
     let workspace = Workspace::new();
     workspace.file("config/rcrs/rc", b"echo startup >startup-ran\n");
     workspace.file(
@@ -188,10 +189,96 @@ fn inspection_leaves_startup_and_script_sentinels_untouched() {
         (&["--format", "script"][..], 0),
         (&["--format", "--check", "script"], 1),
         (&["--format", "--diff", "script"], 1),
+        (&["--format", "--write", "script"], 0),
     ] {
         workspace.run(opts, b"", status);
     }
     for sentinel in ["startup-ran", "script-ran", "redirect-ran"] {
         assert!(!workspace.0.join(sentinel).exists(), "{sentinel}");
+    }
+}
+
+#[test]
+fn write_preserves_modes_and_skips_already_formatted_files() {
+    let workspace = Workspace::new();
+    workspace.file("clean", b"echo clean\n");
+    workspace.file("-dirty", b"echo   dirty");
+    let clean = workspace.0.join("clean");
+    let dirty = workspace.0.join("-dirty");
+    fs::set_permissions(&dirty, fs::Permissions::from_mode(0o751)).unwrap();
+    let clean_file = fs::File::open(&clean).unwrap();
+    clean_file
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let before = clean_file.metadata().unwrap().modified().unwrap();
+
+    let output = workspace.run(
+        &["--format", "--write", "--", "clean", "-dirty", "-dirty"],
+        b"",
+        0,
+    );
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read(dirty.clone()).unwrap(), b"echo dirty\n");
+    assert_eq!(
+        dirty.metadata().unwrap().permissions().mode() & 0o7777,
+        0o751
+    );
+    assert_eq!(clean.metadata().unwrap().modified().unwrap(), before);
+}
+
+#[test]
+fn write_rejects_links_and_invalid_source_but_continues_the_batch() {
+    let workspace = Workspace::new();
+    let clean = b"echo clean\n";
+    workspace.file("single", clean);
+    workspace.file("shared", clean);
+    workspace.file("bad", b"fn broken {\n");
+    workspace.file("dirty", b"echo   dirty\n");
+    symlink("single", workspace.0.join("sym")).unwrap();
+    fs::hard_link(workspace.0.join("shared"), workspace.0.join("hard")).unwrap();
+
+    let output = workspace.run(
+        &["--format", "--write", "sym", "hard", "bad", ".", "dirty"],
+        b"",
+        2,
+    );
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for path in ["sym:", "hard:", "bad:", ".:"] {
+        assert!(stderr.contains(path), "{stderr}");
+    }
+    assert_eq!(
+        fs::read(workspace.0.join("dirty")).unwrap(),
+        b"echo dirty\n"
+    );
+    assert_eq!(fs::read(workspace.0.join("bad")).unwrap(), b"fn broken {\n");
+    assert!(
+        workspace
+            .0
+            .join("sym")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(workspace.0.join("shared")).unwrap(), clean);
+    for mode in ["--check", "--diff"] {
+        workspace.run(&["--format", mode, "sym", "hard"], b"", 0);
+    }
+    assert_eq!(workspace.run(&["--format", "sym"], b"", 0).stdout, clean);
+}
+
+#[test]
+fn write_rejects_stdin_before_touching_any_operands() {
+    let workspace = Workspace::new();
+    workspace.file("dirty", b"echo   dirty\n");
+    for paths in [&["-"][..], &["dirty", "-"][..]] {
+        let mut args = vec!["--format", "--write"];
+        args.extend_from_slice(paths);
+        let output = workspace.run(&args, b"", 2);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("stdin"));
+        assert_eq!(
+            fs::read(workspace.0.join("dirty")).unwrap(),
+            b"echo   dirty\n"
+        );
     }
 }
