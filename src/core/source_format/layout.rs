@@ -28,6 +28,18 @@ impl Item<'_> {
         self.token == Some(&TokenKind::Op(Op::Newline))
     }
 
+    fn semicolon(self) -> bool {
+        self.token == Some(&TokenKind::Op(Op::Semi))
+    }
+
+    fn ends_with_backslash(self, source: &[u8]) -> bool {
+        self.slice.kind == SliceKind::Lexeme && source[self.slice.span.clone()].ends_with(b"\\")
+    }
+
+    fn comment_ends_with_cr(self, source: &[u8]) -> bool {
+        self.slice.kind == SliceKind::Comment && source[self.slice.span.clone()].ends_with(b"\r")
+    }
+
     fn infix(self) -> bool {
         matches!(
             self.token,
@@ -116,8 +128,9 @@ pub(super) fn edits(source: &[u8], parsed: &FormatParse) -> Vec<Edit> {
         if !pending_here
             && context.is_some_and(|group| group.layout == Layout::Block)
             && semicolons.contains(&start)
-            && !items
-                .get(index + 1)
+            && !items[index + 1..]
+                .iter()
+                .find(|next| !next.semicolon())
                 .is_some_and(|next| next.slice.kind == SliceKind::Comment)
         {
             statement_break = true;
@@ -165,7 +178,7 @@ pub(super) fn edits(source: &[u8], parsed: &FormatParse) -> Vec<Edit> {
                 || previous.is_none()
             {
                 let mut replacement = Vec::new();
-                if previous.is_some() {
+                if let Some(left) = previous {
                     let breaks = if after_here {
                         usize::from(newlines > 0)
                     } else if block_edge {
@@ -173,8 +186,21 @@ pub(super) fn edits(source: &[u8], parsed: &FormatParse) -> Vec<Edit> {
                     } else {
                         newlines.clamp(1, 2)
                     };
-                    for _ in 0..breaks {
-                        replacement.extend_from_slice(newline);
+                    if breaks > 0 {
+                        // A bare backslash immediately before LF introduces a continuation.
+                        if left.ends_with_backslash(source) {
+                            replacement.push(b' ');
+                        }
+                        // Only the last CR before LF is consumed as part of the line ending.
+                        let first_ending = if left.comment_ends_with_cr(source) {
+                            b"\r\n"
+                        } else {
+                            newline
+                        };
+                        replacement.extend_from_slice(first_ending);
+                        for _ in 1..breaks {
+                            replacement.extend_from_slice(newline);
+                        }
                     }
                 }
                 let indent: usize = active
@@ -240,11 +266,14 @@ pub(super) fn edits(source: &[u8], parsed: &FormatParse) -> Vec<Edit> {
         Some(item) if item.verbatim_boundary() => {
             replace(source, &mut edits, range, &[]);
         }
+        Some(item) if item.ends_with_backslash(source) && newlines == 0 => {}
+        Some(item) if item.ends_with_backslash(source) => {
+            let mut replacement = vec![b' '];
+            replacement.extend_from_slice(newline);
+            replace(source, &mut edits, range, &replacement);
+        }
         Some(item) => {
-            // A bare CR at the end of a comment is part of its original text.
-            let ending = if item.slice.kind == SliceKind::Comment
-                && source[item.slice.span.clone()].ends_with(b"\r")
-            {
+            let ending = if item.comment_ends_with_cr(source) {
                 b"\r\n"
             } else {
                 newline

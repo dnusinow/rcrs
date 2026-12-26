@@ -136,3 +136,30 @@ fn preserves_inline_lambdas_and_expands_a_nested_block_in_one_pass() {
             .is_empty()
     );
 }
+
+#[test]
+fn preserves_literal_carriage_return_at_end_of_comment_in_mixed_layout() {
+    let source = b"# x\r\r\necho   y\n";
+    assert_stable_layout(source, b"# x\r\r\necho y\n");
+}
+
+#[test]
+fn preserves_a_trailing_comment_after_consecutive_semicolons() {
+    assert_stable_layout(
+        b"fn f { echo a; ; # comment\n echo b\n}",
+        b"fn f {\n    echo a; ; # comment\n    echo b\n}\n",
+    );
+}
+
+#[test]
+fn keeps_a_literal_backslash_separated_from_the_layout_newline() {
+    assert_stable_layout(b"fn f { echo hi \\  \n }", b"fn f {\n    echo hi \\ \n}\n");
+    assert_stable_layout(b"echo hi \\", b"echo hi \\");
+}
+
+fn assert_stable_layout(source: &[u8], expected: &[u8]) {
+    let formatted = format_source(source, Dialect::Plan9Port, true).unwrap();
+    assert_eq!(formatted.bytes, expected);
+    let second = format_source(expected, Dialect::Plan9Port, true).unwrap();
+    assert!(second.edits.is_empty());
+}
