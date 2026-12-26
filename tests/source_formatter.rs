@@ -139,6 +139,22 @@ fn preserves_inline_lambdas_and_expands_a_nested_block_in_one_pass() {
 }
 
 #[test]
+fn indents_multiline_unbraced_control_bodies() {
+    assert_stable_layout(
+        b"fn f {\nfor (id in $ids)\nif (~ $id found)\n# body\nyield yes else\nyield no\necho sibling\nwhile (ready)\nif not\necho retry\nif (ready)\n{ echo braced }\necho done\n}",
+        b"fn f {\n    for (id in $ids)\n        if (~ $id found)\n            # body\n            yield yes else\n            yield no\n    echo sibling\n    while (ready)\n        if not\n            echo retry\n    if (ready)\n    {\n        echo braced\n    }\n    echo done\n}\n",
+    );
+}
+
+#[test]
+fn expands_background_separated_statements_and_keeps_comments_attached() {
+    assert_stable_layout(
+        b"echo lam{ echo a & echo b }\nfn f { echo c & echo d & # keep\necho e }\necho lam{ echo f & }\n",
+        b"echo lam{\n    echo a &\n    echo b\n}\nfn f {\n    echo c &\n    echo d & # keep\n    echo e\n}\necho lam{ echo f & }\n",
+    );
+}
+
+#[test]
 fn preserves_literal_carriage_return_at_end_of_comment_in_mixed_layout() {
     let source = b"# x\r\r\necho   y\n";
     assert_stable_layout(source, b"# x\r\r\necho y\n");

@@ -1556,6 +1556,20 @@ impl Parser<'_> {
         with_data_stage_redirects(command, leading)
     }
 
+    fn control_body(&mut self) -> Result<Command, Error> {
+        let before_newline = self.index;
+        self.newline();
+        let start = self.index;
+        let indent = start > before_newline && self.peek() != Some(&TokenKind::Op(Op::LeftBrace));
+        let body = self.command(0)?;
+        if indent && let Some(capture) = &mut self.capture {
+            capture
+                .control_bodies
+                .push(self.tokens[before_newline].span.end..self.tokens[self.index - 1].span.end);
+        }
+        Ok(body)
+    }
+
     fn prefix(&mut self) -> Result<Command, Error> {
         if self.take(Op::LeftBrace) {
             let body = self.grouped_list(Op::RightBrace, GroupKind::Block)?;
@@ -1579,16 +1593,14 @@ impl Parser<'_> {
         if self.reserved(b"if") {
             if (self.structured_data || self.dialect == Dialect::Plan9Port) && self.keyword(b"not")
             {
-                self.newline();
-                return Ok(Command::IfNot(Box::new(self.command(0)?)));
+                return Ok(Command::IfNot(Box::new(self.control_body()?)));
             }
             let condition = self.condition()?;
-            self.newline();
             let previous = std::mem::replace(
                 &mut self.else_boundary,
                 self.structured_data && !self.legacy_collections,
             );
-            let yes = self.command(0);
+            let yes = self.control_body();
             self.else_boundary = previous;
             let yes = yes?;
             let mut no = None;
@@ -1602,8 +1614,7 @@ impl Parser<'_> {
                 } else {
                     self.reserved(b"else")
                 } {
-                    self.newline();
-                    no = Some(Box::new(self.command(0)?));
+                    no = Some(Box::new(self.control_body()?));
                 } else {
                     self.index = before;
                 }
@@ -1612,10 +1623,9 @@ impl Parser<'_> {
         }
         if self.reserved(b"while") {
             let condition = self.condition()?;
-            self.newline();
             return Ok(Command::While(
                 Box::new(condition),
-                Box::new(self.command(0)?),
+                Box::new(self.control_body()?),
             ));
         }
         if self.reserved(b"for") {
@@ -1629,8 +1639,7 @@ impl Parser<'_> {
             };
             self.expect(Op::RightParen, "expected ) after for header")?;
             self.record_group(GroupKind::ForHeader, open, 1);
-            self.newline();
-            return Ok(Command::For(name, values, Box::new(self.command(0)?)));
+            return Ok(Command::For(name, values, Box::new(self.control_body()?)));
         }
         if self.reserved(b"switch") {
             let word = self.word()?;

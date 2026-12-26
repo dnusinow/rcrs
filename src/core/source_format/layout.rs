@@ -349,6 +349,22 @@ fn render(
         .map(|range| range.start)
         .collect();
 
+    let background_separators: HashSet<_> = parsed
+        .statements
+        .iter()
+        .filter_map(|stmt| stmt.separator.as_ref())
+        .filter(|range| source[(*range).clone()] == *b"&")
+        .map(|range| range.start)
+        .collect();
+    let background_breaks: HashSet<_> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| background_separators.contains(&item.slice.span.start))
+        .filter_map(|(index, _)| items[index + 1..].iter().find(|next| !next.semicolon()))
+        .map(|next| next.slice.span.start)
+        .filter(|start| statement_starts.contains(start))
+        .collect();
+
     let mut groups = parsed.groups.iter().enumerate().peekable();
     let mut active: Vec<ActiveGroup<'_>> = Vec::new();
     let mut edits = Vec::new();
@@ -360,6 +376,8 @@ fn render(
     let mut statement_break = false;
     let mut continuations = wrapping.continuations.iter().peekable();
     let mut pipeline_ends = Vec::new();
+    let mut body_spans = parsed.control_bodies.iter().peekable();
+    let mut body_ends = Vec::new();
 
     for (index, item) in items.iter().copied().enumerate() {
         let start = item.slice.span.start;
@@ -367,6 +385,12 @@ fn render(
         while let Some(range) = continuations.next_if(|range| range.start <= start) {
             if start < range.end {
                 pipeline_ends.push(range.end);
+            }
+        }
+        body_ends.retain(|&finish| finish > start);
+        while let Some(range) = body_spans.next_if(|range| range.start <= start) {
+            if start < range.end {
+                body_ends.push(range.end);
             }
         }
         while here_headers
@@ -412,6 +436,8 @@ fn render(
         let vertical_collection =
             collection.is_some_and(|group| group.layout == Layout::VerticalCollection);
         let opaque = context.is_some_and(|group| group.layout == Layout::Opaque);
+        let background_break = context.is_some_and(|group| group.layout == Layout::Block)
+            && background_breaks.contains(&start);
         let closing = active
             .last()
             .filter(|group| group.group.close.start == start)
@@ -447,7 +473,8 @@ fn render(
             && !continuation
             && previous.is_some_and(|left| left.slice.kind != SliceKind::Comment)
             && (comma || colon || (after_colon && !collection_close));
-        let block_break = !pending_here && block_edge && (!comment || newlines != 0);
+        let block_break =
+            !pending_here && ((block_edge && (!comment || newlines != 0)) || background_break);
         let after_here = previous.is_some_and(|item| item.slice.kind == SliceKind::HereTerminator);
         let verbatim = (item.verbatim_boundary()
             && !matches!(item.slice.kind, SliceKind::Continuation))
@@ -508,7 +535,10 @@ fn render(
                     })
                     .map(|group| 1 + usize::from(group.in_case))
                     .sum();
-                replacement.resize(replacement.len() + (indent + pipeline_ends.len()) * 4, b' ');
+                replacement.resize(
+                    replacement.len() + (indent + pipeline_ends.len() + body_ends.len()) * 4,
+                    b' ',
+                );
                 replace(source, &mut edits, range, &replacement);
             } else if !comment && (comma || colon || collection_open || collection_close) {
                 replace(source, &mut edits, range, &[]);
@@ -548,6 +578,7 @@ fn render(
                     &parsed.groups[group_index + 1..],
                     &items[index + 1..],
                     &semicolons,
+                    &background_breaks,
                     wrapping,
                 )
             };
@@ -594,6 +625,7 @@ fn group_layout(
     following_groups: &[Group],
     remaining: &[Item<'_>],
     semicolons: &HashSet<usize>,
+    background_breaks: &HashSet<usize>,
     wrapping: &Wrapping,
 ) -> Layout {
     match group.kind {
@@ -625,6 +657,7 @@ fn group_layout(
                         item.newline()
                             || item.slice.kind == SliceKind::Comment
                             || semicolons.contains(&item.slice.span.start)
+                            || background_breaks.contains(&item.slice.span.start)
                     });
             if multiline {
                 Layout::Block
