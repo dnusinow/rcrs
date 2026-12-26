@@ -329,6 +329,115 @@ apkg:store-dir
         )
         assert_eq(list(ww_store.iterdir()), [], "0777 store must remain untouched")
 
+        # 6b. Pre-existing 0755 user-owned dir is verified then tightened to 0700
+        ro_store = tmp_path / "mode-755-store"
+        ro_store.mkdir()
+        os.chmod(ro_store, 0o755)
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(CORE_RC))}
+apkg:store-dir |> :to json
+""",
+            cwd=ws_a,
+            env={"RCRS_APKG_DIR": str(ro_store), "RCRS_APKG_BIN": shell, "RCRS_APKG_ROOT": str(APKG_DIR)},
+        )
+        assert_ok(proc, "0755 user-owned store-dir")
+        assert_eq(
+            stat.S_IMODE(ro_store.stat().st_mode),
+            0o700,
+            "0755 user-owned store must be tightened to 0700",
+        )
+
+        # 6c. GNU/Linux stat semantics (-f prints multi-line fs metadata; -c works)
+        gnu_bin = tmp_path / "mock-gnu-bin"
+        gnu_bin.mkdir()
+        gnu_stat = gnu_bin / "stat"
+        my_uid = os.getuid()
+        gnu_stat.write_text(
+            f"""#!/bin/sh
+if [ "$1" = "-f" ]; then
+    printf '  File: "%s"\\n    ID: 12345678 Namelen: 255\\n' "$4"
+    exit 0
+fi
+if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then
+    printf '%s\\n' {my_uid}
+    exit 0
+fi
+if [ "$1" = "-c" ] && [ "$2" = "%a" ]; then
+    printf '700\\n'
+    exit 0
+fi
+exit 1
+""",
+            encoding="utf-8",
+        )
+        gnu_stat.chmod(0o755)
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(CORE_RC))}
+apkg:store-dir |> :to json
+""",
+            cwd=ws_a,
+            env={
+                "RCRS_APKG_DIR": str(store_dir),
+                "RCRS_APKG_BIN": shell,
+                "RCRS_APKG_ROOT": str(APKG_DIR),
+                "PATH": f"{gnu_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+            },
+        )
+        assert_ok(proc, "mock GNU stat store-dir")
+        assert_eq(json.loads(proc.stdout), str(store_dir), "mock GNU stat returned store-dir")
+
+        # 6d. Foreign-UID store rejected without chmod
+        foreign_store = tmp_path / "foreign-store"
+        foreign_store.mkdir()
+        os.chmod(foreign_store, 0o755)
+        foreign_bin = tmp_path / "mock-foreign-bin"
+        foreign_bin.mkdir()
+        foreign_stat = foreign_bin / "stat"
+        foreign_uid = my_uid + 1
+        foreign_stat.write_text(
+            f"""#!/bin/sh
+if [ "$2" = "%u" ]; then
+    printf '%s\\n' {foreign_uid}
+    exit 0
+fi
+if [ "$2" = "%a" ] || [ "$2" = "%Lp" ]; then
+    printf '755\\n'
+    exit 0
+fi
+exit 1
+""",
+            encoding="utf-8",
+        )
+        foreign_stat.chmod(0o755)
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(CORE_RC))}
+apkg:store-dir
+""",
+            cwd=ws_a,
+            env={
+                "RCRS_APKG_DIR": str(foreign_store),
+                "RCRS_APKG_BIN": shell,
+                "RCRS_APKG_ROOT": str(APKG_DIR),
+                "PATH": f"{foreign_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+            },
+        )
+        assert_fail(proc, "foreign-UID store-dir")
+        assert_true(
+            "owned" in proc.stderr.lower() or "uid" in proc.stderr.lower(),
+            f"expected ownership diagnostic in stderr, got: {proc.stderr!r}",
+        )
+        assert_eq(
+            stat.S_IMODE(foreign_store.stat().st_mode),
+            0o755,
+            "foreign-owned store must not be chmod'd",
+        )
+
         # 7. save -> list (workspace match vs sibling vs --all) -> load latest -> summary
         bundle_a = {
             "schema_version": 1,
@@ -733,6 +842,16 @@ printf 'SEEN=<%s>\\n' $seen
                     "label": "Dangerous cmd",
                     "action": {"op": "command", "argv": ["touch", str(pwned)]},
                 },
+                {
+                    "id": "3",
+                    "label": "Strict null move",
+                    "action": {"op": "move", "from": None, "to": "b", "argv": None},
+                },
+                {
+                    "id": "4",
+                    "label": "Strict null cmd",
+                    "action": {"op": "command", "from": None, "to": None, "argv": None},
+                },
             ],
         }
         bundle_act_json = tmp_path / "bundle-act.json"
@@ -754,6 +873,14 @@ apkg:preview-actions $b
                 needle in proc.stdout,
                 f"preview-actions output missing {needle!r}: {proc.stdout!r}",
             )
+        assert_true(
+            "move null -> b" not in proc.stdout and '"from":null' in proc.stdout,
+            f"preview-actions did not fall through to JSON for null move fields: {proc.stdout!r}",
+        )
+        assert_true(
+            "command null" not in proc.stdout and '"argv":null' in proc.stdout,
+            f"preview-actions did not fall through to JSON for null command argv: {proc.stdout!r}",
+        )
 
         # 13. inspect-script: numbered lines + --check without executing payload
         pwned_script = tmp_path / "pwned-script"

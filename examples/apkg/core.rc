@@ -242,12 +242,8 @@ namespace apkg {
                 return 1
             }
             if (! test -e $_sdir) {
-                mkdir -p -- $_dir || {
+                mkdir -p -m 700 -- $_dir || {
                     echo 'apkg: failed to create handoff store: '^$_dir >[1=2]
-                    return 1
-                }
-                chmod 700 $_sdir || {
-                    echo 'apkg: failed to set mode 0700 on handoff store: '^$_dir >[1=2]
                     return 1
                 }
             }
@@ -266,13 +262,37 @@ namespace apkg {
                 echo 'apkg: failed to determine current uid' >[1=2]
                 return 1
             }
-            _owner=``($nl){stat -f '%u' -- $_dir >[2]/dev/null}
-            _mode=``($nl){stat -f '%Lp' -- $_dir >[2]/dev/null}
-            if (~ $#_owner 0 || ~ $#_mode 0) {
-                _owner=``($nl){stat -c '%u' -- $_dir >[2]/dev/null}
-                _mode=``($nl){stat -c '%a' -- $_dir >[2]/dev/null}
+            _owner=``($nl){stat -c '%u' -- $_dir >[2]/dev/null}
+            _owner_ok=no
+            if (~ $bqstatus '' && ~ $#_owner 1) {
+                if (env 'APKG_V='^$_owner awk 'BEGIN { exit ENVIRON["APKG_V"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                    _owner_ok=yes
+                }
             }
-            if (! ~ $#_owner 1 || ! ~ $#_mode 1) {
+            if (~ $_owner_ok no) {
+                _owner=``($nl){stat -f '%u' -- $_dir >[2]/dev/null}
+                if (~ $bqstatus '' && ~ $#_owner 1) {
+                    if (env 'APKG_V='^$_owner awk 'BEGIN { exit ENVIRON["APKG_V"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                        _owner_ok=yes
+                    }
+                }
+            }
+            _mode=``($nl){stat -c '%a' -- $_dir >[2]/dev/null}
+            _mode_ok=no
+            if (~ $bqstatus '' && ~ $#_mode 1) {
+                if (env 'APKG_V='^$_mode awk 'BEGIN { exit ENVIRON["APKG_V"] ~ /^[0-7]+$/ ? 0 : 1 }') {
+                    _mode_ok=yes
+                }
+            }
+            if (~ $_mode_ok no) {
+                _mode=``($nl){stat -f '%Lp' -- $_dir >[2]/dev/null}
+                if (~ $bqstatus '' && ~ $#_mode 1) {
+                    if (env 'APKG_V='^$_mode awk 'BEGIN { exit ENVIRON["APKG_V"] ~ /^[0-7]+$/ ? 0 : 1 }') {
+                        _mode_ok=yes
+                    }
+                }
+            }
+            if (~ $_owner_ok no || ~ $_mode_ok no) {
                 echo 'apkg: failed to inspect ownership/mode of handoff store: '^$_dir >[1=2]
                 return 1
             }
@@ -813,15 +833,23 @@ namespace apkg {
                                 _op=$_raw_op
                             }
                         }
+                        _rendered=no
                         if (~ $_op 'move' && ~ **{:has? from $_act} true && ~ **{:has? to $_act} true) {
                             _from={:get from $_act}
                             _to={:get to $_act}
-                            printf '[%s] %s: %s %s -> %s\n' $_id $_lbl $_op $_from $_to
+                            if (~ **{:string? $_from} true && ~ **{:string? $_to} true) {
+                                printf '[%s] %s: %s %s -> %s\n' $_id $_lbl $_op $_from $_to
+                                _rendered=yes
+                            }
                         } else if (~ $_op 'command' && ~ **{:has? argv $_act} true) {
                             _argv={:get argv $_act}
-                            _argv_json={:encode json $_argv}
-                            printf '[%s] %s: %s %s\n' $_id $_lbl $_op $_argv_json
-                        } else {
+                            if (~ **{:vector? $_argv} true) {
+                                _argv_json={:encode json $_argv}
+                                printf '[%s] %s: %s %s\n' $_id $_lbl $_op $_argv_json
+                                _rendered=yes
+                            }
+                        }
+                        if (~ $_rendered no) {
                             _act_json={:encode json $_act}
                             printf '[%s] %s: %s\n' $_id $_lbl $_act_json
                         }
