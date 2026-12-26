@@ -120,6 +120,7 @@ editor_actions! {
     InsertLiteralSpace, "insert-literal-space", "Insert a space without expanding an abbreviation.";
     TransposeChars, "transpose-chars", "Swap neighboring characters.";
     TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
+    FormatDraft, "format-draft", "Format the current draft as one undoable edit.";
     Undo, "undo", "Undo the last buffer edit.";
     HistoryPrevious, "history-previous", "Move to an older command.";
     HistoryNext, "history-next", "Move to a newer command.";
@@ -254,6 +255,15 @@ impl From<Completion> for CategorizedCompletion {
 }
 
 pub trait Hooks {
+    fn format_draft(&self, source: &str) -> Option<crate::core::source_format::Formatted> {
+        crate::core::source_format::format_source(
+            source.as_bytes(),
+            crate::core::Dialect::Plan9Port,
+            true,
+        )
+        .ok()
+    }
+
     fn refresh_preferences(&mut self) -> bool {
         false
     }
@@ -522,6 +532,24 @@ impl State {
         if let Some(snapshot) = self.undo.pop() {
             self.restore(snapshot);
         }
+    }
+
+    fn format_draft(&mut self, hooks: &impl Hooks) {
+        let Some(formatted) = hooks.format_draft(self.source()) else {
+            return;
+        };
+        if formatted.edits.is_empty() {
+            return;
+        }
+        let cursor = formatted.map_offset(self.cursor);
+        let mark = self.mark.map(|mark| formatted.map_offset(mark));
+        let Ok(text) = String::from_utf8(formatted.bytes) else {
+            return;
+        };
+        self.record();
+        self.text = text;
+        self.cursor = cursor;
+        self.mark = mark;
     }
 
     fn previous(&self) -> usize {
@@ -2327,6 +2355,7 @@ fn apply_editor_action(
             state.delete_path_component(context);
         }
         InsertLiteralSpace => state.insert(" "),
+        FormatDraft => state.format_draft(hooks),
         Undo => state.undo(),
         TransposeChars => state.transpose_chars(),
         TransposeArguments => {

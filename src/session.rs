@@ -1420,6 +1420,15 @@ impl Hooks for EditSession<'_> {
         self.results.clear();
     }
 
+    fn format_draft(&self, source: &str) -> Option<core::source_format::Formatted> {
+        core::source_format::format_source(
+            source.as_bytes(),
+            self.shell.dialect(),
+            self.shell.structured_data(),
+        )
+        .ok()
+    }
+
     fn history(&mut self) -> Vec<String> {
         if let Err(error) = self.history.refresh() {
             eprintln!("rcrs: history: {error}");

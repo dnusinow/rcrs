@@ -1725,6 +1725,24 @@ fn replay_submits_an_edited_recall_and_loads_the_next_entry_without_running_it()
 }
 
 #[test]
+fn bound_format_draft_edits_without_submitting() {
+    with_keys_prompt(
+        |tty, received| {
+            submit_setup(tty, received, "bind emacs ctrl-o editor format-draft");
+
+            // Formatting inserts the final newline and keeps the cursor at EOF.
+            tty.write_all(b"echo   first\x0fecho second\r").unwrap();
+            wait_for_keys_prompt(tty, received);
+
+            tty.write_all(b"echo   unexpected\x0f\x03").unwrap();
+            wait_for_keys_prompt(tty, received);
+            submit_setup(tty, received, "true");
+        },
+        "first\nsecond\n",
+    );
+}
+
+#[test]
 fn external_editor_loads_a_multiline_draft_and_keeps_a_failed_edit_out() {
     with_keys_prompt(
         |tty, received| {
