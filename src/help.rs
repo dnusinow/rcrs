@@ -481,7 +481,9 @@ fn describe(shell: &Shell, name: &OsStr, docs: &BTreeMap<&str, Doc>) -> Option<T
         entry
     }));
     if builtin.is_none()
-        && let Some(doc) = name.to_str().and_then(catalog::session_doc)
+        && let Some(doc) = name
+            .to_str()
+            .and_then(|word| catalog::session_doc(word, shell.structured_data()))
     {
         let mut entry = Topic::from_doc(doc, None);
         entry.available = false;

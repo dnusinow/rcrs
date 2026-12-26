@@ -232,23 +232,25 @@ const SESSION: &[Doc] = &[
     ),
 ];
 
-const NATIVE_SESSION: &[Doc] = &[example(
-    "config",
-    "config [browse|list|show|set|try|apply|follow|reset|refresh|file] [ARG ...]",
-    "Browse, apply, and save live shell preferences.",
-    &[
+const NATIVE_SESSION: &[Doc] = &[
+    example(
         "config",
-        "config set appearance.theme workbench",
-        "config list |> :to json",
-    ],
-)];
-
-const NATIVE: &[Doc] = &[
+        "config [browse|list|show|set|try|apply|follow|reset|refresh|file] [ARG ...]",
+        "Browse, apply, and save live shell preferences.",
+        &[
+            "config",
+            "config set appearance.theme workbench",
+            "config list |> :to json",
+        ],
+    ),
     doc(
         "menu",
         "menu SUBCOMMAND [ARG ...]",
         "Configure or inspect programmable menu frontends.",
     ),
+];
+
+const NATIVE: &[Doc] = &[
     doc(
         "set",
         "set [-o | +o] rc-substitution",
@@ -718,10 +720,11 @@ fn operation(name: &'static str, short: &'static str) -> Doc {
         })
 }
 
-pub fn session_doc(name: &str) -> Option<Doc> {
+pub fn session_doc(name: &str, native: bool) -> Option<Doc> {
     SESSION
         .iter()
         .chain(JOBS)
+        .chain(NATIVE_SESSION.iter().filter(move |_| native))
         .copied()
         .find(|entry| entry.name == name)
 }

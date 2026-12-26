@@ -229,3 +229,126 @@ fn data_operation_help_uses_explicit_formats_and_data_last_signatures() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"\":to FORMAT VALUE | :to --pretty rcrs VALUE\"\n\":update PATH FUNCTION VALUE\"\n\":select-keys KEYS DICT\"\n\":rename-keys RENAMES DICT\"\n\":conj [ITEM ...] VECTOR\"\n");
 }
+
+#[test]
+fn batch_help_marks_native_session_commands_menu_and_config_unavailable() {
+    let output = rcrs()
+        .args([
+            "-c",
+            "help menu |> :to json; help config |> :to json; help list |> :to json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines = stdout.lines();
+    let menu: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(menu["name"], "menu");
+    assert_eq!(menu["kind"], "builtin");
+    assert_eq!(menu["available"], false);
+
+    let config: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(config["name"], "config");
+    assert_eq!(config["kind"], "builtin");
+    assert_eq!(config["available"], false);
+
+    let inventory: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let entries = inventory.as_array().unwrap();
+    for name in ["menu", "config"] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name} in batch help list"));
+        assert_eq!(entry["available"], false, "{name}: {entry}");
+    }
+}
+
+#[test]
+fn whatis_reports_core_builtins_accurately_across_dialects_and_modes() {
+    let plan9_native = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=plan9port",
+            "--structured-data",
+            "-c",
+            "whatis true false rfork",
+        ])
+        .output()
+        .unwrap();
+    assert!(plan9_native.status.success(), "{plan9_native:?}");
+    assert_eq!(
+        String::from_utf8(plan9_native.stdout).unwrap(),
+        "builtin true\nbuiltin false\nbuiltin rfork\n"
+    );
+
+    let plan9_classic = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=plan9port",
+            "--rc-compat",
+            "-c",
+            "whatis true false rfork",
+        ])
+        .output()
+        .unwrap();
+    assert!(plan9_classic.status.success(), "{plan9_classic:?}");
+    assert_eq!(
+        String::from_utf8(plan9_classic.stdout).unwrap(),
+        "builtin true\nbuiltin false\nbuiltin rfork\n"
+    );
+
+    let plan9_no_umask = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=plan9port",
+            "--rc-compat",
+            "-c",
+            "path=(); whatis umask",
+        ])
+        .output()
+        .unwrap();
+    assert!(!plan9_no_umask.status.success(), "{plan9_no_umask:?}");
+
+    let plan9_no_return = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=plan9port",
+            "--rc-compat",
+            "-c",
+            "path=(); whatis return",
+        ])
+        .output()
+        .unwrap();
+    assert!(!plan9_no_return.status.success(), "{plan9_no_return:?}");
+
+    let rakitzis_classic = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=rakitzis",
+            "--rc-compat",
+            "-c",
+            "whatis -b true false echo umask return",
+        ])
+        .output()
+        .unwrap();
+    assert!(rakitzis_classic.status.success(), "{rakitzis_classic:?}");
+    assert_eq!(
+        String::from_utf8(rakitzis_classic.stdout).unwrap(),
+        "builtin true\nbuiltin false\nbuiltin echo\nbuiltin umask\nbuiltin return\n"
+    );
+
+    let rakitzis_no_rfork = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["--dialect=rakitzis", "--rc-compat", "-c", "whatis -b rfork"])
+        .output()
+        .unwrap();
+    assert!(!rakitzis_no_rfork.status.success(), "{rakitzis_no_rfork:?}");
+
+    let mut plain = rcrs::core::Shell::new(rcrs::core::Dialect::Plan9Port, "rcrs".into(), vec![]);
+    plain
+        .run(b"path=(); whatis jobs fg bg >/dev/null >[2]/dev/null")
+        .unwrap();
+    assert_ne!(plain.status(), 0);
+
+    let mut with_jobs =
+        rcrs::core::Shell::new(rcrs::core::Dialect::Plan9Port, "rcrs".into(), vec![]);
+    with_jobs.set_terminal(None).unwrap();
+    with_jobs
+        .run(b"path=(); whatis jobs fg bg >/dev/null >[2]/dev/null")
+        .unwrap();
+    assert_eq!(with_jobs.status(), 0);
+}

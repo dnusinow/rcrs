@@ -2712,6 +2712,40 @@ impl Shell {
             .collect()
     }
 
+    fn is_core_builtin(&self, name: &[u8]) -> bool {
+        matches!(
+            name,
+            b"cd"
+                | b"eval"
+                | b"exec"
+                | b"exit"
+                | b"flag"
+                | b"wait"
+                | b"shift"
+                | b"whatis"
+                | b"."
+                | b"builtin"
+                | b"true"
+                | b"false"
+        ) || self.dialect == Dialect::Plan9Port && name == b"rfork"
+            || self.dialect == Dialect::Rakitzis && matches!(name, b"echo" | b"umask")
+            || (self.structured_data() || self.dialect == Dialect::Rakitzis)
+                && matches!(name, b"break" | b"continue" | b"return")
+            || self.jobs.is_some() && matches!(name, b"jobs" | b"fg" | b"bg")
+            || self.structured_data()
+                && (matches!(
+                    name,
+                    b"yield"
+                        | b"namespace"
+                        | b"import"
+                        | b"export"
+                        | b"pushd"
+                        | b"popd"
+                        | b"dirs"
+                        | b"set"
+                ) || self.is_library_command(name))
+    }
+
     fn whatis(&mut self, args: &[Bytes]) -> Result<(), Error> {
         let mut flags: HashSet<u8> = HashSet::new();
         let mut names = args;
@@ -2777,38 +2811,8 @@ impl Shell {
                 write_function(&mut output, definition, body, self.dialect)?;
                 found = true;
             } else if show(b'b')
-                && (name != b"echo" || self.dialect == Dialect::Rakitzis)
                 && (self.hook.is_some() && self.handler_names.contains(name)
-                    || self.structured_data()
-                        && (matches!(
-                            name.as_slice(),
-                            b"yield"
-                                | b"namespace"
-                                | b"import"
-                                | b"export"
-                                | b"pushd"
-                                | b"popd"
-                                | b"dirs"
-                                | b"set"
-                        ) || self.is_library_command(name))
-                    || matches!(
-                        name.as_slice(),
-                        b"cd"
-                            | b"echo"
-                            | b"eval"
-                            | b"exec"
-                            | b"exit"
-                            | b"flag"
-                            | b"wait"
-                            | b"shift"
-                            | b"whatis"
-                            | b"."
-                            | b"builtin"
-                            | b"umask"
-                            | b"break"
-                            | b"continue"
-                            | b"return"
-                    ))
+                    || self.is_core_builtin(name))
             {
                 output.write_all(b"builtin ")?;
                 output.write_all(&format::quote_word(name))?;
