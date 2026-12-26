@@ -613,6 +613,10 @@ namespace apkg {
                     _h_mode='path'
                 }
             }
+            if (~ $_h_mode 'path' && ~ $_h_save no) {
+                printf 'apkg: handback is %s bytes (> 4096) and cannot emit a path reference with --no-save (pass --inline or omit --no-save)\n' $_h_bytes >[1=2]
+                return 1
+            }
 
             if (~ $_h_save yes) {
                 _h_dir={store-dir} || return 1

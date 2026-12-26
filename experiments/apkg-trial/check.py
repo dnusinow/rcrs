@@ -2435,6 +2435,21 @@ sys.exit({exit_code})
         assert_eq(set(store_dir.glob("*.handback.json")), after, "--no-save created no file")
         assert_eq(clip_out.read_text(encoding="utf-8"), proc.stdout, "pbcopy fallback received stdout")
 
+        # --no-save on >4096 (auto -> path) fails cleanly without printing or copying
+        clip_out.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(b4097_json))}}}\napkg:handback --no-save --copy $b",
+            extra_env={"RCRS_APKG_CLIPBOARD_CMD": str(mock_clip)},
+        )
+        assert_fail(proc, "handback --no-save on >4096 rejected")
+        assert_eq(proc.stdout, "", "--no-save on >4096 emits nothing to stdout")
+        assert_true(
+            "--inline" in proc.stderr and "--no-save" in proc.stderr,
+            f"expected actionable diagnostic, got: {proc.stderr!r}",
+        )
+        assert_true(not clip_out.exists(), "--no-save on >4096 must not write clipboard")
+        assert_eq(set(store_dir.glob("*.handback.json")), after, "--no-save on >4096 saved no file")
+
         # --no-save --inline on >4096 writes no file and prints JSON
         proc = run_ep(
             f"b={{:read json {rc_quote(str(b4097_json))}}}\napkg:handback --no-save --inline $b",
