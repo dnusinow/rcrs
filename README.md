@@ -417,6 +417,26 @@ work is ongoing.
 To run directly from the checkout, use `cargo run`. To check an rc script's
 syntax, use `cargo run -- --check FILE`.
 
+## Source formatting
+
+```sh
+rcrs --format script.rc
+rcrs --format -
+rcrs --format --diff script.rc
+rcrs --format --check script.rc rcrc
+```
+
+Print mode writes one formatted input to stdout. Check mode lists the
+paths that would change, and diff mode prints unified diffs. Check and
+diff accept several explicit paths or a single stdin stream (`-`).
+Use `--` before paths beginning with a dash. The formatter reads source
+without loading the startup file or executing commands. Put dialect and
+compatibility flags before `--format`, as in
+`rcrs --rc-compat --dialect rakitzis --format old.rc`.
+
+The exit status is 0 on success, 1 when check or diff finds changes, and
+2 on any error. The standalone `rcrs --check FILE` checks syntax.
+
 ## Editor and agent integration
 
 The [rcrs agent plugin](plugins/rcrs/README.md) helps Codex write and

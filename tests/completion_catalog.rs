@@ -626,6 +626,9 @@ fn completes_rcrs_cli_options_and_operands() {
     fs::write(temp.0.join("my script.rc"), "").unwrap();
     for (line, candidate) in [
         ("rcrs --ana", "--analyze "),
+        ("rcrs --form", "--format "),
+        ("rcrs --format --ch", "--check "),
+        ("rcrs --format --di", "--diff "),
         ("rcrs --dialect ra", "rakitzis "),
         ("rcrs '--dialect=pl", "'--dialect=plan9port' "),
         ("rcrs --dialect rakitzis --rc", "--rc-compat "),
@@ -633,6 +636,7 @@ fn completes_rcrs_cli_options_and_operands() {
         ("rcrs --tutorial experienced --co", "--coach "),
         ("rcrs --tutorial --coach cl", "claude "),
         ("rcrs --check 'my s", "'my script.rc' "),
+        ("rcrs --format --diff 'my s", "'my script.rc' "),
         ("rcrs --analyze 'my s", "'my script.rc' "),
         ("rcrs --import-zsh-history 'my s", "'my script.rc' "),
     ] {
