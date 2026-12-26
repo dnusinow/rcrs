@@ -285,28 +285,41 @@ mod tests {
         let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
         shell.set_structured_data(true);
         let session = Session::new(&mut shell, false);
-
-        let browse_ctx =
-            rcrs::completion::context_with_mode("config browse ", 14, Dialect::Plan9Port, true)
-                .unwrap();
-        let browse_values: Vec<String> = preference_completions(&session, &shell, &browse_ctx)
-            .unwrap()
-            .into_iter()
-            .map(|c| c.value)
-            .collect();
-        let set_ctx =
-            rcrs::completion::context_with_mode("config set ", 11, Dialect::Plan9Port, true)
-                .unwrap();
-        let set_values: Vec<String> = preference_completions(&session, &shell, &set_ctx)
-            .unwrap()
-            .into_iter()
-            .map(|c| c.value)
-            .collect();
-
         let group = preferences::preference_groups().next().unwrap();
-        assert!(browse_values.iter().any(|value| value == group));
-        assert!(!set_values.iter().any(|value| value == group));
-        assert!(set_values.iter().any(|value| value == "appearance.theme"));
+
+        for (op, expect_read_only, expect_group) in [
+            ("browse", true, true),
+            ("show", true, false),
+            ("set", false, false),
+            ("try", false, false),
+            ("follow", false, false),
+            ("reset", false, false),
+        ] {
+            let line = format!("config {op} ");
+            let ctx =
+                rcrs::completion::context_with_mode(&line, line.len(), Dialect::Plan9Port, true)
+                    .unwrap();
+            let values: Vec<String> = preference_completions(&session, &shell, &ctx)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.value)
+                .collect();
+
+            assert!(
+                values.iter().any(|value| value == "appearance.theme"),
+                "expected writable preference in `config {op}`"
+            );
+            assert_eq!(
+                values.iter().any(|value| value == "system.dialect"),
+                expect_read_only,
+                "unexpected read-only preference visibility in `config {op}`"
+            );
+            assert_eq!(
+                values.iter().any(|value| value == group),
+                expect_group,
+                "unexpected group visibility in `config {op}`"
+            );
+        }
     }
 
     #[test]

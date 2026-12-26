@@ -158,7 +158,9 @@ mod tests {
     fn open_is_idempotent_per_session_and_cancel_preserves_pinned_functions() {
         let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
         shell.set_structured_data(true);
-        shell.run(b"fn my_render { echo ok }\n").unwrap();
+        shell
+            .run(b"fn my_render { echo ok }\nfn other_render { echo other }\n")
+            .unwrap();
 
         let mut host = MenuHost::default();
         host.open(&mut shell, 1, &resolved_with_render("my_render"));
@@ -168,16 +170,29 @@ mod tests {
                 .is_some_and(|f| f.functions.contains_key("my_render"))
         );
 
-        // Re-opening the same session_id keeps the originally pinned functions.
+        // Re-opening the same session_id keeps the originally pinned functions
+        // even when the competing function is defined.
         host.open(&mut shell, 1, &resolved_with_render("other_render"));
-        assert!(
-            host.functions
-                .as_ref()
-                .is_some_and(|f| f.functions.contains_key("my_render"))
-        );
+        assert!(host.functions.as_ref().is_some_and(|f| {
+            f.functions.contains_key("my_render") && !f.functions.contains_key("other_render")
+        }));
 
-        // cancel() drops only an in-flight callback, preserving pinned functions.
+        // Populate an active callback slot, verify cancel() drops it while
+        // preserving pinned functions (without forking under parallel tests).
+        host.callback = Some(MenuCallback {
+            session_id: 1,
+            name: "my_render".into(),
+            snapshot: Value::Null,
+            capture: None,
+            result: Some(Ok(Value::String("cached".into()))),
+        });
+        assert_eq!(
+            host.callback(&mut shell, &[], 1, "my_render", Value::Null),
+            Some(Ok(Value::String("cached".into())))
+        );
         host.cancel();
+        assert!(host.callback.is_none());
+        assert!(!host.is_pending());
         assert!(
             host.functions
                 .as_ref()
@@ -185,7 +200,15 @@ mod tests {
         );
 
         // close() drops both callbacks and pinned functions.
+        host.callback = Some(MenuCallback {
+            session_id: 1,
+            name: "my_render".into(),
+            snapshot: Value::Null,
+            capture: None,
+            result: Some(Ok(Value::Null)),
+        });
         host.close();
+        assert!(host.callback.is_none());
         assert!(host.functions.is_none());
         assert_eq!(
             host.callback(&mut shell, &[], 1, "my_render", Value::Null),
