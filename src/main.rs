@@ -1,4 +1,5 @@
 mod config;
+mod formatter_cli;
 mod help;
 mod lsp;
 mod session;
@@ -17,6 +18,7 @@ use std::process::ExitCode;
 const USAGE: &str =
     "Usage: rcrs [--dialect=plan9port|rakitzis] [--rc-compat] [--clean] [-eIilnpsvx] [-c COMMAND | SCRIPT] [ARG ...]
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --check FILE
+       rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --format [--check | --diff] [--] FILE ...
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --analyze FILE
        rcrs [--dialect=plan9port|rakitzis] [--rc-compat] --lsp
        rcrs --tutorial [beginner | experienced]
@@ -54,6 +56,7 @@ fn main() -> ExitCode {
 struct Options {
     dialect: Option<OsString>,
     check: bool,
+    format: bool,
     migrate_profile: bool,
     analyze: bool,
     lsp: bool,
@@ -94,6 +97,9 @@ fn options<'a>(
             opts.clean = true;
         } else if arg == "--lsp" {
             opts.lsp = true;
+        } else if arg == "--format" {
+            opts.format = true;
+            return Ok((opts, rest));
         } else if arg == "--analyze" {
             let [file] = rest else {
                 return Err("--analyze requires one file".into());
@@ -237,6 +243,21 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
     let structured_data = opts
         .structured_data
         .unwrap_or_else(|| env::var_os("RCRS_COMPAT").as_deref() != Some(OsStr::new("1")));
+    if opts.format {
+        if opts.check
+            || opts.lsp
+            || opts.clean
+            || opts.interactive.is_some()
+            || !opts.flags.is_empty()
+        {
+            return Err((
+                2,
+                "--format accepts only dialect and compatibility options before the flag".into(),
+            ));
+        }
+        return formatter_cli::run(operands, dialect, structured_data)
+            .map_err(|message| (2, message));
+    }
     if opts.analyze || opts.lsp {
         if opts.check
             || opts.interactive.is_some()

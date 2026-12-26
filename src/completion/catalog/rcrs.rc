@@ -49,11 +49,15 @@ for (arg in $comp_args) {
     switch ($pending) {
     case dialect
         pending=''
+    case format
+        exit 0
     case *
         if (! ~ $pending '') exit 0
         switch ($arg) {
         case --dialect
             pending=dialect
+        case --format
+            pending=format
         case --check --analyze --import-zsh-history
             exit 0
         case -- --init --lsp --help -h --version
@@ -71,6 +75,11 @@ for (arg in $comp_args) {
 }
 
 switch ($pending) {
+case format
+    if (~ $comp_prefix -*) {
+        comp-item --check options 'List inputs that would change' space
+        comp-item --diff options 'Show formatting changes as a unified diff' space
+    }
 case dialect
     comp-item plan9port dialects 'Use plan9port rc compatibility' space
     comp-item rakitzis dialects 'Use Rakitzis rc compatibility' space
@@ -81,6 +90,7 @@ case ''
     case -*
         comp-item --dialect options 'Choose the rc dialect' space
         comp-item --check options 'Check a script for syntax errors' space
+        comp-item --format options 'Format rcrs source' space
         comp-item --analyze options 'Analyze a script and emit JSON' space
         comp-item --lsp options 'Start the language server over stdio' space
         comp-item --rc-compat options 'Disable structured data extensions' space

@@ -15,6 +15,13 @@ rcrs \- interactive and scripting shell based on Plan 9 rc
 .br
 .B rcrs
 .RI [ dialect-options ]
+.B \-\-format
+.RB [ \-\-check " | " \-\-diff ]
+.RB [ \-\- ]
+.IR file " ..."
+.br
+.B rcrs
+.RI [ dialect-options ]
 .B \-\-lsp
 .br
 .B rcrs
@@ -100,6 +107,23 @@ Check the syntax of a file without executing it.
 Use
 .B \-
 to read from standard input.
+.TP
+.B \-\-format
+Format source without reading the startup file or executing commands.
+By default, format one input and print the result to standard output.
+Follow the option with
+.B \-\-check
+to list paths that would change, or
+.B \-\-diff
+to print unified diffs.
+Check and diff accept multiple explicit paths.
+Use
+.B \-
+alone for standard input and place
+.B \-\-
+before paths that begin with a dash.
+Place dialect and compatibility options before
+.BR \-\-format .
 .TP
 .BI \-\-analyze " file"
 Emit JSON diagnostics and symbols with byte ranges.
@@ -191,12 +215,15 @@ History journal, normally under
 Script and command execution return the shell's resulting status as a
 process exit code.
 Syntax checking returns zero for valid input and a nonzero status on error.
+Formatting returns zero on success, one if check or diff finds changes,
+and two if any input or option causes an error.
 Analysis returns zero when no diagnostics are produced and one when
 diagnostics are present.
 .SH EXAMPLES
 .nf
 rcrs -c 'echo hello'
 rcrs --check script.rc
+rcrs --format --diff script.rc
 rcrs --rc-compat script.rc
 .fi
 .PP
