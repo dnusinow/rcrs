@@ -512,16 +512,126 @@ fn retired_substitution_and_redirection_are_available_in_classic_rakitzis() {
 }
 
 #[test]
+fn native_double_backquotes_are_rejected_with_migration_diagnostic() {
+    let binary = env!("CARGO_BIN_EXE_rcrs");
+    for dialect in ["plan9port", "rakitzis"] {
+        for source in [
+            "echo ``$nl{echo hi}",
+            "echo ``''{echo hi}",
+            "echo ``$nul{printf 'a\\000b'}",
+        ] {
+            for args in [
+                vec!["--dialect", dialect, "-c", source],
+                vec!["--dialect", dialect, "--check", "-"],
+                vec!["--dialect", dialect, "--analyze", "-"],
+                vec!["--dialect", dialect, "--format", "-"],
+            ] {
+                let mut child = Command::new(binary)
+                    .env_remove("RCRS_COMPAT")
+                    .args(&args)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                if args.last() == Some(&"-") {
+                    use std::io::Write;
+                    child
+                        .stdin
+                        .take()
+                        .unwrap()
+                        .write_all(source.as_bytes())
+                        .unwrap();
+                }
+                let output = child.wait_with_output().unwrap();
+                let combined = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                if args.contains(&"--analyze") {
+                    assert!(
+                        combined.contains("--rc-compat") && combined.contains("ifs="),
+                        "{dialect} {args:?} {source}: {combined}"
+                    );
+                } else {
+                    assert!(
+                        !output.status.success(),
+                        "{dialect} {args:?} {source}: {output:?}"
+                    );
+                    assert!(
+                        combined.contains("--rc-compat") && combined.contains("ifs="),
+                        "{dialect} {args:?} {source}: {combined}"
+                    );
+                }
+            }
+        }
+
+        let classic = Command::new(binary)
+            .env_remove("ifs")
+            .args([
+                "--rc-compat",
+                "--dialect",
+                dialect,
+                "-c",
+                "nl='\n'; printf '<%s>' ``$nl{printf 'a b\\nc'}",
+            ])
+            .output()
+            .unwrap();
+        assert!(classic.status.success(), "{dialect}: {classic:?}");
+        assert_eq!(classic.stdout, b"<a b><c>");
+    }
+
+    // Review Focus #1: legacy profile migration still parses surrounding
+    // pre-v2 native executable code containing double backquotes.
+    let dir = std::env::temp_dir().join(format!(
+        "rcrs-migrate-double-bq-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let profile = dir.join("rc");
+    std::fs::write(
+        &profile,
+        "config preferences {{ editor.keymap vi }}\nfn my_helper { x=``$nl{echo ok}; echo $x }\n",
+    )
+    .unwrap();
+    let migrated = Command::new(binary)
+        .args(["--migrate-profile", profile.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(migrated.status.success(), "{migrated:?}");
+    let out = String::from_utf8_lossy(&migrated.stdout);
+    assert!(out.contains("editor.keymap: vi"), "{out}");
+    assert!(out.contains("x=``$nl{echo ok}"), "{out}");
+}
+
+#[test]
 fn explicit_backquotes_preserve_nul_records_and_scoped_separators() {
     let source = r#"
-printf '<%s>' ``$nul{printf 'a b\000x\ny\000*\000a b\000'}
+ifs=$nul {
+    printf '<%s>' `{printf 'a b\000x\ny\000*\000a b\000'}
+}
 printf '[%s]' `{printf 'a\r\nb'}
 ifs=$nl {
-    printf '{%s}' ``$defaultifs{printf 'c d\r\ne'}
+    ifs=$defaultifs {
+        printf '{%s}' `{printf 'c d\r\ne'}
+    }
     printf '(%s)' `{printf 'f g\nh'}
 }
+ifs='' {
+    whole=`{printf 'a b\n\n'}
+    printf '|%s|' $whole
+}
 sep=$nul
-ifs=$sep printf '<%s>' `{/usr/bin/printf 'external\000record'}
+ifs=$sep {
+    printf '<%s>' `{/usr/bin/printf 'external\000record'}
+}
+ifs=$nl {
+    bad=`{echo plausible; exit 7} || echo 'err:'^$bqstatus
+}
+printf 'after:%s' `{printf 'x y'}
 "#;
     for dialect in ["plan9port", "rakitzis"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
@@ -533,7 +643,7 @@ ifs=$sep printf '<%s>' `{/usr/bin/printf 'external\000record'}
         assert!(output.status.success(), "{dialect}: {output:?}");
         assert_eq!(
             output.stdout,
-            b"<a b><x\ny><*><a b>[a][b]{c}{d}{e}(f g)(h)<external><record>"
+            b"<a b><x\ny><*><a b>[a][b]{c}{d}{e}(f g)(h)|a b\n\n|<external><record>err:7\nafter:xafter:y"
         );
     }
 }
@@ -563,7 +673,10 @@ echo `{echo unexpected; exit 7} || echo $status
         assert_eq!(output.stdout, b"7\nprevious\n7\n7\n7\n2\nlegacy\n7\n");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("NUL") && !stderr.contains("unexpected\n"),
+            stderr.contains("NUL")
+                && stderr.contains("ifs=$nul")
+                && !stderr.contains("``$nul")
+                && !stderr.contains("unexpected\n"),
             "{stderr}"
         );
     }
@@ -594,7 +707,7 @@ fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() 
                 "--dialect",
                 dialect,
                 "-c",
-                "printf '<%s>' `{printf 'a b:c'}; printf '<%s>' ``$defaultifs{printf 'a b:c'}",
+                "printf '<%s>' `{printf 'a b:c'}; ifs=$defaultifs { printf '<%s>' `{printf 'a b:c'} }",
             ])
             .output()
             .unwrap();
@@ -633,7 +746,8 @@ fn lookup_value { :vector `{exit 7} }
 echo **{lookup_value} || echo $status
 if (echo `{exit 7}) echo unexpected
 ! echo `{exit 7}
-echo `` ({{invalid: selector}}) {echo unexpected >[1=2]} || echo $status
+ifs=$nl { echo `{printf 'a\000b'} } || echo $status
+printf '[%s]' `{printf 'restored ifs'}
 echo `{exit 9}
 echo unexpected
 "#;
@@ -643,10 +757,10 @@ echo unexpected
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(9), "{dialect}: {output:?}");
-        assert_eq!(output.stdout, b"7\n2\n");
+        assert_eq!(output.stdout, b"7\n2\n[restored][ifs]");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("separator") && !stderr.contains("unexpected"),
+            stderr.contains("ifs=$nul") && !stderr.contains("unexpected"),
             "{stderr}"
         );
     }
@@ -851,13 +965,8 @@ fn collection_punctuation_starts_new_rc_expressions() {
 :to json {{k:# ignore ' unmatched quote and }
  b}}
 {{printf '%s\n' a,b a:b a,#}}
-:to json {{``,{printf 'a,b'},one}}
-:to json {{``:{printf 'a:b'},one}}
-:to json {{``, {printf 'a,b'}, one}}
-:to json {{``: {printf 'a:b'}, one}}
-:to json {{``,{{printf a}},one}}
-:to json {{``:{{printf a}},one}}
-:to json {{k:``,{{printf a}},other:b}}
+ifs=, { :to json {{`{printf 'a,b'},one}} }
+ifs=: { :to json {{`{printf 'a:b'},one}} }
 printf '%s\n' else else^where
 if (false) { printf wrong } else { printf '%s\n' else }
 if (false) printf wrong else printf '%s\n' else^where
@@ -867,7 +976,7 @@ if (false) printf wrong else printf '%s\n' else^where
             .unwrap();
         assert!(output.status.success(), "{dialect}: {output:?}");
         assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
-        assert_eq!(output.stdout, b"[\"one\",\"/task3-home\"]\n[\"one\",\"/task3-home\"]\n{\"k\":\"/task3-home\"}\n{\"k\":\"/task3-home\"}\n[\"a\",\"x\"]\n[\"a\",\"x\"]\n{\"k\":\"x\"}\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n{\"k\":\"b\"}\na,b\na:b\na,#\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\n[\"a\",\"one\"]\n[\"a\",\"one\"]\n{\"k\":\"a\",\"other\":\"b\"}\nelse\nelsewhere\nelse\nelsewhere\n");
+        assert_eq!(output.stdout, b"[\"one\",\"/task3-home\"]\n[\"one\",\"/task3-home\"]\n{\"k\":\"/task3-home\"}\n{\"k\":\"/task3-home\"}\n[\"a\",\"x\"]\n[\"a\",\"x\"]\n{\"k\":\"x\"}\n[\"a\",\"b\"]\n[\"a\",\"b\"]\n{\"k\":\"b\"}\na,b\na:b\na,#\n[\"a\",\"b\",\"one\"]\n[\"a\",\"b\",\"one\"]\nelse\nelsewhere\nelse\nelsewhere\n");
     }
 }
 
@@ -1148,7 +1257,7 @@ show $cfg(server, ports, 2)
 show $cfg(server)(ports)(2)
 show $cfg($selector)
 prefix=(server ports); show $cfg($prefix,2)
-show $cfg(``,{printf '%s' server,ports}, 2)
+ifs=, { show $cfg(`{printf '%s' server,ports}, 2) }
 show $cfg(server active)
 show $cfg($paths)
 :get $paths $cfg |> :to json

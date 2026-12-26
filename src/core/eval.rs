@@ -1857,16 +1857,11 @@ impl Shell {
             }
             WordKind::Substitute(separator, body) => {
                 let separator = match separator {
-                    Some(word) if self.structured_data() => {
-                        let args = self.typed_arguments(std::slice::from_ref(word))?;
-                        structured::strict_word_arguments(&args)
-                            .map_err(|_| {
-                                Error::substitution_failure(
-                                    Outcome::Exit(2),
-                                    "expected a string or flat list of separator strings",
-                                )
-                            })?
-                            .concat()
+                    Some(_) if self.structured_data() => {
+                        return Err(Error::substitution_failure(
+                            Outcome::Exit(2),
+                            "double backquotes are only supported in --rc-compat; bind ifs in a scoped block such as ifs=$nl { ... }",
+                        ));
                     }
                     Some(word) => self.arguments(std::slice::from_ref(word))?.concat(),
                     None => self.lookup(b"ifs").unwrap_or_default().concat(),
@@ -1884,7 +1879,7 @@ impl Shell {
                     if !separator.contains(&0) && output.contains(&0) {
                         return Err(Error::substitution_failure(
                             Outcome::Exit(2),
-                            "NUL in substitution output: select the NUL separator with ``$nul{...}",
+                            "NUL in substitution output: bind ifs=$nul in a scoped block such as ifs=$nul { ... }",
                         ));
                     }
                 } else {

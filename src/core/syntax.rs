@@ -209,7 +209,6 @@ pub fn lex_with_data(
 /// depth punctuation separates expressions; embedded rc syntax lexes normally.
 struct CollectionDepth {
     nesting: usize,
-    split_separators: usize,
     path: bool,
 }
 
@@ -264,13 +263,11 @@ fn lex_into(
             continue;
         }
         let collection = collections
-            .last_mut()
+            .last()
             .filter(|level| level.nesting == nesting);
-        let collection_punctuation = collection
-            .as_ref()
-            .is_some_and(|level| level.split_separators == 0);
+        let collection_punctuation = collection.is_some();
         let collection_colon =
-            collection_punctuation && collection.as_ref().is_some_and(|level| !level.path);
+            collection_punctuation && collection.is_some_and(|level| !level.path);
         if structured_data
             && !legacy_collections
             && ch == b'{'
@@ -289,25 +286,9 @@ fn lex_into(
             nesting += 2;
             collections.push(CollectionDepth {
                 nesting,
-                split_separators: 0,
                 path: false,
             });
             continue;
-        }
-        if let Some(level) = collection {
-            if ch == b'`' && next == Some(b'`') {
-                level.split_separators += 1;
-            } else if ch == b'{'
-                && level.split_separators > 0
-                && !tokens.last().is_some_and(|token| {
-                    matches!(
-                        token.kind,
-                        TokenKind::Unpack(_) | TokenKind::Op(Op::Substitute)
-                    )
-                })
-            {
-                level.split_separators -= 1;
-            }
         }
         // The passive profile migration parser must classify executable v1
         // source without changing that source or admitting it in native mode.
@@ -613,7 +594,6 @@ fn lex_into(
                 if op == Op::LeftParen && path_parens.contains(&(source_offset + start)) {
                     collections.push(CollectionDepth {
                         nesting,
-                        split_separators: 0,
                         path: true,
                     });
                 }
@@ -1430,7 +1410,7 @@ impl Parser<'_> {
     fn take(&mut self, op: Op) -> bool {
         if self.peek() == Some(&TokenKind::Op(op)) {
             if op == Op::LeftBrace {
-                self.discover_ordinary_group(false);
+                self.discover_ordinary_group();
             }
             self.index += 1;
             true
@@ -1439,12 +1419,12 @@ impl Parser<'_> {
         }
     }
 
-    fn discover_ordinary_group(&mut self, closes_split_separator: bool) {
+    fn discover_ordinary_group(&mut self) {
         if !self.legacy_collections && self.at_collection() {
             let start = self.span().start;
             if !self.ordinary_braces.contains(&start)
                 && self.discovered_group.is_none()
-                && (closes_split_separator || self.group_has_collection_punctuation())
+                && self.group_has_collection_punctuation()
             {
                 self.discovered_group = Some(start);
             }
@@ -2430,17 +2410,17 @@ impl Parser<'_> {
                 WordKind::Variable(op, Box::new(name), subscript)
             }
             TokenKind::Op(op @ (Op::Substitute | Op::SplitSubstitute)) => {
+                if op == Op::SplitSubstitute && self.structured_data && !self.legacy_collections {
+                    return Err(SyntaxError::new(
+                        token.span,
+                        "double backquotes are only supported in --rc-compat; bind ifs in a scoped block such as ifs=$nl { ... }",
+                    ));
+                }
                 let separator = if op == Op::SplitSubstitute {
                     Some(Box::new(self.word()?))
                 } else {
                     None
                 };
-                if op == Op::SplitSubstitute {
-                    // A candidate pair here starts a command body. Even without
-                    // punctuation in the group itself, retokenize so the enclosing
-                    // collection resumes recognizing separators after this body.
-                    self.discover_ordinary_group(true);
-                }
                 let body = if self.take(Op::LeftBrace) {
                     self.grouped_list(Op::RightBrace, GroupKind::Substitution)?
                 } else if !self.structured_data && self.dialect == Dialect::Rakitzis {
@@ -2540,7 +2520,7 @@ mod structured_tests {
     #[test]
     fn native_paths_and_result_groups_round_trip() {
         for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
-            let source = b"fn f { v={ { parse json null } }; echo $cfg(server, ports, 2)(1 2) $cfg('a,b',) $cfg($key) $cfg(``,{printf '%s' a,b}) (ordinary,word) }";
+            let source = b"fn f { v={ { parse json null } }; echo $cfg(server, ports, 2)(1 2) $cfg('a,b',) $cfg($key) $cfg(`{printf '%s' a,b},) (ordinary,word) }";
             let tree = parse_with_data(source, dialect, true).unwrap();
             let Command::List(commands) = tree else {
                 panic!()
