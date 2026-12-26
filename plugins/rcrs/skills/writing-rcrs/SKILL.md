@@ -1,6 +1,6 @@
 ---
 name: writing-rcrs
-description: Use when writing, porting, reviewing, or debugging rcrs commands, .rc scripts for rcrs, rcrc settings, or interactive functions. Also use for shell helpers when the user has chosen rcrs. Excludes unrelated Bash scripts and Rust interpreter development.
+description: Write, port, review, or debug rcrs commands, functions, scripts, and rcrc settings, including structured-data pipelines using the native rcrs library.
 ---
 
 # Write rcrs people can use at the prompt
@@ -36,8 +36,11 @@ files or the login shell.
 
 - [Words and shell state](references/shell.md) covers quoting, lists, control
   flow, substitution, redirection, status, and classic rc differences.
-- [Values and Unix commands](references/data.md) covers `|` versus `|>`,
-  callbacks, JSON, and projecting values to arguments.
+- For structured files or records, use the built-in data library. For example,
+  `:read json jobs.json |> :group-by lam{ :get team $1 } |> :to json`
+  groups records by their string-valued team field. See
+  [data operations and Unix boundaries](references/data.md) for lookup,
+  edits, callbacks, and passing the result to another program.
 
 Use the target executable for checks. From an ordinary host shell, run
 `rcrs --check file.rc` for parsing and `rcrs --analyze file.rc` for JSON

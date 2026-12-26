@@ -3,7 +3,9 @@
 The [writing-rcrs skill](skills/writing-rcrs/SKILL.md) helps an agent give
 you a command you can type, a function you can keep, or a script another
 program can run. It asks the agent to show what crosses each command
-boundary, what changes in your shell, and how failures reach you.
+boundary, what changes in your shell, and how failures reach you. For
+structured-data tasks it covers the native library for reading documents,
+editing records, and filtering, sorting, or grouping lists.
 
 ## Install locally in Codex
 

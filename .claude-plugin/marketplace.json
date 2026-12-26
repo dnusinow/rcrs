@@ -5,7 +5,7 @@
     {
       "name": "rcrs",
       "source": "./plugins/rcrs",
-      "description": "Write, adapt, and review rcrs one-liners, shell functions, and scripts.",
+      "description": "Write and review rcrs shell helpers and structured-data pipelines using the native data library.",
       "category": "development"
     }
   ]

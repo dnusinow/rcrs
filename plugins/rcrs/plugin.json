@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "rcrs",
-  "version": "0.1.1",
-  "description": "Write, adapt, and review rcrs one-liners, shell functions, and scripts.",
+  "version": "0.1.2",
+  "description": "Write and review rcrs shell helpers and structured-data pipelines using the native data library.",
   "author": {
     "name": "David Nusinow"
   },
@@ -22,7 +22,8 @@
         "category": "Developer Tools",
         "defaultPrompt": [
           "Help me turn a command I use often into an rcrs function.",
-          "Review my rcrs script for argument splitting and hidden failures."
+          "Review my rcrs script for argument splitting and hidden failures.",
+          "Group JSON records by team with the native rcrs data library."
         ]
       }
     }
