@@ -441,6 +441,7 @@ fn render(
         let wrap_break =
             !pending_here && !comment && !continuation && (pipe_break || collection_break);
         let join_punctuation = newlines != 0
+            && !wrap_break
             && !pending_here
             && !comment
             && !continuation
