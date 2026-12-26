@@ -133,3 +133,39 @@ fn starship_theme_renders_external_prompt_and_falls_back_on_failure() {
     assert!(output.contains("primary: "), "{output}");
     assert!(!output.contains("Rust "), "{output}");
 }
+
+#[test]
+fn starship_tracks_directory_changes_and_preserves_valid_logical_paths() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let fixture = Fixture::new("starship-cwd");
+    let subdir = fixture.0.join("subdir");
+    let alias = fixture.0.join("alias");
+    fs::create_dir(&subdir).unwrap();
+    symlink(&subdir, &alias).unwrap();
+    let renderer = fixture.0.join("starship");
+    fs::write(
+        &renderer,
+        r#"#!/bin/sh
+[ "$2" = --right ] && exit 0
+[ "$2" = --continuation ] && exit 0
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = --logical-path ]; then basename "$2"; exit; fi
+    shift
+done
+printf missing-path
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(renderer, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = preview(
+        &fixture.0,
+        "plan9port",
+        "PWD=$HOME\ncd subdir\ntheme preview starship\nPWD=$HOME^/alias\ntheme preview starship\n",
+    );
+    let primary: Vec<_> = output
+        .lines()
+        .filter_map(|s| s.strip_prefix("primary: "))
+        .collect();
+    assert_eq!(primary, ["subdir", "alias"]);
+}
