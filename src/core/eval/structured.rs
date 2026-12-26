@@ -1157,9 +1157,10 @@ impl Shell {
             b"import" => return self.import_namespace(args),
             _ => {}
         }
-        if arguments
-            .iter()
-            .any(|arg| matches!(arg, Argument::Value(_)))
+        if command != b"builtin"
+            && arguments
+                .iter()
+                .any(|arg| matches!(arg, Argument::Value(_)))
             && self.invoke_argument_builtin_handler(arguments)
         {
             return Ok(());

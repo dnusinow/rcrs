@@ -55,11 +55,21 @@ fn unified_hook_handles_builtin_shadow_with_dict_and_flat_vector_fallthrough() {
     let mut shell = Shell::new(Dialect::Plan9Port, "rcrs".into(), Vec::new());
     shell.set_structured_data(true);
     let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let called_names = Rc::new(RefCell::new(Vec::<String>::new()));
+    let typed_args = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = Rc::clone(&seen);
+    let calls = Rc::clone(&called_names);
+    let shapes = Rc::clone(&typed_args);
     shell.set_builtin_handler(move |shell, args| {
         let [Argument::Word(cmd), rest @ ..] = args else {
             return None;
         };
+        let has_value = rest.iter().any(|arg| matches!(arg, Argument::Value(_)));
+        calls.borrow_mut().push(format!(
+            "{}:{}",
+            cmd.to_string_lossy(),
+            if has_value { "value" } else { "words" }
+        ));
         if cmd != "typed" {
             return None;
         }
@@ -68,7 +78,8 @@ fn unified_hook_handles_builtin_shadow_with_dict_and_flat_vector_fallthrough() {
             shell.set_data_result(Value::String("dict".into()));
             return Some(0);
         }
-        if rest.iter().any(|arg| matches!(arg, Argument::Value(_))) {
+        if has_value {
+            shapes.borrow_mut().push("fallback".into());
             return None;
         }
         let words: Vec<_> = rest
@@ -88,12 +99,21 @@ fn unified_hook_handles_builtin_shadow_with_dict_and_flat_vector_fallthrough() {
         .run(
             b"fn typed { echo shadowed }; \
               builtin typed {{k: 1}}; \
-              items=(a b); \
+              items={{a, b}}; \
               builtin typed $items",
         )
         .unwrap();
     assert_eq!(shell.status(), 0);
     assert_eq!(*seen.borrow(), vec!["dict:1", "words:a,b"]);
+    assert_eq!(*typed_args.borrow(), vec!["fallback"]);
+    assert!(
+        !called_names
+            .borrow()
+            .iter()
+            .any(|call| call == "builtin:value"),
+        "builtin <cmd> $val fallthrough must not invoke the hook a second time with \"builtin\" before projection: {:?}",
+        *called_names.borrow()
+    );
 }
 
 #[test]
@@ -146,7 +166,7 @@ fn binary_builtin_menu_and_theme_bypass_function_shadow_with_dicts_and_vectors()
             "fn theme { echo shadowed-theme }\n",
             "builtin menu define custom {{offer: query}}\n",
             "builtin menu list |> :to json\n",
-            "segs=(-- segment primary text value 'vec> ')\n",
+            "segs={{'--', segment, primary, text, value, 'vec> '}}\n",
             "builtin theme define vec-theme $segs\n",
             "layout={{ {{kind: text, value: 'dict> '}} }}\n",
             "builtin theme define dict-theme $layout\n",
@@ -164,25 +184,28 @@ fn binary_builtin_menu_and_theme_bypass_function_shadow_with_dicts_and_vectors()
 
 #[test]
 fn word_only_host_commands_reject_non_projectable_values_with_projection_error() {
-    for cmd in ["bind {{a: 1}}", "complete {{a: 1}}", "help {{a: 1}}"] {
-        let output = run_interactive(&["--structured-data", "-i"], &format!("{cmd}\n"));
+    for cmd in ["bind $cb", "complete $cb", "help $cb"] {
+        let output = run_interactive(
+            &["--structured-data", "-i"],
+            &format!("fn f {{}}; cb={{:ref f}}; {cmd}\n"),
+        );
         assert!(!output.status.success(), "{cmd}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
-            !stderr.contains("not found"),
-            "{cmd} fell through to PATH instead of projection error: {stderr}"
+            stderr.contains("cannot project function to a shell word"),
+            "{cmd} did not emit projection error: {stderr}"
         );
     }
 
     let batch = Command::new(env!("CARGO_BIN_EXE_rcrs"))
-        .args(["--structured-data", "-c", "help {{a: 1}}"])
+        .args(["--structured-data", "-c", "fn f {}; cb={:ref f}; help $cb"])
         .output()
         .unwrap();
     assert!(!batch.status.success(), "{batch:?}");
     let stderr = String::from_utf8(batch.stderr).unwrap();
     assert!(
-        !stderr.contains("not found"),
-        "batch help fell through to PATH instead of projection error: {stderr}"
+        stderr.contains("cannot project function to a shell word"),
+        "batch help did not emit projection error: {stderr}"
     );
 }
 
@@ -212,17 +235,31 @@ fn non_tty_interactive_session_omits_config_in_word_typed_and_whatis_forms() {
     let word = run_interactive(&["--structured-data", "-i"], "path=(); config list\n");
     assert!(!word.status.success(), "{word:?}");
     let word_stderr = String::from_utf8(word.stderr).unwrap();
-    assert!(word_stderr.contains("config"), "{word_stderr}");
+    assert!(
+        word_stderr.contains("config: No such file or directory"),
+        "expected external lookup failure for word config without TTY: {word_stderr}"
+    );
 
-    let typed = run_interactive(
+    let typed_dict = run_interactive(
         &["--structured-data", "-i"],
         "path=(); config apply {{'history.private': true}}\n",
     );
-    assert!(!typed.status.success(), "{typed:?}");
-    let typed_stderr = String::from_utf8(typed.stderr).unwrap();
+    assert!(!typed_dict.status.success(), "{typed_dict:?}");
+    let typed_dict_stderr = String::from_utf8(typed_dict.stderr).unwrap();
     assert!(
-        !typed_stderr.contains("config: preferences are only available"),
-        "typed config should not invoke config_command without a terminal: {typed_stderr}"
+        typed_dict_stderr.contains("config: No such file or directory"),
+        "expected external lookup failure for projected dict config without TTY: {typed_dict_stderr}"
+    );
+
+    let typed_fn = run_interactive(
+        &["--structured-data", "-i"],
+        "fn f {}; cb={:ref f}; path=(); config apply $cb\n",
+    );
+    assert!(!typed_fn.status.success(), "{typed_fn:?}");
+    let typed_fn_stderr = String::from_utf8(typed_fn.stderr).unwrap();
+    assert!(
+        typed_fn_stderr.contains("cannot project function to a shell word"),
+        "expected projection error rather than config_command without TTY: {typed_fn_stderr}"
     );
 }
 
