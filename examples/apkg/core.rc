@@ -1,0 +1,910 @@
+# Core bundle algebra, schema validation, and handoff store for apkg.
+
+namespace apkg {
+    if (~ $#last 0) {
+        last={{:}}
+    }
+
+    fn _safe_path {
+        _p=$1 {
+            if (~ $_p -*) {
+                yield './'^$_p
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _strip_trailing_slashes {
+        _raw=$1 {
+            _out=``($nl){
+                printf '%s\n' $_raw | awk '{
+                    s = $0
+                    while (length(s) > 1 && substr(s, length(s), 1) == "/") {
+                        s = substr(s, 1, length(s) - 1)
+                    }
+                    print s
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1) {
+                yield $_raw
+            } else {
+                yield $_out
+            }
+        }
+    }
+
+    fn _canon_dir {
+        _p=$1 {
+            _sp={_safe_path $_p}
+            if (test -d $_sp) {
+                _abs=``($nl){cd $_sp && pwd -P >[2]/dev/null}
+                if (~ $bqstatus '' && ~ $#_abs 1) {
+                    yield $_abs
+                }
+            }
+            _strip_trailing_slashes $_p
+        }
+    }
+
+    fn _path_related {
+        _a=$1 _b=$2 {
+            if (~ $_a '' || ~ $_b '') {
+                return 1
+            }
+            _ca={_canon_dir $_a}
+            _cb={_canon_dir $_b}
+            env 'APKG_A='^$_ca 'APKG_B='^$_cb awk 'BEGIN {
+                a = ENVIRON["APKG_A"]
+                b = ENVIRON["APKG_B"]
+                if (a == b || a == "/" || b == "/") exit 0
+                if (index(a, b "/") == 1 || index(b, a "/") == 1) exit 0
+                exit 1
+            }'
+        }
+    }
+
+    fn _sanitize_slug {
+        _raw=$1 {
+            _s=``($nl){
+                printf '%s\n' $_raw | awk '{
+                    s = tolower($0)
+                    gsub(/[^a-z0-9-]+/, "-", s)
+                    gsub(/-+/, "-", s)
+                    sub(/^-+/, "", s)
+                    sub(/-+$/, "", s)
+                    if (length(s) > 48) {
+                        s = substr(s, 1, 48)
+                        sub(/-+$/, "", s)
+                    }
+                    if (s == "") s = "bundle"
+                    print s
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_s 1 || ~ $_s '') {
+                yield 'bundle'
+            } else {
+                yield $_s
+            }
+        }
+    }
+
+    fn _slug_from_filename {
+        _file=$1 {
+            _s=``($nl){
+                printf '%s\n' $_file | awk '{
+                    s = $0
+                    sub(/^.*\//, "", s)
+                    sub(/\.apkg\.json$/, "", s)
+                    sub(/^[0-9]{8}-[0-9]{6}-/, "", s)
+                    print s
+                }'
+            }
+            if (~ $bqstatus '' && ~ $#_s 1) {
+                yield $_s
+            } else {
+                yield $_file
+            }
+        }
+    }
+
+    fn _rcrs_bin {
+        if (~ $#RCRS_APKG_BIN 1 && ! ~ $RCRS_APKG_BIN '') {
+            yield $RCRS_APKG_BIN
+        }
+        if (~ $#0 1) {
+            _s0={_safe_path $0}
+            if (test -x $_s0) {
+                yield $0
+            }
+        }
+        yield 'rcrs'
+    }
+
+    fn _check_opt_string {
+        _obj=$1 _key=$2 _ctx=$3 {
+            if (~ **{:has? $_key $_obj} true) {
+                _v={:get $_key $_obj}
+                if (! ~ **{:null? $_v} true && ! ~ **{:string? $_v} true) {
+                    echo 'apkg: '^$_ctx^' field "'^$_key^'" must be a string or null' >[1=2]
+                    return 1
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _check_opt_pos_int {
+        _obj=$1 _key=$2 _ctx=$3 {
+            if (~ **{:has? $_key $_obj} true) {
+                _v={:get $_key $_obj}
+                if (! ~ **{:null? $_v} true) {
+                    if (! ~ **{:integer? $_v} true) {
+                        echo 'apkg: '^$_ctx^' field "'^$_key^'" must be an integer >= 1 or null' >[1=2]
+                        return 1
+                    }
+                    _vs={:to-string $_v}
+                    if (~ $_vs 0 -*) {
+                        echo 'apkg: '^$_ctx^' field "'^$_key^'" must be >= 1' >[1=2]
+                        return 1
+                    }
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _validate_item {
+        _item=$1 _idx=$2 {
+            _ctx='item '^$_idx {
+                if (! ~ **{:dict? $_item} true) {
+                    echo 'apkg: '^$_ctx^' must be a dictionary' >[1=2]
+                    return 1
+                }
+                if (! ~ **{:has? id $_item} true) {
+                    echo 'apkg: '^$_ctx^' missing required field "id"' >[1=2]
+                    return 1
+                }
+                _id={:get id $_item}
+                if (! ~ **{:string? $_id} true || ~ $_id '') {
+                    echo 'apkg: '^$_ctx^' field "id" must be a non-empty string' >[1=2]
+                    return 1
+                }
+                if (! ~ **{:has? label $_item} true) {
+                    echo 'apkg: '^$_ctx^' missing required field "label"' >[1=2]
+                    return 1
+                }
+                _lbl={:get label $_item}
+                if (! ~ **{:string? $_lbl} true) {
+                    echo 'apkg: '^$_ctx^' field "label" must be a string' >[1=2]
+                    return 1
+                }
+                for (_k in group detail path) {
+                    _check_opt_string $_item $_k $_ctx || return 1
+                }
+                for (_k in line end_line) {
+                    _check_opt_pos_int $_item $_k $_ctx || return 1
+                }
+                if (~ **{:has? action $_item} true) {
+                    _act={:get action $_item}
+                    if (! ~ **{:null? $_act} true && ! ~ **{:dict? $_act} true) {
+                        echo 'apkg: '^$_ctx^' field "action" must be an object or null' >[1=2]
+                        return 1
+                    }
+                }
+                if (~ **{:has? tags $_item} true) {
+                    _tags={:get tags $_item}
+                    if (! ~ **{:null? $_tags} true) {
+                        if (! ~ **{:vector? $_tags} true) {
+                            echo 'apkg: '^$_ctx^' field "tags" must be an array of strings or null' >[1=2]
+                            return 1
+                        }
+                        for (_t in *{$_tags}) {
+                            if (! ~ **{:string? $_t} true) {
+                                echo 'apkg: '^$_ctx^' field "tags" elements must be strings' >[1=2]
+                                return 1
+                            }
+                        }
+                    }
+                }
+                return 0
+            }
+        }
+    }
+
+    fn _inc_str {
+        _n=$1 {
+            _next=``($nl){env 'APKG_N='^$_n awk 'BEGIN { print ENVIRON["APKG_N"] + 1 }'}
+            yield $_next
+        }
+    }
+
+    fn store-dir {
+        _dir=() {
+            if (~ $#RCRS_APKG_DIR 1 && ! ~ $RCRS_APKG_DIR '') {
+                _dir={_strip_trailing_slashes $RCRS_APKG_DIR}
+            } else {
+                _uid=``($nl){id -u}
+                if (! ~ $bqstatus '' || ! ~ $#_uid 1 || ~ $_uid '') {
+                    echo 'apkg: failed to determine current uid' >[1=2]
+                    return 1
+                }
+                _dir='/tmp/rcrs-apkg-'^$_uid
+            }
+
+            _sdir={_safe_path $_dir}
+            if (test -L $_sdir) {
+                echo 'apkg: refusing symlinked handoff store: '^$_dir >[1=2]
+                return 1
+            }
+            if (test -e $_sdir && ! test -d $_sdir) {
+                echo 'apkg: handoff store path is not a directory: '^$_dir >[1=2]
+                return 1
+            }
+            if (! test -e $_sdir) {
+                mkdir -p -- $_dir || {
+                    echo 'apkg: failed to create handoff store: '^$_dir >[1=2]
+                    return 1
+                }
+                chmod 700 $_sdir || {
+                    echo 'apkg: failed to set mode 0700 on handoff store: '^$_dir >[1=2]
+                    return 1
+                }
+            }
+
+            if (test -L $_sdir) {
+                echo 'apkg: refusing symlinked handoff store: '^$_dir >[1=2]
+                return 1
+            }
+            if (! test -d $_sdir) {
+                echo 'apkg: handoff store is not a directory: '^$_dir >[1=2]
+                return 1
+            }
+
+            _my_uid=``($nl){id -u}
+            if (! ~ $bqstatus '' || ! ~ $#_my_uid 1 || ~ $_my_uid '') {
+                echo 'apkg: failed to determine current uid' >[1=2]
+                return 1
+            }
+            _owner=``($nl){stat -f '%u' -- $_dir >[2]/dev/null}
+            _mode=``($nl){stat -f '%Lp' -- $_dir >[2]/dev/null}
+            if (~ $#_owner 0 || ~ $#_mode 0) {
+                _owner=``($nl){stat -c '%u' -- $_dir >[2]/dev/null}
+                _mode=``($nl){stat -c '%a' -- $_dir >[2]/dev/null}
+            }
+            if (! ~ $#_owner 1 || ! ~ $#_mode 1) {
+                echo 'apkg: failed to inspect ownership/mode of handoff store: '^$_dir >[1=2]
+                return 1
+            }
+            if (! ~ $_owner $_my_uid) {
+                echo 'apkg: refusing handoff store owned by uid '^$_owner^' (expected '^$_my_uid^'): '^$_dir >[1=2]
+                return 1
+            }
+            env 'APKG_M='^$_mode awk 'BEGIN {
+                m = ENVIRON["APKG_M"]
+                if (m !~ /^[0-7]+$/) exit 1
+                n = length(m)
+                if (n < 3) exit 1
+                g = substr(m, n - 1, 1)
+                o = substr(m, n, 1)
+                if (g ~ /[2367]/ || o ~ /[2367]/) exit 1
+                exit 0
+            }' || {
+                echo 'apkg: refusing group/world-writable handoff store (mode '^$_mode^'): '^$_dir >[1=2]
+                return 1
+            }
+            if (! ~ $_mode 700 0700) {
+                chmod 700 $_sdir || {
+                    echo 'apkg: failed to enforce mode 0700 on handoff store: '^$_dir >[1=2]
+                    return 1
+                }
+            }
+            yield $_dir
+        }
+    }
+
+    fn ensure-bundle {
+        if (~ $#* 0) {
+            echo 'apkg: missing bundle input' >[1=2]
+            return 1
+        }
+        _in=$1 {
+            if (~ **{:dict? $_in} true) {
+                for (_req in schema_version title summary kind items) {
+                    if (! ~ **{:has? $_req $_in} true) {
+                        echo 'apkg: bundle missing required field "'^$_req^'"' >[1=2]
+                        return 1
+                    }
+                }
+                _sv={:get schema_version $_in}
+                _one={:to-integer 1}
+                if (! ~ **{:integer? $_sv} true || ! ~ **{:eq? $_sv $_one} true) {
+                    echo 'apkg: bundle schema_version must be integer 1' >[1=2]
+                    return 1
+                }
+                _title={:get title $_in}
+                if (! ~ **{:string? $_title} true) {
+                    echo 'apkg: bundle field "title" must be a string' >[1=2]
+                    return 1
+                }
+                _summary={:get summary $_in}
+                if (! ~ **{:string? $_summary} true) {
+                    echo 'apkg: bundle field "summary" must be a string' >[1=2]
+                    return 1
+                }
+                _kind={:get kind $_in}
+                if (! ~ **{:string? $_kind} true || ! ~ $_kind review explore files options generic) {
+                    echo 'apkg: bundle field "kind" must be one of review, explore, files, options, generic' >[1=2]
+                    return 1
+                }
+                for (_k in cwd created_at source script) {
+                    _check_opt_string $_in $_k 'bundle' || return 1
+                }
+                _items={:get items $_in}
+                if (! ~ **{:vector? $_items} true) {
+                    echo 'apkg: bundle field "items" must be a vector' >[1=2]
+                    return 1
+                }
+                _i='1' {
+                    for (_item in *{$_items}) {
+                        _validate_item $_item $_i || return 1
+                        _i={_inc_str $_i}
+                    }
+                }
+                yield $_in
+            }
+            if (~ **{:vector? $_in} true) {
+                _wrapped={{}}
+                _i='1'
+                for (_item in *{$_in}) {
+                    if (! ~ **{:dict? $_item} true) {
+                        echo 'apkg: bare vector item '^$_i^' must be a dictionary' >[1=2]
+                        return 1
+                    }
+                    _out_item=$_item
+                    _id=''
+                    if (~ **{:has? id $_out_item} true) {
+                        _raw_id={:get id $_out_item}
+                        if (~ **{:string? $_raw_id} true && ! ~ $_raw_id '') {
+                            _id=$_raw_id
+                        }
+                    }
+                    if (~ $_id '') {
+                        _id=$_i
+                        _out_item={:assoc id $_id $_out_item}
+                    }
+                    _has_lbl=no
+                    if (~ **{:has? label $_out_item} true) {
+                        _raw_lbl={:get label $_out_item}
+                        if (~ **{:string? $_raw_lbl} true && ! ~ $_raw_lbl '') {
+                            _has_lbl=yes
+                        }
+                    }
+                    if (~ $_has_lbl no) {
+                        _lbl=$_id
+                        if (~ **{:has? path $_out_item} true) {
+                            _raw_path={:get path $_out_item}
+                            if (~ **{:string? $_raw_path} true && ! ~ $_raw_path '') {
+                                _lbl=$_raw_path
+                            }
+                        }
+                        _out_item={:assoc label $_lbl $_out_item}
+                    }
+                    _wrapped={:conj $_out_item $_wrapped}
+                    _i={_inc_str $_i}
+                }
+                _cnt={:count $_wrapped}
+                _cnt_s={:to-string $_cnt}
+                _pwd=``($nl){pwd -P}
+                _one={:to-integer 1}
+                _bundle={{
+                    schema_version: $_one,
+                    title: 'Items',
+                    summary: 'Auto-wrapped vector of '^$_cnt_s^' item(s).',
+                    kind: 'generic',
+                    cwd: $_pwd,
+                    source: 'local',
+                    items: $_wrapped
+                }}
+                yield $_bundle
+            }
+            echo 'apkg: expected bundle dictionary or vector of dictionaries' >[1=2]
+            return 1
+        }
+    }
+
+    fn _resolve_bundle_arg {
+        if (~ $#* 0) {
+            ensure-bundle $last
+        } else {
+            ensure-bundle $1
+        }
+    }
+
+    fn save {
+        _slug_raw=() _raw_bundle=() {
+            if (~ $#* 0) {
+                _raw_bundle=$last
+            } else if (~ $#* 1) {
+                if (~ **{:dict? $1} true || ~ **{:vector? $1} true) {
+                    _raw_bundle=$1
+                } else {
+                    _slug_raw=$1
+                    _raw_bundle=$last
+                }
+            } else if (~ $#* 2) {
+                _slug_raw=$1
+                _raw_bundle=$2
+            } else {
+                echo 'usage: apkg:save [SLUG] [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _bundle={ensure-bundle $_raw_bundle} || return 1
+            _dir={store-dir} || return 1
+            if (~ $#_slug_raw 0 || ~ $_slug_raw '') {
+                _slug_raw={:get title $_bundle}
+            }
+            _slug={_sanitize_slug $_slug_raw}
+            _ts=``($nl){date -u '+%Y%m%d-%H%M%S'}
+            _iso=``($nl){date -u '+%Y-%m-%dT%H:%M:%SZ'}
+            _to_save=$_bundle
+            _need_ts=yes
+            if (~ **{:has? created_at $_to_save} true) {
+                _ca={:get created_at $_to_save}
+                if (~ **{:string? $_ca} true && ! ~ $_ca '') {
+                    _need_ts=no
+                }
+            }
+            if (~ $_need_ts yes) {
+                _to_save={:assoc created_at $_iso $_to_save}
+            }
+
+            _out=$_dir^'/'^$_ts^'-'^$_slug^'.apkg.json'
+            _sout={_safe_path $_out}
+            _n='2'
+            while (test -e $_sout) {
+                _out=$_dir^'/'^$_ts^'-'^$_slug^'-'^$_n^'.apkg.json'
+                _sout={_safe_path $_out}
+                _n={_inc_str $_n}
+            }
+            _tmp=$_dir^'/.tmp-'^$_ts^'-'^$_slug^'-'^$pid^'.apkg.json'
+            :to json $_to_save > $_tmp || {
+                rm -f -- $_tmp
+                echo 'apkg: failed to serialize bundle to '^$_tmp >[1=2]
+                return 1
+            }
+            mv -- $_tmp $_out || {
+                rm -f -- $_tmp
+                echo 'apkg: failed to move bundle into '^$_out >[1=2]
+                return 1
+            }
+            yield $_bundle
+        }
+    }
+
+    fn list {
+        _all=no {
+            if (~ $#* 1 && ~ $1 '--all') {
+                _all=yes
+            } else if (! ~ $#* 0) {
+                echo 'usage: apkg:list [--all]' >[1=2]
+                return 1
+            }
+            _dir={store-dir} || return 1
+            _sdir={_safe_path $_dir}
+            _here=``($nl){pwd -P}
+            _files=``($nl){find $_sdir -maxdepth 1 -type f -name '*.apkg.json' | sort -r}
+            _rows={{}}
+            for (_file in $_files) {
+                _doc={:read json $_file >[2]/dev/null}
+                if (! ~ $status '') {
+                    echo 'apkg: skipping unreadable bundle: '^$_file >[1=2]
+                    continue
+                }
+                _bundle={ensure-bundle $_doc >[2]/dev/null}
+                if (! ~ $status '') {
+                    echo 'apkg: skipping invalid bundle: '^$_file >[1=2]
+                    continue
+                }
+                _bcwd=''
+                if (~ **{:has? cwd $_bundle} true) {
+                    _raw_cwd={:get cwd $_bundle}
+                    if (~ **{:string? $_raw_cwd} true) {
+                        _bcwd=$_raw_cwd
+                    }
+                }
+                if (~ $_all no) {
+                    _path_related $_here $_bcwd || continue
+                }
+                _created=''
+                if (~ **{:has? created_at $_bundle} true) {
+                    _raw_ca={:get created_at $_bundle}
+                    if (~ **{:string? $_raw_ca} true) {
+                        _created=$_raw_ca
+                    }
+                }
+                _slug={_slug_from_filename $_file}
+                _kind={:get kind $_bundle}
+                _title={:get title $_bundle}
+                _items={:get items $_bundle}
+                _count={:count $_items}
+                _row={{
+                    slug: $_slug,
+                    path: $_file,
+                    created_at: $_created,
+                    kind: $_kind,
+                    title: $_title,
+                    count: $_count,
+                    cwd: $_bcwd
+                }}
+                _rows={:conj $_row $_rows}
+            }
+            yield $_rows
+        }
+    }
+
+    fn load {
+        _target='latest' {
+            if (~ $#* 1) {
+                _target=$1
+            } else if (! ~ $#* 0) {
+                echo 'usage: apkg:load [latest|SLUG|PATH]' >[1=2]
+                return 1
+            }
+
+            _file=()
+            _target_safe={_safe_path $_target}
+            if (~ $_target 'latest') {
+                _entries={list} || return 1
+                if (~ **{:empty? $_entries} true) {
+                    echo 'apkg: no bundles found for current workspace (try apkg:list --all)' >[1=2]
+                    return 1
+                }
+                _first={:first $_entries}
+                _file={:get path $_first}
+            } else if (test -f $_target_safe) {
+                _file=$_target
+            } else {
+                _dir={store-dir} || return 1
+                _cand_file=$_dir^'/'^$_target
+                _cand_safe={_safe_path $_cand_file}
+                if (test -f $_cand_safe) {
+                    _file=$_cand_file
+                } else {
+                    _entries={list} || return 1
+                    for (_row in *{$_entries}) {
+                        _rslug={:get slug $_row}
+                        if (~ $_rslug $_target) {
+                            _file={:get path $_row}
+                            break
+                        }
+                    }
+                    if (~ $#_file 0) {
+                        _all_entries={list --all} || return 1
+                        for (_row in *{$_all_entries}) {
+                            _rslug={:get slug $_row}
+                            if (~ $_rslug $_target) {
+                                _file={:get path $_row}
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (~ $#_file 0) {
+                echo 'apkg: bundle not found: '^$_target >[1=2]
+                return 1
+            }
+
+            _raw=()
+            if (~ $_file *.rcrsdata *.rcrs) {
+                _raw={:read rcrs $_file} || return 1
+            } else {
+                _raw={:read json $_file} || return 1
+            }
+            _bundle={ensure-bundle $_raw} || return 1
+            last=$_bundle
+            yield $_bundle
+        }
+    }
+
+    fn summary {
+        _bundle={_resolve_bundle_arg $*} || return 1
+        _title={:get title $_bundle}
+        _kind={:get kind $_bundle}
+        _sum={:get summary $_bundle}
+        _items={:get items $_bundle}
+        _cnt={:count $_items}
+        _cnt_s={:to-string $_cnt}
+        _noun='items'
+        if (~ $_cnt_s '1') {
+            _noun='item'
+        }
+        printf '%s [%s, %s %s]\n' $_title $_kind $_cnt_s $_noun >[1=2]
+        printf '%s\n' $_sum >[1=2]
+        if (~ **{:has? script $_bundle} true) {
+            _scr={:get script $_bundle}
+            if (~ **{:string? $_scr} true && ! ~ $_scr '') {
+                printf 'script: %s\n' $_scr >[1=2]
+            }
+        }
+        yield $_bundle
+    }
+
+    fn filter {
+        if (~ $#* 0) {
+            echo 'usage: apkg:filter FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: apkg:filter FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            :update items lam{ :filter $_fn $1 } $_b
+        }
+    }
+
+    fn map {
+        if (~ $#* 0) {
+            echo 'usage: apkg:map FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: apkg:map FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            :update items lam{ :map $_fn $1 } $_b
+        }
+    }
+
+    fn sort-by {
+        if (~ $#* 0) {
+            echo 'usage: apkg:sort-by FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: apkg:sort-by FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            :update items lam{ :sort-by $_fn $1 } $_b
+        }
+    }
+
+    fn merge {
+        if (~ $#* 0 1) {
+            echo 'usage: apkg:merge BUNDLE BUNDLE ...' >[1=2]
+            return 1
+        }
+        _seen={{:}} _out_items={{}} _bidx='1' _first_title='' _first_kind='' _same_kind=yes _cwd='' {
+            _yes={:to-boolean true}
+            for (_raw in $*) {
+                _b={ensure-bundle $_raw} || return 1
+                _btitle={:get title $_b}
+                _bkind={:get kind $_b}
+                _bsum={:get summary $_b}
+                if (~ $_bidx '1') {
+                    _first_title=$_btitle
+                    _first_kind=$_bkind
+                    if (~ **{:has? cwd $_b} true) {
+                        _raw_cwd={:get cwd $_b}
+                        if (~ **{:string? $_raw_cwd} true && ! ~ $_raw_cwd '') {
+                            _cwd=$_raw_cwd
+                        }
+                    }
+                } else {
+                    if (! ~ $_bkind $_first_kind) {
+                        _same_kind=no
+                    }
+                }
+                _bsrc='bundle-'^$_bidx
+                if (~ **{:has? source $_b} true) {
+                    _raw_src={:get source $_b}
+                    if (~ **{:string? $_raw_src} true && ! ~ $_raw_src '') {
+                        _bsrc=$_raw_src
+                    }
+                }
+                _items={:get items $_b}
+                for (_item in *{$_items}) {
+                    _isrc=$_bsrc
+                    _has_isrc=no
+                    if (~ **{:has? source $_item} true) {
+                        _raw_isrc={:get source $_item}
+                        if (~ **{:string? $_raw_isrc} true && ! ~ $_raw_isrc '') {
+                            _isrc=$_raw_isrc
+                            _has_isrc=yes
+                        }
+                    }
+                    if (~ $_has_isrc no) {
+                        _item={:assoc source $_isrc $_item}
+                    }
+                    _orig_id={:get id $_item}
+                    _cid=$_orig_id
+                    if (~ **{:has? $_cid $_seen} true) {
+                        _cid=$_isrc^':'^$_orig_id
+                        _n='2'
+                        while (~ **{:has? $_cid $_seen} true) {
+                            _cid=$_isrc^':'^$_orig_id^'-'^$_n
+                            _n={_inc_str $_n}
+                        }
+                        _item={:assoc id $_cid $_item}
+                    }
+                    _seen={:assoc $_cid $_yes $_seen}
+                    _out_items={:conj $_item $_out_items}
+                }
+                _bidx={_inc_str $_bidx}
+            }
+            _total={:count $_out_items}
+            _total_s={:to-string $_total}
+            _rest_count=``($nl){env 'APKG_N='^$#* awk 'BEGIN { print ENVIRON["APKG_N"] - 1 }'}
+            _kind='generic'
+            if (~ $_same_kind yes) {
+                _kind=$_first_kind
+            }
+            _one={:to-integer 1}
+            _merged={{
+                schema_version: $_one,
+                title: 'Merged: '^$_first_title^' (+'^$_rest_count^')',
+                summary: 'Merged '^$_total_s^' item(s) from '^$#*^' bundles.',
+                kind: $_kind,
+                source: 'merged',
+                items: $_out_items
+            }}
+            if (! ~ $_cwd '') {
+                _merged={:assoc cwd $_cwd $_merged}
+            }
+            yield $_merged
+        }
+    }
+
+    fn each {
+        if (~ $#* 0) {
+            echo 'usage: apkg:each FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: apkg:each FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            if (! ~ **{:function? $_fn} true) {
+                echo 'apkg: each expects a callable function' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            _items={:get items $_b}
+            for (_item in *{$_items}) {
+                $_fn $_item || return $status
+            }
+            return 0
+        }
+    }
+
+    fn preview-actions {
+        _b={_resolve_bundle_arg $*} || return 1
+        _items={:get items $_b}
+        _found=no {
+            for (_item in *{$_items}) {
+                if (~ **{:has? action $_item} true) {
+                    _act={:get action $_item}
+                    if (~ **{:dict? $_act} true) {
+                        _found=yes
+                        _id={:get id $_item}
+                        _lbl={:get label $_item}
+                        _op=''
+                        if (~ **{:has? op $_act} true) {
+                            _raw_op={:get op $_act}
+                            if (~ **{:string? $_raw_op} true) {
+                                _op=$_raw_op
+                            }
+                        }
+                        if (~ $_op 'move' && ~ **{:has? from $_act} true && ~ **{:has? to $_act} true) {
+                            _from={:get from $_act}
+                            _to={:get to $_act}
+                            printf '[%s] %s: %s %s -> %s\n' $_id $_lbl $_op $_from $_to
+                        } else if (~ $_op 'command' && ~ **{:has? argv $_act} true) {
+                            _argv={:get argv $_act}
+                            _argv_json={:encode json $_argv}
+                            printf '[%s] %s: %s %s\n' $_id $_lbl $_op $_argv_json
+                        } else {
+                            _act_json={:encode json $_act}
+                            printf '[%s] %s: %s\n' $_id $_lbl $_act_json
+                        }
+                    }
+                }
+            }
+            if (~ $_found no) {
+                printf 'No passive actions in bundle.\n'
+            }
+            return 0
+        }
+    }
+
+    fn inspect-script {
+        _b={_resolve_bundle_arg $*} || return 1
+        _scr=''
+        if (~ **{:has? script $_b} true) {
+            _raw_scr={:get script $_b}
+            if (~ **{:string? $_raw_scr} true) {
+                _scr=$_raw_scr
+            }
+        }
+        if (~ $_scr '') {
+            echo 'apkg: bundle has no attached companion script' >[1=2]
+            return 1
+        }
+        _script_path=$_scr
+        if (! ~ $_script_path /*) {
+            _base=``($nl){pwd -P}
+            if (~ **{:has? cwd $_b} true) {
+                _raw_cwd={:get cwd $_b}
+                if (~ **{:string? $_raw_cwd} true && ! ~ $_raw_cwd '') {
+                    _base=$_raw_cwd
+                }
+            }
+            _script_path=$_base^'/'^$_script_path
+        }
+        _sp={_safe_path $_script_path}
+        if (! test -f $_sp) {
+            echo 'apkg: companion script not found: '^$_script_path >[1=2]
+            return 1
+        }
+        printf '# %s (read-only inspection; not executed)\n' $_script_path
+        awk '{ printf "%4d  %s\n", NR, $0 }' < $_script_path || return 1
+        _bin={_rcrs_bin}
+        $_bin --check $_sp || {
+            echo 'apkg: syntax check failed for '^$_script_path >[1=2]
+            return 1
+        }
+        printf 'rcrs --check: ok\n'
+        return 0
+    }
+
+    fn _init_root {
+        _cand=() {
+            if (~ $#RCRS_APKG_ROOT 1 && ! ~ $RCRS_APKG_ROOT '') {
+                _rcand={_safe_path $RCRS_APKG_ROOT^'/core.rc'}
+                if (test -f $_rcand) {
+                    _cand=$RCRS_APKG_ROOT
+                }
+            }
+            if (~ $#_cand 0 && test -f ./examples/apkg/core.rc) {
+                _cand=./examples/apkg
+            }
+            if (~ $#_cand 0 && test -f ./core.rc) {
+                _cand=.
+            }
+            if (~ $#_cand 0) {
+                echo 'apkg: could not locate examples/apkg/core.rc; set RCRS_APKG_ROOT' >[1=2]
+                return 1
+            }
+            _scand={_safe_path $_cand}
+            _abs=``($nl){cd $_scand && pwd -P}
+            if (! ~ $bqstatus '' || ! ~ $#_abs 1) {
+                echo 'apkg: failed to canonicalize apkg:root from '^$_cand >[1=2]
+                return 1
+            }
+            root=$_abs
+            return 0
+        }
+    }
+
+    if (~ $#root 0) {
+        _init_root
+    }
+}
