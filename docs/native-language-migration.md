@@ -38,6 +38,17 @@ port={printf '%s' '{"port":443}' | :read json -}
 :to json $port | cat
 ```
 
+Expected output
+
+```text
+80
+443
+one file
+two files
+443
+{"port":443}
+```
+
 `|>` binds more tightly than `|`. When a data segment feeds a stdout pipe,
 its last stage writes to the pipe. Earlier stages keep the caller's stdout
 unless redirected. In both native dialects, the final byte-pipeline stage
@@ -64,6 +75,15 @@ settings |> :to json
 export cfg
 $0 -c ':to json $''app:cfg'''
 export -n cfg
+```
+
+Expected output
+
+```text
+before
+after
+{"port":8443}
+{"port":8443}
 ```
 
 The lambda captures `before`. The converted named definition reads `after`

@@ -112,7 +112,7 @@ Use a dictionary to apply several preferences together. Add `--local` for
 changes that apply only in the current terminal.
 
 ```rc
-config apply {{ 'editor.keymap' vi 'completion.matching' smart }}
+config apply {{ 'editor.keymap': vi, 'completion.matching': smart }}
 ```
 
 If you use the [finder menu frontend](examples/menus/finder.rc), add
@@ -216,10 +216,10 @@ as `\t` and `\n` in the substitution-separator editor.
 For direct configuration, use the individual preference IDs.
 
 ```rc
-config set binding.emacs.ctrl-o {{command (editor submit) chord false}}
+config set binding.emacs.ctrl-o {{command: {{editor, submit}}, chord: false}}
 config set abbreviation.gco 'git checkout'
 config reset binding.emacs.ctrl-o
-config set abbreviation.gco {{remove true}}
+config set abbreviation.gco {{remove: true}}
 ```
 
 Use `bind emacs ctrl-o editor submit` to rebind one key or
@@ -293,7 +293,7 @@ which receive your unsent command buffer.
 
 ```rc
 fn pick-environment {
-    yield ({{label Development value dev}} {{label Production value prod}})
+    yield {{ {{label: Development, value: dev}}, {{label: Production, value: prod}} }}
 }
 bind emacs alt-g editor pick-provider pick-environment
 ```
