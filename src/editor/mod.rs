@@ -23,7 +23,10 @@ pub use hooks::{
     BindingHooks, CompletionHooks, EditingHooks, Hooks, MenuHooks, PromptHooks, SessionHooks,
 };
 pub use picker::PickerKind;
-pub use preferences::{PreferenceEdit, PreferenceRow, PreferencesHooks, browse_preferences};
+pub use preferences::{
+    PreferenceControl, PreferenceEdit, PreferencePreview, PreferenceRow, PreferenceTextKind,
+    PreferenceWordKind, PreferencesHooks, browse_preferences,
+};
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
 pub use state::State;

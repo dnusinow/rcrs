@@ -11,6 +11,55 @@ use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferencePreview {
+    None,
+    Theme,
+    Color,
+    MenuRoute,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferenceWordKind {
+    Prompt,
+    Command,
+    Directories,
+    Environment,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferenceTextKind {
+    Number,
+    String,
+    Data,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferenceControl {
+    ReadOnly,
+    Bool {
+        hint: Option<&'static str>,
+    },
+    Choice {
+        picker_context: &'static str,
+        empty_label: Option<&'static str>,
+        preview: PreferencePreview,
+        hint: Option<&'static str>,
+    },
+    Text {
+        value_kind: PreferenceTextKind,
+        hint: Option<&'static str>,
+    },
+    Words {
+        kind: PreferenceWordKind,
+        escaped: bool,
+    },
+    Binding {
+        map: BindingMap,
+    },
+    Abbreviation,
+}
+
 #[derive(Clone, Debug)]
 pub struct PreferenceRow {
     pub id: String,
@@ -27,6 +76,7 @@ pub struct PreferenceRow {
     pub pending: Option<String>,
     pub legacy: String,
     pub timing: String,
+    pub control: PreferenceControl,
 }
 
 /// The expected saved value is captured when a persistent edit begins.
@@ -194,11 +244,11 @@ impl Field {
 
 struct Pending {
     id: String,
+    control: PreferenceControl,
     scope: Scope,
     shared_only: bool,
     expected: Option<Value>,
     input: Input,
-    original: Value,
     error: Option<String>,
     preview_result: Option<String>,
 }
@@ -424,90 +474,104 @@ impl BindingInput {
 
 impl Pending {
     fn picker_context(&self) -> &'static str {
-        if self.id == "appearance.theme" {
-            "picker.preferences.theme"
-        } else if self.id.starts_with("menu.route.") {
-            "picker.preferences.menu"
-        } else if self.id == "picker.provider" {
-            "picker.preferences.provider"
-        } else {
-            "picker.preferences.enum"
+        match self.control {
+            PreferenceControl::Choice { picker_context, .. } => picker_context,
+            PreferenceControl::Binding { .. } => "picker.preferences.binding-action",
+            _ => "picker.preferences.enum",
+        }
+    }
+
+    fn preview(&self) -> PreferencePreview {
+        match self.control {
+            PreferenceControl::Choice { preview, .. } => preview,
+            _ => PreferencePreview::None,
+        }
+    }
+
+    fn hint(&self) -> Option<&'static str> {
+        match self.control {
+            PreferenceControl::Bool { hint }
+            | PreferenceControl::Choice { hint, .. }
+            | PreferenceControl::Text { hint, .. } => hint,
+            _ => None,
         }
     }
 
     fn new(row: &PreferenceRow, scope: Scope) -> Self {
-        let input = if row.id.starts_with("binding.") {
-            let mut binding = BindingInput::new(&row.effective);
-            binding.inherit = row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("inherit"));
-            Input::Binding(binding)
-        } else if row.id.starts_with("abbreviation.") {
-            let expansion = match &row.effective {
-                Value::String(expansion) => expansion.clone(),
-                _ => String::new(),
-            };
-            Input::Abbreviation {
-                expansion: Field::new(expansion),
-                remove: row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("remove")),
+        let input = match row.control {
+            PreferenceControl::Binding { .. } => {
+                let mut binding = BindingInput::new(&row.effective);
+                binding.inherit =
+                    row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("inherit"));
+                Input::Binding(binding)
             }
-        } else if matches!(
-            row.id.as_str(),
-            "appearance.prompt" | "editor.external-command" | "completion.trusted-directories"
-        ) || row.id.starts_with("environment.")
-        {
-            let configured = row.local.as_ref().or(row.saved.as_ref());
-            let inherit = configured.unwrap_or(&row.effective) == &flag("inherit");
-            let value = configured
-                .filter(|value| matches!(value, Value::Vector(_)))
-                .unwrap_or(&row.effective);
-            Input::Words {
-                list: WordListInput::new(Some(value), row.id == "environment.ifs"),
-                inherit,
+            PreferenceControl::Abbreviation => {
+                let expansion = match &row.effective {
+                    Value::String(expansion) => expansion.clone(),
+                    _ => String::new(),
+                };
+                Input::Abbreviation {
+                    expansion: Field::new(expansion),
+                    remove: row.local.as_ref().or(row.saved.as_ref()) == Some(&flag("remove")),
+                }
             }
-        } else if let Value::Bool(_) = row.effective {
-            Input::Choices {
+            PreferenceControl::Words { escaped, .. } => {
+                let configured = row.local.as_ref().or(row.saved.as_ref());
+                let inherit = configured.unwrap_or(&row.effective) == &flag("inherit");
+                let value = configured
+                    .filter(|value| matches!(value, Value::Vector(_)))
+                    .unwrap_or(&row.effective);
+                Input::Words {
+                    list: WordListInput::new(Some(value), escaped),
+                    inherit,
+                }
+            }
+            PreferenceControl::Bool { .. } => Input::Choices {
                 values: vec![Value::Bool(false), Value::Bool(true)],
                 selected: usize::from(row.effective == Value::Bool(true)),
                 query: None,
+            },
+            PreferenceControl::Choice { .. } => {
+                let mut values = row.choices.clone();
+                if !values.contains(&row.effective) {
+                    values.insert(0, row.effective.clone());
+                }
+                let selected = values
+                    .iter()
+                    .position(|value| value == &row.effective)
+                    .unwrap_or_default();
+                Input::Choices {
+                    values,
+                    selected,
+                    query: None,
+                }
             }
-        } else if !row.choices.is_empty() {
-            let mut values = row.choices.clone();
-            if !values.contains(&row.effective) {
-                values.insert(0, row.effective.clone());
+            PreferenceControl::Text { .. } | PreferenceControl::ReadOnly => {
+                let text = match &row.effective {
+                    Value::String(text) => text.clone(),
+                    _ => value_label(&row.effective),
+                };
+                Input::Text(Field::new(text))
             }
-            let selected = values
-                .iter()
-                .position(|value| value == &row.effective)
-                .unwrap_or_default();
-            Input::Choices {
-                values,
-                selected,
-                query: None,
-            }
-        } else {
-            let text = match &row.effective {
-                Value::String(text) => text.clone(),
-                _ => value_label(&row.effective),
-            };
-            Input::Text(Field::new(text))
         };
         Self {
             id: row.id.clone(),
+            control: row.control,
             scope,
             shared_only: row.shared_only,
             expected: row.saved.clone(),
             input,
-            original: row.effective.clone(),
             error: None,
             preview_result: None,
         }
     }
 
-    fn choices(id: &str, values: &[Value], query: &Option<Field>) -> Vec<usize> {
+    fn choices(control: PreferenceControl, values: &[Value], query: &Option<Field>) -> Vec<usize> {
         values
             .iter()
             .enumerate()
             .filter_map(|(index, value)| {
-                let label = choice_label(id, value).to_lowercase();
+                let label = choice_label(control, value).to_lowercase();
                 query
                     .as_ref()
                     .is_none_or(|query| {
@@ -523,7 +587,7 @@ impl Pending {
     }
 
     fn refresh_choices(&mut self, row: &PreferenceRow) {
-        if matches!(self.original, Value::Bool(_)) {
+        if matches!(self.control, PreferenceControl::Bool { .. }) {
             return;
         }
         if let Input::Choices {
@@ -549,25 +613,31 @@ impl Pending {
                 selected,
                 query,
             } => {
-                if Self::choices(&self.id, values, query).contains(selected) {
+                if Self::choices(self.control, values, query).contains(selected) {
                     Ok(values[*selected].clone())
                 } else {
                     Err("Choose an available value".into())
                 }
             }
-            Input::Text(field) if matches!(self.original, Value::String(_)) => {
-                Ok(Value::String(field.text.clone()))
-            }
-            Input::Text(field) if matches!(self.original, Value::Number(_)) => {
-                let value = data::parse("json", field.text.trim().as_bytes())
-                    .map_err(|_| "Enter a valid number".to_owned())?;
-                if matches!(value, Value::Number(_)) {
-                    Ok(value)
-                } else {
-                    Err("Enter a valid number".into())
+            Input::Text(field) => match self.control {
+                PreferenceControl::Text {
+                    value_kind: PreferenceTextKind::String,
+                    ..
+                } => Ok(Value::String(field.text.clone())),
+                PreferenceControl::Text {
+                    value_kind: PreferenceTextKind::Number,
+                    ..
+                } => {
+                    let value = data::parse("json", field.text.trim().as_bytes())
+                        .map_err(|_| "Enter a valid number".to_owned())?;
+                    if matches!(value, Value::Number(_)) {
+                        Ok(value)
+                    } else {
+                        Err("Enter a valid number".into())
+                    }
                 }
-            }
-            Input::Text(field) => data::parse("rcrs", field.text.as_bytes()),
+                _ => data::parse("rcrs", field.text.as_bytes()),
+            },
             Input::Binding(binding) => binding.value(),
             Input::Words { list, inherit } => Ok(if *inherit {
                 flag("inherit")
@@ -601,7 +671,7 @@ impl Pending {
             query,
         } = &mut self.input
         {
-            let matching = Self::choices(&self.id, values, query);
+            let matching = Self::choices(self.control, values, query);
             let current = matching
                 .iter()
                 .position(|index| index == selected)
@@ -616,6 +686,7 @@ impl Pending {
     }
 
     fn field_key(&mut self, key: &Event) -> bool {
+        let control = self.control;
         match &mut self.input {
             Input::Text(field) => field.handle(key),
             Input::Binding(binding) => binding.handle(key),
@@ -643,7 +714,7 @@ impl Pending {
                 if !query.handle(key) {
                     return false;
                 }
-                let matching = Self::choices(&self.id, values, &Some(query.clone()));
+                let matching = Self::choices(control, values, &Some(query.clone()));
                 if !matching.contains(selected)
                     && let Some(index) = matching.first()
                 {
@@ -657,12 +728,12 @@ impl Pending {
 
     fn search_choices(&mut self, hooks: &mut dyn PreferencesHooks) {
         self.preview_result = None;
+        let control = self.control;
         if let Input::Binding(binding) = &mut self.input {
-            let map = self
-                .id
-                .strip_prefix("binding.")
-                .and_then(|tail| tail.split_once('.'))
-                .and_then(|(map, _)| BindingMap::parse(OsStr::new(map)).ok());
+            let map = match control {
+                PreferenceControl::Binding { map } => Some(map),
+                _ => None,
+            };
             let choices = ACTIONS
                 .iter()
                 .filter_map(|(name, description)| {
@@ -707,7 +778,7 @@ impl Pending {
             .enumerate()
             .map(|(index, value)| Choice {
                 value: index.to_string(),
-                display: choice_label(&self.id, value),
+                display: choice_label(control, value),
                 description: (index == *selected).then(|| "Current choice".into()),
                 group: None,
             })
@@ -1271,8 +1342,13 @@ impl Browser {
                 self.query = Field::new(String::new());
                 self.pane = Pane::Settings;
                 let mut overlay = self.open_edit(&row, Scope::default_for(hooks.persistent()));
-                if row.group == "environment"
-                    && let Overlay::Edit(pending) = &mut overlay
+                if matches!(
+                    row.control,
+                    PreferenceControl::Words {
+                        kind: PreferenceWordKind::Environment,
+                        ..
+                    }
+                ) && let Overlay::Edit(pending) = &mut overlay
                     && let Input::Words { list, inherit } = &mut pending.input
                     && *inherit
                 {
@@ -1294,7 +1370,9 @@ impl Browser {
 
     fn toggle(&mut self, row: &PreferenceRow, hooks: &mut dyn PreferencesHooks) -> Overlay {
         let scope = Scope::default_for(hooks.persistent());
-        if let Value::Bool(value) = row.effective {
+        if matches!(row.control, PreferenceControl::Bool { .. })
+            && let Value::Bool(value) = row.effective
+        {
             let mut pending = Pending::new(row, scope);
             if let Input::Choices { selected, .. } = &mut pending.input {
                 *selected = usize::from(!value);
@@ -1553,7 +1631,9 @@ impl Browser {
                     } else if key == Event::Ctrl(b'y') && matches!(pending.input, Input::Binding(_))
                     {
                         command = Command::SearchValue;
-                    } else if key == Event::Ctrl(b't') && pending.id.starts_with("menu.route.") {
+                    } else if key == Event::Ctrl(b't')
+                        && pending.preview() == PreferencePreview::MenuRoute
+                    {
                         command = Command::PreviewMenu;
                     } else if !(action && matches!(key, Event::Text(_))) && pending.field_key(&key)
                     {
@@ -1674,9 +1754,14 @@ fn value_label(value: &Value) -> String {
     }
 }
 
-fn choice_label(id: &str, value: &Value) -> String {
-    if id == "picker.provider" && matches!(value, Value::String(name) if name.is_empty()) {
-        "None (require explicit provider)".into()
+fn choice_label(control: PreferenceControl, value: &Value) -> String {
+    if let PreferenceControl::Choice {
+        empty_label: Some(label),
+        ..
+    } = control
+        && matches!(value, Value::String(name) if name.is_empty())
+    {
+        label.into()
     } else {
         value_label(value)
     }
@@ -1748,6 +1833,10 @@ fn prompt_word_label(index: usize) -> String {
         1 => "Continuation".into(),
         _ => format!("Word {}", index + 1),
     }
+}
+
+fn directory_word_label(index: usize) -> String {
+    format!("Directory {}", index + 1)
 }
 
 fn environment_word_label(index: usize) -> String {
@@ -2101,7 +2190,7 @@ fn frame(
             let error_rows =
                 usize::from(pending.error.is_some() || pending.preview_result.is_some());
             let choice_editor = matches!(pending.input, Input::Choices { .. });
-            let preview = if pending.id.starts_with("menu.route.") {
+            let preview = if pending.preview() == PreferencePreview::MenuRoute {
                 shortcuts.hint(PreferencesPreview, "ctrl-t", "Preview")
             } else {
                 String::new()
@@ -2134,26 +2223,31 @@ fn frame(
                     lines.push("Ctrl-B/F Move word".into());
                 }
                 Input::Words { list, inherit } => {
-                    let environment = pending.id.starts_with("environment.");
+                    let word_kind = match pending.control {
+                        PreferenceControl::Words { kind, .. } => kind,
+                        _ => PreferenceWordKind::Environment,
+                    };
                     if *inherit {
                         cursor = (lines.len(), 0);
-                        lines.push(if pending.id == "editor.external-command" {
-                            "Use EDITOR or vi".into()
-                        } else if environment {
-                            "Unset this variable".into()
-                        } else {
-                            "Use dialect default prompt strings".into()
+                        lines.push(match word_kind {
+                            PreferenceWordKind::Command => "Use EDITOR or vi".into(),
+                            PreferenceWordKind::Environment => "Unset this variable".into(),
+                            PreferenceWordKind::Directories => {
+                                "Use passive completion only (no trusted directories)".into()
+                            }
+                            PreferenceWordKind::Prompt => {
+                                "Use dialect default prompt strings".into()
+                            }
                         });
                     } else {
                         let room = height.saturating_sub(
                             lines.len() + error_rows + 3 + usize::from(list.escaped),
                         );
-                        let label = if pending.id == "editor.external-command" {
-                            command_word_label
-                        } else if environment {
-                            environment_word_label
-                        } else {
-                            prompt_word_label
+                        let label: fn(usize) -> String = match word_kind {
+                            PreferenceWordKind::Command => command_word_label,
+                            PreferenceWordKind::Environment => environment_word_label,
+                            PreferenceWordKind::Directories => directory_word_label,
+                            PreferenceWordKind::Prompt => prompt_word_label,
                         };
                         cursor = list.render(&mut lines, columns, room, label);
                     }
@@ -2163,7 +2257,11 @@ fn frame(
                     lines.push("Tab/↑/↓ Word   Ctrl-O Add   Ctrl-K Remove".into());
                     lines.push(format!(
                         "Ctrl-B/F Move word   Ctrl-R {}   Ctrl-U Clear field",
-                        if environment { "Unset" } else { "Inherit" }
+                        if word_kind == PreferenceWordKind::Environment {
+                            "Unset"
+                        } else {
+                            "Inherit"
+                        }
                     ));
                 }
                 Input::Abbreviation { expansion, remove } => {
@@ -2181,16 +2279,8 @@ fn frame(
                     let (text, column) = field.render("Value: ", columns);
                     cursor = (lines.len(), column);
                     lines.push(text);
-                    if pending.id == "editor.chord-timeout" {
-                        lines.push("milliseconds · positive integer".into());
-                    } else if pending.id == "history.capacity" {
-                        lines.push(
-                            "commands · 0 clears the local window and stops recording".into(),
-                        );
-                    } else if pending.id == "history.retention" {
-                        lines.push(
-                            "journal entries · later compaction may discard older commands".into(),
-                        );
+                    if let Some(hint) = pending.hint() {
+                        lines.push(hint.into());
                     }
                     if height > 8 {
                         lines.push("Ctrl-U Clear   Left/Right Move".into());
@@ -2201,11 +2291,10 @@ fn frame(
                     selected,
                     query,
                 } => {
-                    if pending.id == "history.persistence" && height >= 10 {
-                        lines.push("Off keeps commands in this terminal's memory.".into());
-                    }
-                    if pending.id == "system.terminal-integration" && height >= 10 {
-                        lines.push("Changes take effect at the next prompt boundary.".into());
+                    if let Some(hint) = pending.hint()
+                        && height >= 10
+                    {
+                        lines.push(hint.into());
                     }
                     let query_cursor = query.as_ref().map(|field| {
                         let (heading, column) = field.render("Search: ", columns);
@@ -2214,12 +2303,12 @@ fn frame(
                         (line, column)
                     });
                     if matches!(
-                        pending.id.as_str(),
-                        "appearance.theme" | "appearance.glyphs" | "appearance.color"
+                        pending.preview(),
+                        PreferencePreview::Theme | PreferencePreview::Color
                     ) && let Ok(value) = pending.value()
                     {
                         theme_preview = hooks.theme_preview(&pending.id, &value, viewport);
-                        if pending.id == "appearance.color" {
+                        if pending.preview() == PreferencePreview::Color {
                             color_samples = hooks.color_preview_samples(&value);
                         }
                     }
@@ -2231,14 +2320,14 @@ fn frame(
                     let prompt_room = if theme_preview.is_some() { 2 } else { 0 };
                     color_samples.truncate(preview_budget.saturating_sub(prompt_room));
                     let preview_room = prompt_room + color_samples.len();
-                    let matches = Pending::choices(&pending.id, values, query);
+                    let matches = Pending::choices(pending.control, values, query);
                     let selected_index = matches
                         .iter()
                         .position(|index| index == selected)
                         .unwrap_or_default();
                     let options = matches
                         .iter()
-                        .map(|index| choice_label(&pending.id, &values[*index]))
+                        .map(|index| choice_label(pending.control, &values[*index]))
                         .collect::<Vec<_>>();
                     let room = height
                         .saturating_sub(lines.len() + error_rows + preview_room + footer_rows)
@@ -2579,7 +2668,24 @@ mod tests {
             pending: None,
             legacy: String::new(),
             timing: "Live".into(),
+            control: PreferenceControl::Text {
+                value_kind: PreferenceTextKind::String,
+                hint: None,
+            },
         }
+    }
+
+    fn render_text(
+        browser: &Browser,
+        rows: &[PreferenceRow],
+        hooks: &mut dyn PreferencesHooks,
+        viewport: (usize, usize),
+    ) -> String {
+        let mut output = Vec::new();
+        Display::default()
+            .draw(&mut output, frame(browser, rows, hooks, viewport))
+            .unwrap();
+        String::from_utf8(output).unwrap()
     }
 
     #[derive(Default)]
@@ -2661,6 +2767,12 @@ mod tests {
         let mut setting = row(id, "Git branches", stock.clone());
         setting.saved = Some(stock.clone());
         setting.choices = vec![stock.clone(), finder.clone()];
+        setting.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.menu",
+            empty_label: None,
+            preview: PreferencePreview::MenuRoute,
+            hint: None,
+        };
         let rows = vec![setting];
         let mut hooks = TestHooks {
             rows: rows.clone(),
@@ -2705,11 +2817,15 @@ mod tests {
 
     #[test]
     fn numeric_edit_is_private_until_confirm_and_retains_input_on_conflict() {
-        let original = row(
+        let mut original = row(
             "editor.chord-timeout",
             "Chord timeout",
             Value::Number("120".into()),
         );
+        original.control = PreferenceControl::Text {
+            value_kind: PreferenceTextKind::Number,
+            hint: Some("milliseconds · positive integer"),
+        };
         let mut hooks = TestHooks {
             rows: vec![original.clone()],
             ..TestHooks::default()
@@ -2768,6 +2884,12 @@ mod tests {
             Value::String("emacs".into()),
         );
         setting.choices = vec![Value::String("emacs".into()), Value::String("vi".into())];
+        setting.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.enum",
+            empty_label: None,
+            preview: PreferencePreview::None,
+            hint: None,
+        };
         let rows = vec![setting];
         let mut hooks = TestHooks {
             rows: rows.clone(),
@@ -2790,11 +2912,9 @@ mod tests {
 
     #[test]
     fn programmable_picker_selection_opens_editor_without_saving() {
-        let rows = vec![row(
-            "history.private",
-            "Private history",
-            Value::Bool(false),
-        )];
+        let mut private_row = row("history.private", "Private history", Value::Bool(false));
+        private_row.control = PreferenceControl::Bool { hint: None };
+        let rows = vec![private_row];
         let mut hooks = TestHooks {
             rows: rows.clone(),
             ..TestHooks::default()
@@ -2814,34 +2934,54 @@ mod tests {
 
     #[test]
     fn programmable_value_picker_returns_to_editor_before_saving() {
-        for (id, original, selected, context) in [
+        for (id, original, selected, context, control) in [
             (
                 "appearance.theme",
                 Value::String("rc".into()),
                 Value::String("starship".into()),
                 "picker.preferences.theme",
+                PreferenceControl::Choice {
+                    picker_context: "picker.preferences.theme",
+                    empty_label: None,
+                    preview: PreferencePreview::Theme,
+                    hint: None,
+                },
             ),
             (
                 "history.private",
                 Value::Bool(false),
                 Value::Bool(true),
                 "picker.preferences.enum",
+                PreferenceControl::Bool { hint: None },
             ),
             (
                 "menu.route.picker.preferences.settings",
                 Value::String("stock".into()),
                 Value::Dict(vec![("inherit".into(), Value::Bool(true))]),
                 "picker.preferences.menu",
+                PreferenceControl::Choice {
+                    picker_context: "picker.preferences.menu",
+                    empty_label: None,
+                    preview: PreferencePreview::MenuRoute,
+                    hint: None,
+                },
             ),
             (
                 "picker.provider",
                 Value::String(String::new()),
                 Value::String("pick-custom".into()),
                 "picker.preferences.provider",
+                PreferenceControl::Choice {
+                    picker_context: "picker.preferences.provider",
+                    empty_label: Some("None (require explicit provider)"),
+                    preview: PreferencePreview::None,
+                    hint: None,
+                },
             ),
         ] {
             let mut setting = row(id, "Preference", original.clone());
             setting.choices = vec![original, selected.clone()];
+            setting.control = control;
             let rows = vec![setting];
             let mut hooks = TestHooks {
                 rows: rows.clone(),
@@ -2871,7 +3011,10 @@ mod tests {
     #[test]
     fn binding_action_picker_previews_a_typed_command_before_saving() {
         let id = "binding.emacs.ctrl-o";
-        let setting = row(id, "emacs.ctrl-o", flag("inherit"));
+        let mut setting = row(id, "emacs.ctrl-o", flag("inherit"));
+        setting.control = PreferenceControl::Binding {
+            map: BindingMap::Emacs,
+        };
         let rows = vec![setting];
         let mut hooks = TestHooks {
             rows: rows.clone(),
@@ -2914,11 +3057,21 @@ mod tests {
     fn collection_editor_preserves_explicit_removal_and_case_sensitive_ids() {
         let mut removed = row("abbreviation.HI", "HI", flag("remove"));
         removed.saved = Some(flag("remove"));
-        let new = row("abbreviation.hi", "hi", flag("remove"));
+        removed.control = PreferenceControl::Abbreviation;
+        let mut new = row("abbreviation.hi", "hi", flag("remove"));
+        new.control = PreferenceControl::Abbreviation;
         let rows = vec![removed.clone(), new.clone()];
         assert_eq!(start_row(&rows, "abbreviation.hi").unwrap().id, new.id);
-        let upper = row("environment.EXAMPLE", "EXAMPLE", Value::Vector(Vec::new()));
-        let lower = row("environment.example", "example", Value::Vector(Vec::new()));
+        let mut upper = row("environment.EXAMPLE", "EXAMPLE", Value::Vector(Vec::new()));
+        upper.control = PreferenceControl::Words {
+            kind: PreferenceWordKind::Environment,
+            escaped: false,
+        };
+        let mut lower = row("environment.example", "example", Value::Vector(Vec::new()));
+        lower.control = PreferenceControl::Words {
+            kind: PreferenceWordKind::Environment,
+            escaped: false,
+        };
         let rows = vec![upper, lower.clone()];
         let mut browser = Browser::new(&rows, None);
         browser.pane = Pane::Search;
@@ -2952,6 +3105,9 @@ mod tests {
             ]),
         );
         inherited.local = Some(flag("inherit"));
+        inherited.control = PreferenceControl::Binding {
+            map: BindingMap::Emacs,
+        };
         assert_eq!(
             Pending::new(&inherited, Scope::Local).value().unwrap(),
             flag("inherit")
@@ -2965,7 +3121,11 @@ mod tests {
             Value::String("two words".into()),
             Value::String("".into()),
         ]);
-        let setting = row("editor.external-command", "External editor", value.clone());
+        let mut setting = row("editor.external-command", "External editor", value.clone());
+        setting.control = PreferenceControl::Words {
+            kind: PreferenceWordKind::Command,
+            escaped: false,
+        };
         let mut pending = Pending::new(&setting, Scope::Saved);
         assert_eq!(pending.value().unwrap(), value);
         for event in [
@@ -3003,6 +3163,12 @@ mod tests {
     fn programmable_value_picker_cancel_preserves_selection_and_failure_opens_stock_search() {
         let mut setting = row("appearance.theme", "Theme", Value::String("rc".into()));
         setting.choices = vec![Value::String("rc".into()), Value::String("starship".into())];
+        setting.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.theme",
+            empty_label: None,
+            preview: PreferencePreview::Theme,
+            hint: None,
+        };
         let rows = vec![setting];
         let mut hooks = TestHooks {
             rows: rows.clone(),
@@ -3060,5 +3226,396 @@ mod tests {
                 PreferenceEdit::Try(_, Value::Bool(true))
             ]
         ));
+    }
+
+    #[test]
+    fn synthetic_ids_drive_controls_pickers_previews_and_hints_without_id_matching() {
+        let mut hooks = TestHooks::default();
+        hooks.picker_result = Some(Ok(Some("0".into())));
+
+        let mut custom_route = row(
+            "custom.route",
+            "Custom route",
+            Value::String("stock".into()),
+        );
+        custom_route.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.menu",
+            empty_label: None,
+            preview: PreferencePreview::MenuRoute,
+            hint: None,
+        };
+        custom_route.choices = vec![
+            Value::String("stock".into()),
+            Value::String("finder".into()),
+        ];
+        let mut browser = Browser::new(std::slice::from_ref(&custom_route), None);
+        browser.overlay = browser.open_edit(&custom_route, Scope::Saved);
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&custom_route),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            rendered.contains("Preview"),
+            "expected Preview hint for MenuRoute control: {rendered:?}"
+        );
+        assert!(matches!(
+            browser.handle(
+                Event::Ctrl(b't'),
+                std::slice::from_ref(&custom_route),
+                &mut hooks,
+                true
+            ),
+            Command::PreviewMenu
+        ));
+
+        let mut fake_route = row(
+            "menu.route.fake",
+            "Fake route",
+            Value::String("stock".into()),
+        );
+        fake_route.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.enum",
+            empty_label: None,
+            preview: PreferencePreview::None,
+            hint: None,
+        };
+        fake_route.choices = vec![Value::String("stock".into())];
+        let mut browser = Browser::new(std::slice::from_ref(&fake_route), None);
+        browser.overlay = browser.open_edit(&fake_route, Scope::Saved);
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&fake_route),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            !rendered.contains("Preview"),
+            "unexpected Preview hint when PreferencePreview::None: {rendered:?}"
+        );
+        assert!(matches!(
+            browser.handle(
+                Event::Ctrl(b't'),
+                std::slice::from_ref(&fake_route),
+                &mut hooks,
+                true
+            ),
+            Command::None
+        ));
+
+        let mut custom_provider = row("custom.provider", "Provider", Value::String(String::new()));
+        custom_provider.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.provider",
+            empty_label: Some("None (require explicit provider)"),
+            preview: PreferencePreview::None,
+            hint: None,
+        };
+        custom_provider.choices = vec![
+            Value::String(String::new()),
+            Value::String("pick-custom".into()),
+        ];
+        assert_eq!(
+            choice_label(custom_provider.control, &Value::String(String::new())),
+            "None (require explicit provider)"
+        );
+        let mut pending = Pending::new(&custom_provider, Scope::Saved);
+        hooks.picker_result = Some(Ok(Some("1".into())));
+        pending.search_choices(&mut hooks);
+        assert_eq!(
+            hooks.picker_context.as_deref(),
+            Some("picker.preferences.provider")
+        );
+        assert_eq!(
+            pending.value().unwrap(),
+            Value::String("pick-custom".into())
+        );
+
+        let mut custom_bind = row("custom.bind", "Bind", flag("inherit"));
+        custom_bind.control = PreferenceControl::Binding {
+            map: BindingMap::ViNormal,
+        };
+        let mut pending = Pending::new(&custom_bind, Scope::Saved);
+        hooks.picker_result = Some(Ok(Some("vi-insert".into())));
+        pending.search_choices(&mut hooks);
+        assert_eq!(
+            hooks.picker_context.as_deref(),
+            Some("picker.preferences.binding-action")
+        );
+        assert!(pending.error.is_none(), "{:?}", pending.error);
+
+        let mut custom_dirs = row("custom.dirs", "Trusted dirs", flag("inherit"));
+        custom_dirs.control = PreferenceControl::Words {
+            kind: PreferenceWordKind::Directories,
+            escaped: false,
+        };
+        custom_dirs.saved = Some(flag("inherit"));
+        let mut browser = Browser::new(std::slice::from_ref(&custom_dirs), None);
+        browser.overlay = browser.open_edit(&custom_dirs, Scope::Saved);
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&custom_dirs),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            rendered.contains("Use passive completion only (no trusted directories)"),
+            "expected Directories inherit copy: {rendered:?}"
+        );
+        browser.handle(
+            Event::Ctrl(b'r'),
+            std::slice::from_ref(&custom_dirs),
+            &mut hooks,
+            false,
+        );
+        browser.handle(
+            Event::Ctrl(b'o'),
+            std::slice::from_ref(&custom_dirs),
+            &mut hooks,
+            false,
+        );
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&custom_dirs),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            rendered.contains("Directory 1"),
+            "expected Directory 1 label: {rendered:?}"
+        );
+
+        let mut custom_esc = row(
+            "custom.esc",
+            "Escaped words",
+            Value::Vector(vec![Value::String("\t".into())]),
+        );
+        custom_esc.control = PreferenceControl::Words {
+            kind: PreferenceWordKind::Environment,
+            escaped: true,
+        };
+        let mut browser = Browser::new(std::slice::from_ref(&custom_esc), None);
+        browser.overlay = browser.open_edit(&custom_esc, Scope::Saved);
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&custom_esc),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            rendered.contains("Use \\t, \\n, \\r, \\u0000, or literal characters."),
+            "expected escape hint from control.escaped: {rendered:?}"
+        );
+
+        let mut custom_num = row("custom.num", "Number", Value::String("not-a-num".into()));
+        custom_num.control = PreferenceControl::Text {
+            value_kind: PreferenceTextKind::Number,
+            hint: Some("ms hint"),
+        };
+        let mut pending = Pending::new(&custom_num, Scope::Saved);
+        assert_eq!(pending.value().unwrap_err(), "Enter a valid number");
+        pending.field_key(&Event::Ctrl(b'u'));
+        pending.field_key(&Event::Text("42".into()));
+        assert_eq!(pending.value().unwrap(), Value::Number("42".into()));
+        let mut browser = Browser::new(std::slice::from_ref(&custom_num), None);
+        browser.overlay = Overlay::Edit(pending);
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&custom_num),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            rendered.contains("ms hint"),
+            "expected inline hint on Text control: {rendered:?}"
+        );
+
+        let mut custom_str = row("custom.str", "String", Value::Number("42".into()));
+        custom_str.control = PreferenceControl::Text {
+            value_kind: PreferenceTextKind::String,
+            hint: None,
+        };
+        assert_eq!(
+            Pending::new(&custom_str, Scope::Saved).value().unwrap(),
+            Value::String("42".into())
+        );
+
+        let mut custom_data = row("custom.data", "Data", Value::String("true".into()));
+        custom_data.control = PreferenceControl::Text {
+            value_kind: PreferenceTextKind::Data,
+            hint: None,
+        };
+        assert_eq!(
+            Pending::new(&custom_data, Scope::Saved).value().unwrap(),
+            Value::Bool(true)
+        );
+
+        let mut custom_bool = row("custom.bool", "Toggle", Value::Bool(false));
+        custom_bool.control = PreferenceControl::Bool {
+            hint: Some("bool hint"),
+        };
+        let mut bool_pending = Pending::new(&custom_bool, Scope::Saved);
+        let mut refreshed_bool = custom_bool.clone();
+        refreshed_bool.choices = vec![Value::String("ignored".into())];
+        bool_pending.refresh_choices(&refreshed_bool);
+        assert_eq!(bool_pending.value().unwrap(), Value::Bool(false));
+        let mut browser = Browser::new(std::slice::from_ref(&custom_bool), None);
+        browser.overlay = Overlay::Edit(bool_pending);
+        let rendered = render_text(
+            &browser,
+            std::slice::from_ref(&custom_bool),
+            &mut hooks,
+            (120, 20),
+        );
+        assert!(
+            rendered.contains("bool hint"),
+            "expected inline hint on Bool control: {rendered:?}"
+        );
+
+        let mut missing_effective = row(
+            "custom.missing",
+            "Missing effective",
+            Value::String("orphan".into()),
+        );
+        missing_effective.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.enum",
+            empty_label: None,
+            preview: PreferencePreview::None,
+            hint: None,
+        };
+        missing_effective.choices = vec![Value::String("a".into()), Value::String("b".into())];
+        let mut choice_pending = Pending::new(&missing_effective, Scope::Saved);
+        assert_eq!(
+            choice_pending.value().unwrap(),
+            Value::String("orphan".into())
+        );
+        missing_effective.choices = vec![Value::String("b".into()), Value::String("c".into())];
+        choice_pending.refresh_choices(&missing_effective);
+        assert_eq!(
+            choice_pending.value().unwrap(),
+            Value::String("orphan".into())
+        );
+    }
+
+    #[test]
+    fn preview_hooks_and_add_entry_follow_control_descriptors_not_ids_or_groups() {
+        #[derive(Default)]
+        struct PreviewHooks {
+            base: TestHooks,
+            theme_previews: Vec<String>,
+            color_samples: Vec<Value>,
+            ensured: Option<PreferenceRow>,
+        }
+        impl BrowserHooks for PreviewHooks {
+            fn bindings(&self) -> &RefCell<Bindings> {
+                self.base.bindings()
+            }
+            fn chord_timeout(&self) -> Duration {
+                self.base.chord_timeout()
+            }
+            fn binding_action(&self, words: &[OsString]) -> Option<EditorAction> {
+                self.base.binding_action(words)
+            }
+            fn run_binding(
+                &mut self,
+                words: &[OsString],
+                map: BindingMap,
+            ) -> io::Result<BindingRun> {
+                self.base.run_binding(words, map)
+            }
+        }
+        impl PreferencesHooks for PreviewHooks {
+            fn rows(&mut self) -> Vec<PreferenceRow> {
+                self.base.rows()
+            }
+            fn ensure_entry(&mut self, _: &str) -> Result<PreferenceRow, String> {
+                self.ensured.clone().ok_or_else(|| "none".into())
+            }
+            fn edit(&mut self, edit: PreferenceEdit) -> Result<(), String> {
+                self.base.edit(edit)
+            }
+            fn persistent(&self) -> bool {
+                true
+            }
+            fn theme_preview(
+                &mut self,
+                id: &str,
+                _: &Value,
+                _: (usize, usize),
+            ) -> Option<ThemePreview> {
+                self.theme_previews.push(id.into());
+                None
+            }
+            fn color_preview_samples(&mut self, value: &Value) -> Vec<String> {
+                self.color_samples.push(value.clone());
+                Vec::new()
+            }
+        }
+
+        let mut theme_row = row("custom.theme", "Theme", Value::String("rc".into()));
+        theme_row.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.theme",
+            empty_label: None,
+            preview: PreferencePreview::Theme,
+            hint: None,
+        };
+        theme_row.choices = vec![Value::String("rc".into())];
+        let mut color_row = row("custom.color", "Color", Value::String("auto".into()));
+        color_row.control = PreferenceControl::Choice {
+            picker_context: "picker.preferences.enum",
+            empty_label: None,
+            preview: PreferencePreview::Color,
+            hint: None,
+        };
+        color_row.choices = vec![Value::String("auto".into())];
+
+        let mut hooks = PreviewHooks::default();
+        let mut browser = Browser::new(std::slice::from_ref(&theme_row), None);
+        browser.overlay = browser.open_edit(&theme_row, Scope::Saved);
+        let _ = frame(
+            &browser,
+            std::slice::from_ref(&theme_row),
+            &mut hooks,
+            (120, 20),
+        );
+        assert_eq!(hooks.theme_previews, vec!["custom.theme"]);
+        assert!(hooks.color_samples.is_empty());
+
+        let mut browser = Browser::new(std::slice::from_ref(&color_row), None);
+        browser.overlay = browser.open_edit(&color_row, Scope::Saved);
+        let _ = frame(
+            &browser,
+            std::slice::from_ref(&color_row),
+            &mut hooks,
+            (120, 20),
+        );
+        assert_eq!(hooks.theme_previews, vec!["custom.theme", "custom.color"]);
+        assert_eq!(hooks.color_samples, vec![Value::String("auto".into())]);
+
+        let mut env_row = row("custom.env", "Custom env", flag("inherit"));
+        env_row.group = "custom-group".into();
+        env_row.saved = Some(flag("inherit"));
+        env_row.control = PreferenceControl::Words {
+            kind: PreferenceWordKind::Environment,
+            escaped: false,
+        };
+        hooks.ensured = Some(env_row.clone());
+        let mut browser = Browser::new(&[], None);
+        let overlay = browser.add_entry(
+            AddEntry::Environment {
+                field: Field::new("FOO".into()),
+                error: None,
+            },
+            &Event::Enter,
+            None,
+            &mut hooks,
+        );
+        let Overlay::Edit(pending) = overlay else {
+            panic!("expected edit overlay");
+        };
+        assert_eq!(
+            pending.value().unwrap(),
+            Value::Vector(vec![Value::String(String::new())])
+        );
     }
 }

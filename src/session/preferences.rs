@@ -6,7 +6,10 @@ use crate::config::{PreferenceChange, Profile, parse_profile, save_preferences_c
 use rcrs::completion::{Candidate, Context, Position, Registry};
 use rcrs::core::{Argument, Shell};
 use rcrs::data::Value;
-use rcrs::editor::{BindingMap, Bindings, MenuRegistry, PreferenceEdit, PreferenceRow};
+use rcrs::editor::{
+    BindingMap, Bindings, MenuRegistry, PreferenceControl, PreferenceEdit, PreferencePreview,
+    PreferenceRow, PreferenceTextKind, PreferenceWordKind,
+};
 use rcrs::themes::ThemeManager;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -751,6 +754,7 @@ fn launch_rows(path: Option<&Path>, shell: &Shell) -> Vec<PreferenceRow> {
                 pending: None,
                 legacy: legacy.into(),
                 timing: "launch".into(),
+                control: PreferenceControl::ReadOnly,
             },
         )
         .collect()
@@ -784,6 +788,78 @@ fn launch_record(row: &PreferenceRow) -> Value {
 }
 
 impl Setting<'_> {
+    fn control(&self) -> PreferenceControl {
+        match self.kind {
+            Kind::Theme => PreferenceControl::Choice {
+                picker_context: "picker.preferences.theme",
+                empty_label: None,
+                preview: PreferencePreview::Theme,
+                hint: None,
+            },
+            Kind::Route(_) => PreferenceControl::Choice {
+                picker_context: "picker.preferences.menu",
+                empty_label: None,
+                preview: PreferencePreview::MenuRoute,
+                hint: None,
+            },
+            Kind::PickerProvider => PreferenceControl::Choice {
+                picker_context: "picker.preferences.provider",
+                empty_label: Some("None (require explicit provider)"),
+                preview: PreferencePreview::None,
+                hint: None,
+            },
+            Kind::Enum(_) => PreferenceControl::Choice {
+                picker_context: "picker.preferences.enum",
+                empty_label: None,
+                preview: match self.id {
+                    "appearance.glyphs" => PreferencePreview::Theme,
+                    "appearance.color" => PreferencePreview::Color,
+                    _ => PreferencePreview::None,
+                },
+                hint: (self.id == "system.terminal-integration")
+                    .then_some("Changes take effect at the next prompt boundary."),
+            },
+            Kind::Bool => PreferenceControl::Bool {
+                hint: (self.id == "history.persistence")
+                    .then_some("Off keeps commands in this terminal's memory."),
+            },
+            Kind::PositiveInteger => PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("milliseconds · positive integer"),
+            },
+            Kind::HistoryCapacity => PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("commands · 0 clears the local window and stops recording"),
+            },
+            Kind::HistoryRetention => PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("journal entries · later compaction may discard older commands"),
+            },
+            Kind::WordList => PreferenceControl::Words {
+                kind: PreferenceWordKind::Prompt,
+                escaped: false,
+            },
+            Kind::ExternalEditor => PreferenceControl::Words {
+                kind: PreferenceWordKind::Command,
+                escaped: false,
+            },
+            Kind::TrustedDirectories => PreferenceControl::Words {
+                kind: PreferenceWordKind::Directories,
+                escaped: false,
+            },
+            Kind::EnvironmentWords => PreferenceControl::Words {
+                kind: PreferenceWordKind::Environment,
+                escaped: self.id == "environment.ifs",
+            },
+            Kind::DelimitedEnvironment => PreferenceControl::Words {
+                kind: PreferenceWordKind::Environment,
+                escaped: false,
+            },
+            Kind::Binding(map, _) => PreferenceControl::Binding { map },
+            Kind::Abbreviation(_) => PreferenceControl::Abbreviation,
+        }
+    }
+
     fn word_list(&self) -> bool {
         matches!(
             self.kind,
@@ -2084,6 +2160,7 @@ impl Preferences {
             pending: self.pending_reason(setting, shell, themes, menus),
             legacy: setting.legacy.into(),
             timing: "live".into(),
+            control: setting.control(),
         }
     }
 
@@ -4013,5 +4090,238 @@ mod tests {
             parse_profile(&fs::read(fixture.path()).unwrap(), fixture.shell.dialect()).unwrap();
         assert_eq!(profile.values.len(), 1);
         assert_eq!(profile.values[ARGUMENT_ROUTE], string("stock"));
+    }
+
+    #[test]
+    fn every_preference_row_emits_its_expected_control_descriptor() {
+        use rcrs::editor::{
+            PreferenceControl, PreferencePreview, PreferenceTextKind, PreferenceWordKind,
+        };
+
+        let mut fixture = Fixture::new();
+        let mut prefs = fixture.initialize("");
+        prefs
+            .ensure_entry(
+                "binding.emacs.ctrl-o",
+                &mut fixture.shell,
+                &fixture.themes,
+                &fixture.completions,
+            )
+            .unwrap();
+        prefs
+            .ensure_entry(
+                "abbreviation.ll",
+                &mut fixture.shell,
+                &fixture.themes,
+                &fixture.completions,
+            )
+            .unwrap();
+        prefs
+            .ensure_entry(
+                "environment.CUSTOM",
+                &mut fixture.shell,
+                &fixture.themes,
+                &fixture.completions,
+            )
+            .unwrap();
+        prefs
+            .ensure_entry(
+                "environment.MANPATH",
+                &mut fixture.shell,
+                &fixture.themes,
+                &fixture.completions,
+            )
+            .unwrap();
+
+        let rows = prefs.rows(&fixture.shell, &fixture.themes, &fixture.completions);
+        let by_id = |id: &str| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("missing row {id}"))
+        };
+
+        assert_eq!(
+            by_id("appearance.theme").control,
+            PreferenceControl::Choice {
+                picker_context: "picker.preferences.theme",
+                empty_label: None,
+                preview: PreferencePreview::Theme,
+                hint: None,
+            }
+        );
+        assert_eq!(
+            by_id("appearance.glyphs").control,
+            PreferenceControl::Choice {
+                picker_context: "picker.preferences.enum",
+                empty_label: None,
+                preview: PreferencePreview::Theme,
+                hint: None,
+            }
+        );
+        assert_eq!(
+            by_id("appearance.color").control,
+            PreferenceControl::Choice {
+                picker_context: "picker.preferences.enum",
+                empty_label: None,
+                preview: PreferencePreview::Color,
+                hint: None,
+            }
+        );
+        assert_eq!(
+            by_id("system.terminal-integration").control,
+            PreferenceControl::Choice {
+                picker_context: "picker.preferences.enum",
+                empty_label: None,
+                preview: PreferencePreview::None,
+                hint: Some("Changes take effect at the next prompt boundary."),
+            }
+        );
+        assert_eq!(
+            by_id("appearance.prompt").control,
+            PreferenceControl::Words {
+                kind: PreferenceWordKind::Prompt,
+                escaped: false,
+            }
+        );
+        assert_eq!(
+            by_id("editor.external-command").control,
+            PreferenceControl::Words {
+                kind: PreferenceWordKind::Command,
+                escaped: false,
+            }
+        );
+        assert_eq!(
+            by_id("completion.trusted-directories").control,
+            PreferenceControl::Words {
+                kind: PreferenceWordKind::Directories,
+                escaped: false,
+            }
+        );
+        assert_eq!(
+            by_id("environment.ifs").control,
+            PreferenceControl::Words {
+                kind: PreferenceWordKind::Environment,
+                escaped: true,
+            }
+        );
+        assert_eq!(
+            by_id("environment.CUSTOM").control,
+            PreferenceControl::Words {
+                kind: PreferenceWordKind::Environment,
+                escaped: false,
+            }
+        );
+        assert_eq!(
+            by_id("environment.MANPATH").control,
+            PreferenceControl::Words {
+                kind: PreferenceWordKind::Environment,
+                escaped: false,
+            }
+        );
+        assert_eq!(
+            by_id("picker.provider").control,
+            PreferenceControl::Choice {
+                picker_context: "picker.preferences.provider",
+                empty_label: Some("None (require explicit provider)"),
+                preview: PreferencePreview::None,
+                hint: None,
+            }
+        );
+        assert_eq!(
+            by_id("menu.route.completion").control,
+            PreferenceControl::Choice {
+                picker_context: "picker.preferences.menu",
+                empty_label: None,
+                preview: PreferencePreview::MenuRoute,
+                hint: None,
+            }
+        );
+        assert_eq!(
+            by_id("editor.chord-timeout").control,
+            PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("milliseconds · positive integer"),
+            }
+        );
+        assert_eq!(
+            by_id("history.capacity").control,
+            PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("commands · 0 clears the local window and stops recording"),
+            }
+        );
+        assert_eq!(
+            by_id("history.retention").control,
+            PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("journal entries · later compaction may discard older commands"),
+            }
+        );
+        assert_eq!(
+            by_id("history.persistence").control,
+            PreferenceControl::Bool {
+                hint: Some("Off keeps commands in this terminal's memory."),
+            }
+        );
+        assert_eq!(
+            by_id("history.private").control,
+            PreferenceControl::Bool { hint: None }
+        );
+        assert_eq!(
+            by_id("binding.emacs.ctrl-o").control,
+            PreferenceControl::Binding {
+                map: BindingMap::Emacs,
+            }
+        );
+        assert_eq!(
+            by_id("abbreviation.ll").control,
+            PreferenceControl::Abbreviation
+        );
+
+        for row in &rows {
+            let is_launch = row.timing == "launch";
+            assert_eq!(
+                row.control == PreferenceControl::ReadOnly,
+                is_launch,
+                "row {} timing={} control={:?}",
+                row.id,
+                row.timing,
+                row.control
+            );
+            if is_launch {
+                assert!(!row.writable && !row.shared_only, "{}", row.id);
+            }
+        }
+
+        // Without an active profile, history.retention keeps its schema control
+        // while runtime editability is gated by !writable && shared_only.
+        let mut fixture_no_profile = Fixture::new();
+        let no_profile = Preferences::initialize(
+            None,
+            &mut fixture_no_profile.shell,
+            &mut fixture_no_profile.themes,
+            &mut fixture_no_profile.completions,
+            None,
+            Rc::clone(&fixture_no_profile.menus),
+            Rc::clone(&fixture_no_profile.keys),
+        );
+        let no_profile_rows = no_profile.rows(
+            &fixture_no_profile.shell,
+            &fixture_no_profile.themes,
+            &fixture_no_profile.completions,
+        );
+        let retention = no_profile_rows
+            .iter()
+            .find(|row| row.id == "history.retention")
+            .unwrap();
+        assert_eq!(
+            retention.control,
+            PreferenceControl::Text {
+                value_kind: PreferenceTextKind::Number,
+                hint: Some("journal entries · later compaction may discard older commands"),
+            }
+        );
+        assert!(!retention.writable);
+        assert!(retention.shared_only);
     }
 }
