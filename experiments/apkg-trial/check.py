@@ -18,6 +18,7 @@ APKG_DIR = REPO_ROOT / "examples" / "apkg"
 CORE_RC = APKG_DIR / "core.rc"
 PREVIEW_RC = APKG_DIR / "preview.rc"
 BROWSE_RC = APKG_DIR / "browse.rc"
+ENDPOINTS_RC = APKG_DIR / "endpoints.rc"
 SCHEMA_PATH = APKG_DIR / "bundle.schema.json"
 STRICT_SCHEMA_PATH = APKG_DIR / "bundle.strict.schema.json"
 
@@ -1924,10 +1925,661 @@ apkg:list --all |> :to json
         )
 
 
+def test_endpoints(shell: str) -> None:
+    assert_true(ENDPOINTS_RC.is_file(), f"missing {ENDPOINTS_RC}")
+    chk = subprocess.run(
+        [shell, "--check", str(ENDPOINTS_RC)],
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+    assert_ok(chk, "rcrs --check endpoints.rc")
+
+    macos_vscode = Path(
+        "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+    )
+    has_macos_vscode = macos_vscode.is_file() and os.access(macos_vscode, os.X_OK)
+
+    def make_editor_recorder(path: Path, log_path: Path, exit_code: int = 0) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"""#!/usr/bin/env python3
+import json, os, sys
+entry = {{"bin": {path.name!r}, "argv": sys.argv[1:], "cwd": os.getcwd()}}
+with open({str(log_path)!r}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(entry) + "\\n")
+sys.exit({exit_code})
+""",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    def make_clipboard_recorder(path: Path, clip_path: Path, exit_code: int = 0) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"""#!/usr/bin/env python3
+import sys
+data = sys.stdin.buffer.read()
+with open({str(clip_path)!r}, "wb") as fh:
+    fh.write(data)
+sys.exit({exit_code})
+""",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    def read_log(log_path: Path) -> list[dict[str, object]]:
+        if not log_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in log_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    with tempfile.TemporaryDirectory(prefix="apkg-endpoints-test-") as tmp:
+        tmp_path = Path(tmp)
+        store_dir = tmp_path / "store"
+        other_repo = tmp_path / "other-repo"
+        override_dir = tmp_path / "override-repo"
+        caller_dir = tmp_path / "caller-dir"
+        rel_sub = caller_dir / "rel-sub"
+        for d in (other_repo, override_dir, rel_sub):
+            d.mkdir(parents=True)
+
+        pwned = tmp_path / "pwned"
+        space_file = tmp_path / f"dir with spaces/file $(touch {pwned}).rs"
+        space_file.parent.mkdir(parents=True)
+        space_file.write_text("fn main() {}\n", encoding="utf-8")
+        # Decoy files in caller_dir to catch accidental globbing or wrong cwd
+        (caller_dir / "decoy.rs").write_text("decoy\n", encoding="utf-8")
+
+        mock_bin = tmp_path / "mock-bin"
+        empty_bin = tmp_path / "empty-bin"
+        empty_bin.mkdir()
+        editor_log = tmp_path / "editor.log"
+        clip_out = tmp_path / "clipboard.txt"
+
+        mock_code = mock_bin / "code"
+        mock_insiders = mock_bin / "code-insiders"
+        mock_codium = mock_bin / "codium"
+        mock_vim = mock_bin / "my-vim"
+        mock_fail = mock_bin / "fail-ed"
+        mock_spaced = tmp_path / "dir with editor" / "my editor"
+        mock_pbcopy = mock_bin / "pbcopy"
+        mock_clip = mock_bin / "mock-clip"
+        mock_clip_fail = mock_bin / "mock-clip-fail"
+
+        make_editor_recorder(mock_code, editor_log)
+        make_editor_recorder(mock_insiders, editor_log)
+        make_editor_recorder(mock_codium, editor_log)
+        make_editor_recorder(mock_vim, editor_log)
+        make_editor_recorder(mock_fail, editor_log, exit_code=7)
+        make_editor_recorder(mock_spaced, editor_log)
+        make_clipboard_recorder(mock_pbcopy, clip_out)
+        make_clipboard_recorder(mock_clip, clip_out)
+        make_clipboard_recorder(mock_clip_fail, clip_out, exit_code=3)
+
+        base_env = {
+            "RCRS_APKG_DIR": str(store_dir),
+            "RCRS_APKG_BIN": shell,
+            "RCRS_APKG_ROOT": str(APKG_DIR),
+            "RCRS_APKG_EDITOR": "",
+            "RCRS_APKG_CLIPBOARD_CMD": "",
+            "VISUAL": "",
+            "EDITOR": "",
+            "PATH": f"{empty_bin}:/usr/bin:/bin",
+        }
+
+        def run_ep(
+            script: str,
+            *,
+            cwd: Path = caller_dir,
+            extra_env: dict[str, str] | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            env = dict(base_env)
+            if extra_env:
+                env.update(extra_env)
+            return run_rcrs(
+                shell,
+                f". {rc_quote(str(CORE_RC))}\n. {rc_quote(str(ENDPOINTS_RC))}\n{script}\n",
+                cwd=cwd,
+                env=env,
+            )
+
+        # 1. apkg:resolve-editor precedence and style detection
+        for ed_path, expected_style in (
+            (mock_code, "vscode"),
+            (mock_insiders, "vscode"),
+            (mock_codium, "vscode"),
+            (mock_vim, "generic"),
+            (mock_spaced, "generic"),
+        ):
+            proc = run_ep(
+                "apkg:resolve-editor |> :to json",
+                extra_env={
+                    "RCRS_APKG_EDITOR": str(ed_path),
+                    "VISUAL": "/should/not/win-visual",
+                    "EDITOR": "/should/not/win-editor",
+                },
+            )
+            assert_ok(proc, f"resolve-editor RCRS_APKG_EDITOR={ed_path.name}")
+            resolved = json.loads(proc.stdout)
+            assert_eq(resolved["bin"], str(ed_path), f"resolve-editor bin for {ed_path.name}")
+            assert_eq(resolved["style"], expected_style, f"resolve-editor style for {ed_path.name}")
+
+        # Multi-word RCRS_APKG_EDITOR keeps extra args separately without eval
+        proc = run_ep(
+            "apkg:resolve-editor |> :to json",
+            extra_env={"RCRS_APKG_EDITOR": f"{mock_vim} --wait"},
+        )
+        assert_ok(proc, "resolve-editor multi-word")
+        resolved = json.loads(proc.stdout)
+        assert_eq(resolved["bin"], str(mock_vim), "multi-word bin")
+        assert_eq(resolved["style"], "generic", "multi-word style")
+        assert_eq(resolved.get("args"), ["--wait"], "multi-word args")
+
+        # Whitespace-only RCRS_APKG_EDITOR falls through to code on PATH
+        proc = run_ep(
+            "apkg:resolve-editor |> :to json",
+            extra_env={
+                "RCRS_APKG_EDITOR": "   ",
+                "PATH": f"{mock_bin}:/usr/bin:/bin",
+                "VISUAL": str(mock_vim),
+                "EDITOR": str(mock_fail),
+            },
+        )
+        assert_ok(proc, "resolve-editor code on PATH")
+        resolved = json.loads(proc.stdout)
+        assert_eq(resolved["bin"], str(mock_code), "code on PATH wins over VISUAL/EDITOR")
+        assert_eq(resolved["style"], "vscode", "code on PATH style")
+
+        # Fallback after code on PATH
+        if has_macos_vscode:
+            proc = run_ep(
+                "apkg:resolve-editor |> :to json",
+                extra_env={"VISUAL": str(mock_vim), "EDITOR": str(mock_fail)},
+            )
+            assert_ok(proc, "resolve-editor macOS VS Code fallback")
+            resolved = json.loads(proc.stdout)
+            assert_eq(resolved["bin"], str(macos_vscode), "macOS VS Code app bundle path")
+            assert_eq(resolved["style"], "vscode", "macOS VS Code style")
+        else:
+            proc = run_ep(
+                "apkg:resolve-editor |> :to json",
+                extra_env={"VISUAL": str(mock_vim), "EDITOR": str(mock_fail)},
+            )
+            assert_ok(proc, "resolve-editor VISUAL fallback")
+            resolved = json.loads(proc.stdout)
+            assert_eq(resolved["bin"], str(mock_vim), "VISUAL fallback bin")
+            assert_eq(resolved["style"], "generic", "VISUAL fallback style")
+
+            proc = run_ep(
+                "apkg:resolve-editor |> :to json",
+                extra_env={"EDITOR": str(mock_vim)},
+            )
+            assert_ok(proc, "resolve-editor EDITOR fallback")
+            resolved = json.loads(proc.stdout)
+            assert_eq(resolved["bin"], str(mock_vim), "EDITOR fallback bin")
+            assert_eq(resolved["style"], "generic", "EDITOR fallback style")
+
+        # 2. Review Focus #1 & #5: apkg:jump vscode style, adversarial paths, cross-dir cwd, pathless skip
+        weird_rel = "-dash's file *.rs"
+        jump_bundle = {
+            "schema_version": 1,
+            "title": "Jump Review",
+            "summary": "Adversarial jump targets.",
+            "kind": "review",
+            "cwd": str(other_repo),
+            "source": "codex",
+            "items": [
+                {"id": "1", "label": "Leading dash + glob", "path": weird_rel, "line": 42},
+                {"id": "2", "label": "Spaces and $(...)", "path": str(space_file)},
+                {"id": "3", "label": "Missing path"},
+                {"id": "4", "label": "Null path", "path": None},
+                {"id": "5", "label": "Empty path", "path": ""},
+            ],
+        }
+        jump_json = tmp_path / "jump-bundle.json"
+        jump_json.write_text(json.dumps(jump_bundle), encoding="utf-8")
+
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:jump $b",
+            cwd=caller_dir,
+            extra_env={"RCRS_APKG_EDITOR": str(mock_code)},
+        )
+        assert_ok(proc, "apkg:jump vscode adversarial")
+        calls = read_log(editor_log)
+        assert_eq(len(calls), 1, "jump should invoke editor once")
+        assert_eq(
+            calls[0]["argv"],
+            ["-g", f"{other_repo}/{weird_rel}:42", str(space_file)],
+            "vscode jump argv exact literal resolved paths",
+        )
+        assert_true(not pwned.exists(), "command substitution in path must never execute")
+
+        # --cwd override replaces bundle cwd for relative paths, keeps absolute paths intact
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:jump --cwd {rc_quote(str(override_dir))} $b",
+            cwd=caller_dir,
+            extra_env={"RCRS_APKG_EDITOR": str(mock_code)},
+        )
+        assert_ok(proc, "apkg:jump --cwd override")
+        calls = read_log(editor_log)
+        assert_eq(
+            calls[0]["argv"],
+            ["-g", f"{override_dir}/{weird_rel}:42", str(space_file)],
+            "--cwd override must beat bundle cwd",
+        )
+
+        # Relative --cwd and ./ leading-dash path canonicalize to absolute path starting with /
+        rel_bundle = {
+            "schema_version": 1,
+            "title": "Rel Cwd",
+            "summary": "Relative cwd test.",
+            "kind": "files",
+            "items": [{"id": "1", "label": "dash", "path": "./-dash.rs", "line": 7}],
+        }
+        rel_json = tmp_path / "rel-bundle.json"
+        rel_json.write_text(json.dumps(rel_bundle), encoding="utf-8")
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(rel_json))}}}\napkg:jump --cwd rel-sub $b",
+            cwd=caller_dir,
+            extra_env={"RCRS_APKG_EDITOR": str(mock_code)},
+        )
+        assert_ok(proc, "apkg:jump relative --cwd")
+        calls = read_log(editor_log)
+        assert_eq(
+            calls[0]["argv"],
+            ["-g", f"{rel_sub.resolve()}/-dash.rs:7"],
+            "relative --cwd must yield absolute normalized path",
+        )
+
+        # Generic style: single with line, single without line, multiple items, multi-word editor
+        single_line = {
+            "schema_version": 1,
+            "title": "Single Line",
+            "summary": "Generic editor single line.",
+            "kind": "files",
+            "cwd": str(other_repo),
+            "items": [{"id": "1", "label": "one", "path": "-lead.rc", "line": 12}],
+        }
+        single_noline = {
+            "schema_version": 1,
+            "title": "Single No Line",
+            "summary": "Generic editor no line.",
+            "kind": "files",
+            "cwd": str(other_repo),
+            "items": [{"id": "1", "label": "one", "path": "-lead.rc"}],
+        }
+        single_line_json = tmp_path / "single-line.json"
+        single_noline_json = tmp_path / "single-noline.json"
+        single_line_json.write_text(json.dumps(single_line), encoding="utf-8")
+        single_noline_json.write_text(json.dumps(single_noline), encoding="utf-8")
+
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(single_line_json))}}}\napkg:jump $b",
+            extra_env={"RCRS_APKG_EDITOR": f"{mock_vim} --wait"},
+        )
+        assert_ok(proc, "apkg:jump generic single with line + args")
+        assert_eq(
+            read_log(editor_log)[0]["argv"],
+            ["--wait", "+12", "--", f"{other_repo}/-lead.rc"],
+            "generic single item with line argv",
+        )
+
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(single_noline_json))}}}\napkg:jump $b",
+            extra_env={"RCRS_APKG_EDITOR": str(mock_vim)},
+        )
+        assert_ok(proc, "apkg:jump generic single without line")
+        assert_eq(
+            read_log(editor_log)[0]["argv"],
+            ["--", f"{other_repo}/-lead.rc"],
+            "generic single item without line argv",
+        )
+
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:jump $b",
+            extra_env={"RCRS_APKG_EDITOR": str(mock_vim)},
+        )
+        assert_ok(proc, "apkg:jump generic multiple items")
+        assert_eq(
+            read_log(editor_log)[0]["argv"],
+            ["--", f"{other_repo}/{weird_rel}", str(space_file)],
+            "generic multiple items argv",
+        )
+
+        # Standalone apkg:jump defaults to apkg:last
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"namespace apkg {{ last={{:read json {rc_quote(str(jump_json))}}} }}\napkg:jump",
+            cwd=caller_dir,
+            extra_env={"RCRS_APKG_EDITOR": str(mock_code)},
+        )
+        assert_ok(proc, "standalone apkg:jump using apkg:last")
+        assert_eq(
+            read_log(editor_log)[0]["argv"],
+            ["-g", f"{other_repo}/{weird_rel}:42", str(space_file)],
+            "standalone apkg:jump uses apkg:last",
+        )
+
+        # All-pathless bundle warns on stderr, returns nonzero, never launches editor
+        pathless_bundle = {
+            "schema_version": 1,
+            "title": "No Paths",
+            "summary": "Only conceptual items.",
+            "kind": "options",
+            "items": [
+                {"id": "1", "label": "Option A"},
+                {"id": "2", "label": "Option B", "path": None},
+                {"id": "3", "label": "Option C", "path": ""},
+            ],
+        }
+        pathless_json = tmp_path / "pathless.json"
+        pathless_json.write_text(json.dumps(pathless_bundle), encoding="utf-8")
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(pathless_json))}}}\napkg:jump $b",
+            extra_env={"RCRS_APKG_EDITOR": str(mock_code)},
+        )
+        assert_fail(proc, "all-pathless bundle jump fails")
+        assert_true(proc.stderr.strip() != "", "all-pathless jump must warn on stderr")
+        assert_eq(read_log(editor_log), [], "all-pathless jump must not invoke editor")
+
+        # Editor nonzero exit propagates
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(single_noline_json))}}}\napkg:jump $b",
+            extra_env={"RCRS_APKG_EDITOR": str(mock_fail)},
+        )
+        assert_fail(proc, "failing editor propagates failure")
+        assert_eq(proc.returncode, 7, "editor exit code propagated")
+
+        # 3. apkg:handback tests
+        # Standalone apkg:last + --note 'focus here' -> saves .handback.json and prints inline JSON
+        proc = run_ep(
+            f"namespace apkg {{ last={{:read json {rc_quote(str(jump_json))}}} }}\napkg:handback --note 'focus here'",
+        )
+        assert_ok(proc, "standalone apkg:handback --note")
+        emitted_hb = json.loads(proc.stdout)
+        assert_eq(emitted_hb["schema_version"], 1, "handback schema_version")
+        assert_eq(emitted_hb["note"], "focus here", "handback note")
+        assert_eq(
+            emitted_hb["source_bundle"],
+            {
+                "title": "Jump Review",
+                "kind": "review",
+                "cwd": str(other_repo),
+                "source": "codex",
+            },
+            "handback source_bundle",
+        )
+        assert_eq(emitted_hb["selected_items"], jump_bundle["items"], "handback selected_items")
+        hb_files = sorted(store_dir.glob("*.handback.json"))
+        assert_eq(len(hb_files), 1, "one .handback.json saved")
+        saved_hb = json.loads(hb_files[0].read_text(encoding="utf-8"))
+        assert_eq(saved_hb, emitted_hb, "saved handback matches emitted JSON")
+
+        # apkg:list --all must never include .handback.json
+        proc = run_ep("apkg:list --all |> :to json")
+        assert_ok(proc, "apkg:list excludes handback files")
+        assert_eq(json.loads(proc.stdout), [], "no .apkg.json bundles listed")
+
+        # Exact 4096-byte boundary (<= 4096 inline, > 4096 path reference)
+        def make_handback_bundle(detail_text: str) -> tuple[dict[str, object], int]:
+            b = {
+                "schema_version": 1,
+                "title": "Size Test",
+                "summary": "Check 4096 threshold.",
+                "kind": "review",
+                "cwd": str(other_repo),
+                "source": "codex",
+                "items": [{"id": "1", "label": "size", "detail": detail_text}],
+            }
+            hb_obj = {
+                "schema_version": 1,
+                "note": "",
+                "source_bundle": {
+                    "title": b["title"],
+                    "kind": b["kind"],
+                    "cwd": b["cwd"],
+                    "source": b["source"],
+                },
+                "selected_items": b["items"],
+            }
+            size = len(json.dumps(hb_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            return b, size
+
+        _, base_size = make_handback_bundle("")
+        exact_4096_b, sz_4096 = make_handback_bundle("x" * (4096 - base_size))
+        assert_eq(sz_4096, 4096, "exact 4096-byte fixture")
+        exact_4097_b, sz_4097 = make_handback_bundle("x" * (4097 - base_size))
+        assert_eq(sz_4097, 4097, "exact 4097-byte fixture")
+        utf8_big_b, sz_utf8 = make_handback_bundle("é" * 2100)
+        assert_true(len("é" * 2100) < 4096 and sz_utf8 > 4096, "multibyte UTF-8 fixture exceeds 4096 bytes")
+
+        b4096_json = tmp_path / "b4096.json"
+        b4097_json = tmp_path / "b4097.json"
+        butf8_json = tmp_path / "butf8.json"
+        b4096_json.write_text(json.dumps(exact_4096_b), encoding="utf-8")
+        b4097_json.write_text(json.dumps(exact_4097_b), encoding="utf-8")
+        butf8_json.write_text(json.dumps(utf8_big_b, ensure_ascii=False), encoding="utf-8")
+
+        before = set(store_dir.glob("*.handback.json"))
+        proc = run_ep(f"b={{:read json {rc_quote(str(b4096_json))}}}\napkg:handback $b")
+        assert_ok(proc, "handback exact 4096 bytes inline")
+        assert_true(len(proc.stdout.rstrip("\n").encode("utf-8")) == 4096, "4096-byte inline output length")
+        assert_eq(json.loads(proc.stdout)["selected_items"][0]["id"], "1", "4096-byte inline JSON valid")
+        after = set(store_dir.glob("*.handback.json"))
+        assert_eq(len(after - before), 1, "4096-byte handback saved file")
+
+        before = after
+        proc = run_ep(f"b={{:read json {rc_quote(str(b4097_json))}}}\napkg:handback $b")
+        assert_ok(proc, "handback 4097 bytes emits path")
+        after = set(store_dir.glob("*.handback.json"))
+        new_files = list(after - before)
+        assert_eq(len(new_files), 1, "4097-byte handback saved file")
+        assert_true(str(new_files[0]) in proc.stdout, f"4097-byte output missing saved path: {proc.stdout!r}")
+        assert_true("{" not in proc.stdout, f"4097-byte output should be path reference, not JSON: {proc.stdout[:120]!r}")
+
+        before = after
+        proc = run_ep(f"b={{:read json {rc_quote(str(butf8_json))}}}\napkg:handback $b")
+        assert_ok(proc, "handback multibyte UTF-8 > 4096 bytes emits path")
+        after = set(store_dir.glob("*.handback.json"))
+        new_files = list(after - before)
+        assert_eq(len(new_files), 1, "UTF-8 handback saved file")
+        assert_true(str(new_files[0]) in proc.stdout, "UTF-8 output missing saved path")
+        assert_true("{" not in proc.stdout, "UTF-8 output should be path reference")
+
+        # --inline overrides > 4096 threshold
+        before = after
+        clip_out.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(b4097_json))}}}\napkg:handback --inline --copy $b",
+            extra_env={"RCRS_APKG_CLIPBOARD_CMD": str(mock_clip)},
+        )
+        assert_ok(proc, "handback --inline --copy on >4096")
+        after = set(store_dir.glob("*.handback.json"))
+        assert_eq(len(after - before), 1, "--inline still saves file")
+        assert_eq(json.loads(proc.stdout)["source_bundle"]["title"], "Size Test", "--inline emitted JSON")
+        assert_eq(clip_out.read_text(encoding="utf-8"), proc.stdout, "--copy matched inline stdout")
+
+        # --path overrides <= 4096 threshold + --copy
+        before = after
+        clip_out.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:handback --path --copy $b",
+            extra_env={"RCRS_APKG_CLIPBOARD_CMD": str(mock_clip)},
+        )
+        assert_ok(proc, "handback --path --copy on <=4096")
+        after = set(store_dir.glob("*.handback.json"))
+        new_files = list(after - before)
+        assert_eq(len(new_files), 1, "--path saved file")
+        assert_true(str(new_files[0]) in proc.stdout, "--path output contains saved file path")
+        assert_true("{" not in proc.stdout, "--path output is path reference")
+        assert_eq(clip_out.read_text(encoding="utf-8"), proc.stdout, "--copy matched path stdout")
+
+        # --copy falls back to pbcopy on PATH
+        clip_out.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:handback --no-save --copy $b",
+            extra_env={"PATH": f"{mock_bin}:/usr/bin:/bin"},
+        )
+        assert_ok(proc, "handback --no-save --copy pbcopy fallback")
+        assert_eq(set(store_dir.glob("*.handback.json")), after, "--no-save created no file")
+        assert_eq(clip_out.read_text(encoding="utf-8"), proc.stdout, "pbcopy fallback received stdout")
+
+        # --no-save --inline on >4096 writes no file and prints JSON
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(b4097_json))}}}\napkg:handback --no-save --inline $b",
+        )
+        assert_ok(proc, "handback --no-save --inline on >4096")
+        assert_eq(set(store_dir.glob("*.handback.json")), after, "--no-save --inline created no file")
+        assert_eq(len(proc.stdout.rstrip("\n").encode("utf-8")), 4097, "--no-save --inline emitted full JSON")
+
+        # --path combined with --no-save fails cleanly
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:handback --path --no-save $b",
+        )
+        assert_fail(proc, "handback --path --no-save rejected")
+        assert_eq(set(store_dir.glob("*.handback.json")), after, "--path --no-save saved no file")
+
+        # --inline combined with --path fails cleanly
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:handback --inline --path $b",
+        )
+        assert_fail(proc, "handback --inline --path rejected")
+
+        # Failing clipboard command propagates failure
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(jump_json))}}}\napkg:handback --no-save --copy $b",
+            extra_env={"RCRS_APKG_CLIPBOARD_CMD": str(mock_clip_fail)},
+        )
+        assert_fail(proc, "handback failing clipboard command fails")
+
+        # Standalone resolve-editor works without core.rc; unclosed quote fails closed
+        proc = run_rcrs(
+            shell,
+            f". {rc_quote(str(ENDPOINTS_RC))}\napkg:resolve-editor |> :to json\n",
+            cwd=caller_dir,
+            env=dict(base_env, PATH=f"{mock_bin}:/usr/bin:/bin"),
+        )
+        assert_ok(proc, "standalone resolve-editor without core.rc")
+        assert_eq(json.loads(proc.stdout)["style"], "vscode", "standalone resolve-editor style")
+
+        proc = run_ep(
+            "apkg:resolve-editor",
+            extra_env={"RCRS_APKG_EDITOR": "'unclosed"},
+        )
+        assert_fail(proc, "resolve-editor rejects unclosed quote")
+
+        # xclip fallback passes -selection clipboard when pbcopy/wl-copy absent
+        xclip_log = tmp_path / "xclip.json"
+        xclip_bin = tmp_path / "xclip-only-bin"
+        xclip_bin.mkdir()
+        for tool in (
+            "awk", "env", "wc", "test", "id", "stat", "mkdir", "chmod",
+            "date", "rm", "mv", "pwd", "printf", "echo", "cat", "find",
+            "sort", "mktemp", "python3",
+        ):
+            p_tool = shutil.which(tool)
+            if p_tool:
+                (xclip_bin / tool).symlink_to(p_tool)
+        mock_xclip = xclip_bin / "xclip"
+        mock_xclip.write_text(
+            f"""#!/usr/bin/env python3
+import json, sys
+with open({str(xclip_log)!r}, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}}))
+""",
+            encoding="utf-8",
+        )
+        mock_xclip.chmod(0o755)
+
+        no_opts_bundle = {
+            "schema_version": 1,
+            "title": "No Opts",
+            "summary": "Missing cwd and source.",
+            "kind": "options",
+            "items": [{"id": "1", "label": "opt"}],
+        }
+        no_opts_json = tmp_path / "no-opts.json"
+        no_opts_json.write_text(json.dumps(no_opts_bundle), encoding="utf-8")
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(no_opts_json))}}}\napkg:handback --no-save --copy $b",
+            extra_env={"PATH": str(xclip_bin)},
+        )
+        assert_ok(proc, "handback --copy xclip fallback")
+        no_opts_hb = json.loads(proc.stdout)
+        assert_eq(no_opts_hb["source_bundle"]["cwd"], None, "missing cwd becomes null")
+        assert_eq(no_opts_hb["source_bundle"]["source"], None, "missing source becomes null")
+        xc = json.loads(xclip_log.read_text(encoding="utf-8"))
+        assert_eq(xc["argv"], ["-selection", "clipboard"], "xclip argv")
+        assert_eq(xc["stdin"], proc.stdout, "xclip stdin matches stdout")
+
+        # Filename with embedded tab and newline is preserved verbatim in jump
+        nl_bundle = {
+            "schema_version": 1,
+            "title": "Tab Newline",
+            "summary": "Embedded tab and newline.",
+            "kind": "files",
+            "cwd": str(other_repo),
+            "items": [{"id": "1", "label": "nl", "path": "a\tb\nc.rs", "line": 3}],
+        }
+        nl_json = tmp_path / "nl.json"
+        nl_json.write_text(json.dumps(nl_bundle), encoding="utf-8")
+        editor_log.unlink(missing_ok=True)
+        proc = run_ep(
+            f"b={{:read json {rc_quote(str(nl_json))}}}\napkg:jump $b",
+            extra_env={"RCRS_APKG_EDITOR": str(mock_code)},
+        )
+        assert_ok(proc, "apkg:jump embedded tab/newline")
+        assert_eq(
+            read_log(editor_log)[0]["argv"],
+            ["-g", f"{other_repo}/a\tb\nc.rs:3"],
+            "tab and newline preserved verbatim in jump argv",
+        )
+
+        # Real core.rc + browse.rc + endpoints.rc integration: apkg:open --jump
+        mock_fzf = mock_bin / "fzf"
+        mock_fzf.write_text(
+            "#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\nsys.stdout.write('\\n1\\n')\n",
+            encoding="utf-8",
+        )
+        mock_fzf.chmod(0o755)
+        editor_log.unlink(missing_ok=True)
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+. {rc_quote(str(ENDPOINTS_RC))}
+b={{:read json {rc_quote(str(jump_json))}}}
+apkg:save 'open-jump' $b >[1]/dev/null
+apkg:open --jump latest
+""",
+            cwd=other_repo,
+            env=dict(base_env, RCRS_APKG_EDITOR=str(mock_code), PATH=f"{mock_bin}:/usr/bin:/bin"),
+        )
+        assert_ok(proc, "apkg:open --jump integration")
+        assert_eq(
+            read_log(editor_log)[0]["argv"],
+            ["-g", f"{other_repo}/{weird_rel}:42"],
+            "apkg:open --jump passes selected item verbatim",
+        )
+
+
 TESTS = {
     "core": test_core,
     "preview": test_preview,
     "browse": test_browse,
+    "endpoints": test_endpoints,
 }
 
 

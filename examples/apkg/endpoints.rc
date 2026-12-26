@@ -1,0 +1,671 @@
+# Editor jump and agent handback endpoints for apkg.
+# Expects examples/apkg/core.rc to be sourced before calling apkg:jump or apkg:handback.
+
+namespace apkg {
+    fn _ep_safe_path {
+        _p=$1 {
+            if (~ $_p -*) {
+                yield './'^$_p
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _ep_is_blank {
+        _raw=$1 {
+            if (~ $_raw '') {
+                return 0
+            }
+            if (~ $_raw *^$nul^*) {
+                return 1
+            }
+            env 'APKG_S='^$_raw awk 'BEGIN {
+                exit ENVIRON["APKG_S"] ~ /^[ \t\r\n]*$/ ? 0 : 1
+            }'
+        }
+    }
+
+    fn _ep_strip_trailing_slashes {
+        _raw=$1 _out=() {
+            if (~ $_raw *^$nul^*) {
+                yield $_raw
+            }
+            _out=``''{
+                env 'APKG_P='^$_raw awk 'BEGIN {
+                    s = ENVIRON["APKG_P"]
+                    while (length(s) > 1 && substr(s, length(s), 1) == "/") {
+                        s = substr(s, 1, length(s) - 1)
+                    }
+                    printf "%s", s
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1) {
+                yield $_raw
+            } else {
+                yield $_out
+            }
+        }
+    }
+
+    fn _ep_basename {
+        _raw=$1 _stripped='' _out=() {
+            _stripped={_ep_strip_trailing_slashes $_raw}
+            if (~ $_stripped '/') {
+                yield '/'
+            }
+            _out=``''{
+                env 'APKG_P='^$_stripped awk 'BEGIN {
+                    s = ENVIRON["APKG_P"]
+                    sub(/^.*\//, "", s)
+                    printf "%s", s
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1) {
+                yield $_stripped
+            } else {
+                yield $_out
+            }
+        }
+    }
+
+    fn _ep_find_in_path {
+        _name=$1 _d='' _base='' _cand='' _scand='' {
+            for (_d in $path) {
+                if (~ $_d '') {
+                    _d='.'
+                }
+                _base={_ep_strip_trailing_slashes $_d}
+                if (~ $_base '/') {
+                    _cand='/'^$_name
+                } else {
+                    _cand=$_base^'/'^$_name
+                }
+                _scand={_ep_safe_path $_cand}
+                if (test -f $_scand && test -x $_scand) {
+                    yield $_cand
+                }
+            }
+            return 1
+        }
+    }
+
+    fn _ep_parse_cmd {
+        _raw=$1 _sraw='' _toks=() _vec={{}} _t='' {
+            if (~ $_raw *^$nul^*) {
+                echo 'apkg: refusing command containing NUL byte' >[1=2]
+                return 1
+            }
+            if (_ep_is_blank $_raw) {
+                return 1
+            }
+            _sraw={_ep_safe_path $_raw}
+            if (test -f $_sraw && test -x $_sraw) {
+                yield {{ $_raw }}
+            }
+            _toks=``($nul){
+                env 'APKG_CMD='^$_raw awk '
+                    BEGIN {
+                        s = ENVIRON["APKG_CMD"]
+                        len = length(s)
+                        i = 1
+                        emitted = 0
+                        while (i <= len) {
+                            while (i <= len && substr(s, i, 1) ~ /[ \t\r\n]/) i++
+                            if (i > len) break
+                            tok = ""
+                            quote = ""
+                            while (i <= len) {
+                                c = substr(s, i, 1)
+                                if (quote == "\047") {
+                                    if (c == "\047") {
+                                        quote = ""
+                                    } else {
+                                        tok = tok c
+                                    }
+                                    i++
+                                } else if (quote == "\"") {
+                                    if (c == "\"") {
+                                        quote = ""
+                                        i++
+                                    } else if (c == "\\") {
+                                        if (i == len) exit 2
+                                        nxt = substr(s, i + 1, 1)
+                                        if (nxt == "\"" || nxt == "\\" || nxt == "$" || nxt == "`") {
+                                            tok = tok nxt
+                                        } else {
+                                            tok = tok "\\" nxt
+                                        }
+                                        i += 2
+                                    } else {
+                                        tok = tok c
+                                        i++
+                                    }
+                                } else {
+                                    if (c ~ /[ \t\r\n]/) break
+                                    if (c == "\047" || c == "\"") {
+                                        quote = c
+                                        i++
+                                    } else if (c == "\\") {
+                                        if (i == len) exit 2
+                                        tok = tok substr(s, i + 1, 1)
+                                        i += 2
+                                    } else {
+                                        tok = tok c
+                                        i++
+                                    }
+                                }
+                            }
+                            if (quote != "") exit 2
+                            if (emitted > 0) printf "%c", 0
+                            printf "%s", tok
+                            emitted++
+                        }
+                        if (emitted == 0) exit 1
+                    }
+                '
+            }
+            if (! ~ $bqstatus '' || ~ $#_toks 0) {
+                echo 'apkg: failed to parse command specification: '^$_raw >[1=2]
+                return 1
+            }
+            for (_t in $_toks) {
+                _vec={:conj $_t $_vec}
+            }
+            yield $_vec
+        }
+    }
+
+    fn _ep_editor_from_cmd {
+        _raw=$1 _toks=() _bin='' _base='' _style='generic' _res=() _args={{}} _is_first=yes _t='' {
+            _toks={_ep_parse_cmd $_raw} || return 1
+            _bin={:first $_toks}
+            if (~ $_bin '') {
+                echo 'apkg: empty editor executable in command: '^$_raw >[1=2]
+                return 1
+            }
+            _base={_ep_basename $_bin}
+            if (~ $_base 'code' 'code-insiders' 'codium') {
+                _style='vscode'
+            }
+            _res={{bin: $_bin, style: $_style}}
+            for (_t in *{$_toks}) {
+                if (~ $_is_first yes) {
+                    _is_first=no
+                } else {
+                    _args={:conj $_t $_args}
+                }
+            }
+            if (! ~ **{:empty? $_args} true) {
+                _res={:assoc args $_args $_res}
+            }
+            yield $_res
+        }
+    }
+
+    fn _ep_pwd {
+        _out=() {
+            _out=``''{
+                pwd -P | awk '{
+                    if (NR > 1) printf "\n"
+                    printf "%s", $0
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1 || ~ $_out '') {
+                echo 'apkg: failed to determine current working directory' >[1=2]
+                return 1
+            }
+            yield $_out
+        }
+    }
+
+    fn _ep_norm_abs {
+        _raw=$1 _out=() {
+            if (~ $_raw *^$nul^*) {
+                echo 'apkg: refusing path containing NUL byte' >[1=2]
+                return 1
+            }
+            _out=``''{
+                env 'APKG_P='^$_raw awk 'BEGIN {
+                    p = ENVIRON["APKG_P"]
+                    n = split(p, parts, "[/]")
+                    out_n = 0
+                    for (i = 1; i <= n; i++) {
+                        seg = parts[i]
+                        if (seg == "" || seg == ".") continue
+                        if (seg == "..") {
+                            if (out_n > 0) out_n--
+                            continue
+                        }
+                        out[++out_n] = seg
+                    }
+                    if (out_n == 0) {
+                        printf "/"
+                    } else {
+                        for (i = 1; i <= out_n; i++) {
+                            printf "/%s", out[i]
+                        }
+                    }
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1 || ! ~ $_out /*) {
+                echo 'apkg: failed to normalize absolute path: '^$_raw >[1=2]
+                return 1
+            }
+            yield $_out
+        }
+    }
+
+    fn _ep_abs_base {
+        _base=$1 _sbase='' _abs=() _pwd='' _joined='' {
+            if (~ $_base *^$nul^*) {
+                echo 'apkg: refusing cwd containing NUL byte' >[1=2]
+                return 1
+            }
+            if (~ $_base /*) {
+                _ep_norm_abs $_base
+            } else {
+                _sbase={_ep_safe_path $_base}
+                if (test -d $_sbase) {
+                    _abs=``''{
+                        cd $_sbase && pwd -P | awk '{
+                            if (NR > 1) printf "\n"
+                            printf "%s", $0
+                        }'
+                    }
+                    if (~ $bqstatus '' && ~ $#_abs 1 && ~ $_abs /*) {
+                        yield $_abs
+                    }
+                }
+                _pwd={_ep_pwd} || return 1
+                if (~ $_pwd '/') {
+                    _joined='/'^$_base
+                } else {
+                    _joined=$_pwd^'/'^$_base
+                }
+                _ep_norm_abs $_joined
+            }
+        }
+    }
+
+    fn _ep_abs_path {
+        _raw=$1 _canon_base=$2 _joined='' {
+            if (~ $_raw *^$nul^*) {
+                echo 'apkg: refusing path containing NUL byte' >[1=2]
+                return 1
+            }
+            if (~ $_raw /*) {
+                _ep_norm_abs $_raw
+            } else {
+                if (~ $_canon_base '/') {
+                    _joined='/'^$_raw
+                } else {
+                    _joined=$_canon_base^'/'^$_raw
+                }
+                _ep_norm_abs $_joined
+            }
+        }
+    }
+
+    fn _ep_opt_pos_int_str {
+        _obj=$1 _key=$2 _v=() _s='' {
+            if (~ **{:has? $_key $_obj} true) {
+                _v={:get $_key $_obj}
+                if (~ **{:integer? $_v} true) {
+                    _s={:to-string $_v}
+                    if (env 'APKG_V='^$_s awk 'BEGIN { exit ENVIRON["APKG_V"] ~ /^[1-9][0-9]*$/ ? 0 : 1 }') {
+                        yield $_s
+                    }
+                }
+            }
+            yield ''
+        }
+    }
+
+    fn _ep_find_clipboard {
+        _p='' {
+            if (~ $#RCRS_APKG_CLIPBOARD_CMD 1 && ! _ep_is_blank $RCRS_APKG_CLIPBOARD_CMD) {
+                _ep_parse_cmd $RCRS_APKG_CLIPBOARD_CMD || return 1
+            } else if (_p={_ep_find_in_path 'pbcopy'}) {
+                yield {{ $_p }}
+            } else if (_p={_ep_find_in_path 'wl-copy'}) {
+                yield {{ $_p }}
+            } else if (_p={_ep_find_in_path 'xclip'}) {
+                yield {{ $_p, '-selection', 'clipboard' }}
+            } else {
+                echo 'apkg: --copy requested but no clipboard command found (set RCRS_APKG_CLIPBOARD_CMD or install pbcopy/wl-copy/xclip)' >[1=2]
+                return 1
+            }
+        }
+    }
+
+    fn _ep_exit_code {
+        _rc=$1 {
+            if (~ $_rc '') {
+                return 0
+            }
+            if (env 'APKG_RC='^$_rc awk 'BEGIN { exit ENVIRON["APKG_RC"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                return $_rc
+            }
+            return 1
+        }
+    }
+
+    fn resolve-editor {
+        _ed=() _found='' _mac_vscode='/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code' {
+            if (~ $#RCRS_APKG_EDITOR 1 && ! _ep_is_blank $RCRS_APKG_EDITOR) {
+                _ed={_ep_editor_from_cmd $RCRS_APKG_EDITOR} || return 1
+                yield $_ed
+            }
+            _found={_ep_find_in_path 'code'}
+            if (~ $status '' && ~ $#_found 1 && ! ~ $_found '') {
+                yield {{bin: $_found, style: 'vscode'}}
+            }
+            if (test -f $_mac_vscode && test -x $_mac_vscode) {
+                yield {{bin: $_mac_vscode, style: 'vscode'}}
+            }
+            if (~ $#VISUAL 1 && ! _ep_is_blank $VISUAL) {
+                _ed={_ep_editor_from_cmd $VISUAL} || return 1
+                yield $_ed
+            }
+            if (~ $#EDITOR 1 && ! _ep_is_blank $EDITOR) {
+                _ed={_ep_editor_from_cmd $EDITOR} || return 1
+                yield $_ed
+            }
+            echo 'apkg: no editor found (set RCRS_APKG_EDITOR, VISUAL, or EDITOR, or install code)' >[1=2]
+            return 1
+        }
+    }
+
+    fn jump {
+        if (! whatis 'apkg:ensure-bundle' >/dev/null >[2]/dev/null) {
+            echo 'apkg: core.rc must be sourced before endpoints.rc' >[1=2]
+            return 1
+        }
+
+        _j_has_cwd=no _j_cwd='' _j_expect='' _j_end_opts=no _j_raw_args=() _j_arg=() _j_raw=() _j_bundle=() _j_base='' _j_bcwd=() _j_canon_base='' _j_items=() _j_targets={{}} _j_item=() _j_pval=() _j_abs='' _j_line='' _j_tcnt=() _j_tcnt_s='' _j_ed=() _j_bin='' _j_style='' _j_argv=() _j_ed_args=() _j_a=() _j_t=() _j_tp='' _j_tl='' _j_rc='' {
+            for (_j_arg in $*) {
+                if (~ $_j_expect 'cwd') {
+                    if (! ~ **{:string? $_j_arg} true || ~ $_j_arg '') {
+                        echo 'apkg: --cwd expects a non-empty directory path' >[1=2]
+                        return 1
+                    }
+                    _j_has_cwd=yes
+                    _j_cwd=$_j_arg
+                    _j_expect=''
+                    continue
+                }
+                if (~ $_j_end_opts no && ~ **{:string? $_j_arg} true) {
+                    if (~ $_j_arg '--') {
+                        _j_end_opts=yes
+                        continue
+                    } else if (~ $_j_arg '--cwd') {
+                        _j_expect='cwd'
+                        continue
+                    } else if (~ $_j_arg --*) {
+                        echo 'apkg: unknown jump option: '^$_j_arg >[1=2]
+                        echo 'usage: apkg:jump [--cwd DIR] [BUNDLE]' >[1=2]
+                        return 1
+                    }
+                }
+                _j_raw_args=($_j_raw_args $_j_arg)
+            }
+
+            if (! ~ $_j_expect '') {
+                echo 'apkg: missing value for --'^$_j_expect >[1=2]
+                return 1
+            }
+
+            if (~ $#_j_raw_args 0) {
+                _j_raw=$last
+            } else if (~ $#_j_raw_args 1) {
+                _j_raw=$_j_raw_args(1)
+            } else {
+                echo 'usage: apkg:jump [--cwd DIR] [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _j_bundle={ensure-bundle $_j_raw} || return 1
+
+            if (~ $_j_has_cwd yes) {
+                _j_base=$_j_cwd
+            } else if (~ **{:has? cwd $_j_bundle} true) {
+                _j_bcwd={:get cwd $_j_bundle}
+                if (~ **{:string? $_j_bcwd} true && ! ~ $_j_bcwd '') {
+                    _j_base=$_j_bcwd
+                }
+            }
+            if (~ $_j_base '') {
+                _j_base={_ep_pwd} || return 1
+            }
+            _j_canon_base={_ep_abs_base $_j_base} || return 1
+
+            _j_items={:get items $_j_bundle}
+            for (_j_item in *{$_j_items}) {
+                if (! ~ **{:has? path $_j_item} true) {
+                    continue
+                }
+                _j_pval={:get path $_j_item}
+                if (~ **{:null? $_j_pval} true || ! ~ **{:string? $_j_pval} true || ~ $_j_pval '') {
+                    continue
+                }
+                _j_abs={_ep_abs_path $_j_pval $_j_canon_base} || return 1
+                _j_line={_ep_opt_pos_int_str $_j_item line}
+                _j_targets={:conj {{path: $_j_abs, line: $_j_line}} $_j_targets}
+            }
+
+            _j_tcnt={:count $_j_targets}
+            _j_tcnt_s={:to-string $_j_tcnt}
+            if (~ $_j_tcnt_s '0') {
+                echo 'apkg: no openable paths in bundle' >[1=2]
+                return 1
+            }
+
+            _j_ed={resolve-editor} || return 1
+            _j_bin={:get bin $_j_ed}
+            _j_style={:get style $_j_ed}
+            if (~ **{:has? args $_j_ed} true) {
+                _j_ed_args={:get args $_j_ed}
+                for (_j_a in *{$_j_ed_args}) {
+                    _j_argv=($_j_argv $_j_a)
+                }
+            }
+
+            if (~ $_j_style 'vscode') {
+                for (_j_t in *{$_j_targets}) {
+                    _j_tp={:get path $_j_t}
+                    _j_tl={:get line $_j_t}
+                    if (! ~ $_j_tl '') {
+                        _j_argv=($_j_argv '-g' $_j_tp^':'^$_j_tl)
+                    } else {
+                        _j_argv=($_j_argv $_j_tp)
+                    }
+                }
+            } else {
+                if (~ $_j_tcnt_s '1') {
+                    _j_t={:first $_j_targets}
+                    _j_tp={:get path $_j_t}
+                    _j_tl={:get line $_j_t}
+                    if (! ~ $_j_tl '') {
+                        _j_argv=($_j_argv '+'^$_j_tl '--' $_j_tp)
+                    } else {
+                        _j_argv=($_j_argv '--' $_j_tp)
+                    }
+                } else {
+                    _j_argv=($_j_argv '--')
+                    for (_j_t in *{$_j_targets}) {
+                        _j_tp={:get path $_j_t}
+                        _j_argv=($_j_argv $_j_tp)
+                    }
+                }
+            }
+
+            $_j_bin $_j_argv
+            _j_rc=$status
+            _ep_exit_code $_j_rc
+        }
+    }
+
+    fn handback {
+        if (! whatis 'apkg:ensure-bundle' >/dev/null >[2]/dev/null || ! whatis 'apkg:store-dir' >/dev/null >[2]/dev/null) {
+            echo 'apkg: core.rc must be sourced before endpoints.rc' >[1=2]
+            return 1
+        }
+
+        _h_note='' _h_mode='auto' _h_copy=no _h_save=yes _h_expect='' _h_end_opts=no _h_raw_args=() _h_arg=() _h_raw=() _h_bundle=() _h_null=() _h_one=() _h_title='' _h_kind='' _h_bcwd=() _h_bsource=() _h_items=() _h_src_bundle=() _h_doc=() _h_json='' _h_bytes=() _h_out='' _h_dir='' _h_ts='' _h_slug='' _h_sout='' _h_n='2' _h_tmp='' _h_emitted='' _h_clip_vec=() _h_clip_bin='' _h_clip_args=() _h_is_first=yes _h_c=() {
+            for (_h_arg in $*) {
+                if (~ $_h_expect 'note') {
+                    if (! ~ **{:string? $_h_arg} true) {
+                        echo 'apkg: --note expects a string value' >[1=2]
+                        return 1
+                    }
+                    _h_note=$_h_arg
+                    _h_expect=''
+                    continue
+                }
+                if (~ $_h_end_opts no && ~ **{:string? $_h_arg} true) {
+                    if (~ $_h_arg '--') {
+                        _h_end_opts=yes
+                        continue
+                    } else if (~ $_h_arg '--note') {
+                        _h_expect='note'
+                        continue
+                    } else if (~ $_h_arg '--inline') {
+                        if (~ $_h_mode 'path') {
+                            echo 'apkg: --inline and --path are mutually exclusive' >[1=2]
+                            return 1
+                        }
+                        _h_mode='inline'
+                        continue
+                    } else if (~ $_h_arg '--path') {
+                        if (~ $_h_mode 'inline') {
+                            echo 'apkg: --inline and --path are mutually exclusive' >[1=2]
+                            return 1
+                        }
+                        _h_mode='path'
+                        continue
+                    } else if (~ $_h_arg '--copy') {
+                        _h_copy=yes
+                        continue
+                    } else if (~ $_h_arg '--no-save') {
+                        _h_save=no
+                        continue
+                    } else if (~ $_h_arg --*) {
+                        echo 'apkg: unknown handback option: '^$_h_arg >[1=2]
+                        echo 'usage: apkg:handback [--note TEXT] [--inline|--path] [--copy] [--no-save] [BUNDLE]' >[1=2]
+                        return 1
+                    }
+                }
+                _h_raw_args=($_h_raw_args $_h_arg)
+            }
+
+            if (! ~ $_h_expect '') {
+                echo 'apkg: missing value for --'^$_h_expect >[1=2]
+                return 1
+            }
+            if (~ $_h_mode 'path' && ~ $_h_save no) {
+                echo 'apkg: cannot combine --path with --no-save (no file saved)' >[1=2]
+                return 1
+            }
+
+            if (~ $#_h_raw_args 0) {
+                _h_raw=$last
+            } else if (~ $#_h_raw_args 1) {
+                _h_raw=$_h_raw_args(1)
+            } else {
+                echo 'usage: apkg:handback [--note TEXT] [--inline|--path] [--copy] [--no-save] [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _h_bundle={ensure-bundle $_h_raw} || return 1
+            _h_null={:parse json 'null'}
+            _h_one={:to-integer 1}
+            _h_title={:get title $_h_bundle}
+            _h_kind={:get kind $_h_bundle}
+            _h_bcwd={:get cwd $_h_null $_h_bundle}
+            _h_bsource={:get source $_h_null $_h_bundle}
+            _h_items={:get items $_h_bundle}
+            _h_src_bundle={{
+                title: $_h_title,
+                kind: $_h_kind,
+                cwd: $_h_bcwd,
+                source: $_h_bsource
+            }}
+            _h_doc={{
+                schema_version: $_h_one,
+                note: $_h_note,
+                source_bundle: $_h_src_bundle,
+                selected_items: $_h_items
+            }}
+            _h_json={:encode json $_h_doc} || return 1
+            _h_bytes=``''{
+                printf '%s' $_h_json | env 'LC_ALL=C' wc -c | awk '{ printf "%s", $1 }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_h_bytes 1 || ! env 'APKG_BYTES='^$_h_bytes awk 'BEGIN { exit ENVIRON["APKG_BYTES"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                echo 'apkg: failed to measure handback JSON byte size' >[1=2]
+                return 1
+            }
+
+            if (~ $_h_mode 'auto') {
+                if (env 'APKG_BYTES='^$_h_bytes awk 'BEGIN { exit (ENVIRON["APKG_BYTES"] + 0 <= 4096) ? 0 : 1 }') {
+                    _h_mode='inline'
+                } else {
+                    _h_mode='path'
+                }
+            }
+
+            if (~ $_h_save yes) {
+                _h_dir={store-dir} || return 1
+                _h_ts=``($nl){date -u '+%Y%m%d-%H%M%S'}
+                if (! ~ $bqstatus '' || ! ~ $#_h_ts 1 || ~ $_h_ts '') {
+                    echo 'apkg: failed to generate handback timestamp' >[1=2]
+                    return 1
+                }
+                _h_slug={_sanitize_slug $_h_title}
+                _h_out=$_h_dir^'/'^$_h_ts^'-'^$_h_slug^'.handback.json'
+                _h_sout={_ep_safe_path $_h_out}
+                while (test -e $_h_sout) {
+                    _h_out=$_h_dir^'/'^$_h_ts^'-'^$_h_slug^'-'^$_h_n^'.handback.json'
+                    _h_sout={_ep_safe_path $_h_out}
+                    _h_n={_inc_str $_h_n}
+                }
+                _h_tmp=$_h_dir^'/.tmp-'^$_h_ts^'-'^$_h_slug^'-'^$pid^'.handback.json'
+                printf '%s\n' $_h_json > $_h_tmp || {
+                    rm -f -- $_h_tmp
+                    echo 'apkg: failed to write handback file: '^$_h_tmp >[1=2]
+                    return 1
+                }
+                mv -- $_h_tmp $_h_out || {
+                    rm -f -- $_h_tmp
+                    echo 'apkg: failed to move handback file into '^$_h_out >[1=2]
+                    return 1
+                }
+            }
+
+            if (~ $_h_mode 'inline') {
+                _h_emitted=$_h_json
+            } else {
+                _h_emitted='apkg handback ('^$_h_bytes^' bytes): '^$_h_out
+            }
+
+            if (~ $_h_copy yes) {
+                _h_clip_vec={_ep_find_clipboard} || return 1
+                _h_clip_bin={:first $_h_clip_vec}
+                for (_h_c in *{$_h_clip_vec}) {
+                    if (~ $_h_is_first yes) {
+                        _h_is_first=no
+                    } else {
+                        _h_clip_args=($_h_clip_args $_h_c)
+                    }
+                }
+                printf '%s\n' $_h_emitted | $_h_clip_bin $_h_clip_args || {
+                    echo 'apkg: clipboard command failed: '^$_h_clip_bin >[1=2]
+                    return 1
+                }
+            }
+
+            printf '%s\n' $_h_emitted
+            return 0
+        }
+    }
+}
