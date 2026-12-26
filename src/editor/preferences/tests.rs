@@ -762,6 +762,23 @@ fn synthetic_ids_drive_controls_pickers_previews_and_hints_without_id_matching()
         rendered.contains("Use \\t, \\n, \\r, \\u0000, or literal characters."),
         "expected escape hint from control.escaped: {rendered:?}"
     );
+    assert!(
+        rendered.contains("\\t"),
+        "expected escaped \\t rendering from control.escaped: {rendered:?}"
+    );
+    let Overlay::Edit(mut esc_pending) = browser.overlay else {
+        panic!("expected edit overlay for custom.esc");
+    };
+    assert_eq!(
+        esc_pending.value().unwrap(),
+        Value::Vector(vec![Value::String("\t".into())])
+    );
+    esc_pending.field_key(&Event::Ctrl(b'u'));
+    esc_pending.field_key(&Event::Paste("\\n".into()));
+    assert_eq!(
+        esc_pending.value().unwrap(),
+        Value::Vector(vec![Value::String("\n".into())])
+    );
 
     let mut custom_num = row("custom.num", "Number", Value::String("not-a-num".into()));
     custom_num.control = PreferenceControl::Text {
@@ -850,6 +867,27 @@ fn synthetic_ids_drive_controls_pickers_previews_and_hints_without_id_matching()
     assert_eq!(
         choice_pending.value().unwrap(),
         Value::String("orphan".into())
+    );
+    choice_pending.navigate(1);
+    assert_eq!(choice_pending.value().unwrap(), Value::String("b".into()));
+    choice_pending.navigate(1);
+    assert_eq!(choice_pending.value().unwrap(), Value::String("c".into()));
+
+    let mut non_bool_with_bool_value = row("custom.data.bool", "Data bool", Value::Bool(false));
+    non_bool_with_bool_value.control = PreferenceControl::Text {
+        value_kind: PreferenceTextKind::Data,
+        hint: None,
+    };
+    let mut browser = Browser::new(std::slice::from_ref(&non_bool_with_bool_value), None);
+    browser.handle(
+        Event::Text(" ".into()),
+        std::slice::from_ref(&non_bool_with_bool_value),
+        &mut hooks,
+        false,
+    );
+    assert!(
+        matches!(browser.overlay, Overlay::Main),
+        "Space must not open editor or toggle a non-Bool control holding Value::Bool"
     );
 }
 

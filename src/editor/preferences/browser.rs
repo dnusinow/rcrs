@@ -695,6 +695,7 @@ impl Browser {
                 } else if key == Event::Text(" ".into()) && self.pane == Pane::Settings {
                     if let Some(row) = self.selected(rows)
                         && row.writable
+                        && matches!(row.control, PreferenceControl::Bool { .. })
                         && matches!(row.effective, Value::Bool(_))
                     {
                         let overlay = self.toggle(row, hooks);
