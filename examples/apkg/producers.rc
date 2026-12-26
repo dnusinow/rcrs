@@ -1,0 +1,735 @@
+# Local non-agent starter bundle producers for apkg.
+# Defines top-level: apkg-dir, apkg-git, apkg-symbols.
+# Private helpers live under namespace apkg with the _prod_ prefix.
+
+namespace apkg {
+    fn _prod_safe_path {
+        _p=$1 {
+            if (~ $_p -*) {
+                yield './'^$_p
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _prod_inc {
+        _n=$1 {
+            _next=``($nl){env 'APKG_N='^$_n awk 'BEGIN { print ENVIRON["APKG_N"] + 1 }'}
+            yield $_next
+        }
+    }
+
+    fn _prod_is_nonneg_int {
+        _v=$1 {
+            if (~ $_v '') {
+                return 1
+            }
+            if (~ $_v *^$nul^*) {
+                return 1
+            }
+            env 'APKG_V='^$_v awk 'BEGIN {
+                exit ENVIRON["APKG_V"] ~ /^[0-9]+$/ ? 0 : 1
+            }'
+        }
+    }
+
+    fn _prod_pwd {
+        _out=() {
+            _out=``''{
+                pwd -P | awk '{
+                    if (NR > 1) printf "\n"
+                    printf "%s", $0
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1 || ~ $_out '') {
+                echo 'apkg: failed to determine current working directory' >[1=2]
+                return 1
+            }
+            yield $_out
+        }
+    }
+
+    fn _prod_abs_dir {
+        _d=$1 _sd='' _out=() {
+            _sd={_prod_safe_path $_d}
+            if (! test -d $_sd) {
+                echo 'apkg: directory not found: '^$_d >[1=2]
+                return 1
+            }
+            _out=``''{
+                cd $_sd && pwd -P | awk '{
+                    if (NR > 1) printf "\n"
+                    printf "%s", $0
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1 || ~ $_out '') {
+                echo 'apkg: failed to resolve directory: '^$_d >[1=2]
+                return 1
+            }
+            yield $_out
+        }
+    }
+
+    fn _prod_basename {
+        _p=$1 _out='' {
+            if (~ $_p *^$nul^*) {
+                yield $_p
+            }
+            _out=``''{
+                env 'APKG_P='^$_p awk 'BEGIN {
+                    s = ENVIRON["APKG_P"]
+                    while (length(s) > 1 && substr(s, length(s), 1) == "/") {
+                        s = substr(s, 1, length(s) - 1)
+                    }
+                    if (s == "/") {
+                        printf "/"
+                        exit 0
+                    }
+                    sub(/^.*\//, "", s)
+                    printf "%s", s
+                }'
+            }
+            if (~ $bqstatus '' && ~ $#_out 1) {
+                yield $_out
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _prod_rcrs_bin {
+        _s0='' {
+            if (~ $#RCRS_APKG_BIN 1 && ! ~ $RCRS_APKG_BIN '') {
+                yield $RCRS_APKG_BIN
+            }
+            if (~ $#0 1) {
+                _s0={_prod_safe_path $0}
+                if (test -x $_s0) {
+                    yield $0
+                }
+            }
+            yield 'rcrs'
+        }
+    }
+
+    fn _prod_file_size {
+        _p=$1 _sz=() {
+            _sz=``($nl){stat -c '%s' -- $_p >[2]/dev/null}
+            if (~ $bqstatus '' && ~ $#_sz 1 && _prod_is_nonneg_int $_sz) {
+                yield $_sz
+            }
+            _sz=``($nl){stat -f '%z' -- $_p >[2]/dev/null}
+            if (~ $bqstatus '' && ~ $#_sz 1 && _prod_is_nonneg_int $_sz) {
+                yield $_sz
+            }
+            yield ''
+        }
+    }
+
+    fn _prod_strip_dot_slash {
+        _p=$1 _out='' {
+            if (~ $_p *^$nul^*) {
+                yield $_p
+            }
+            _out=``''{
+                env 'APKG_P='^$_p awk 'BEGIN {
+                    s = ENVIRON["APKG_P"]
+                    if (substr(s, 1, 2) == "./") {
+                        s = substr(s, 3)
+                    }
+                    printf "%s", s
+                }'
+            }
+            if (~ $bqstatus '' && ~ $#_out 1) {
+                yield $_out
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _prod_dir_group {
+        _rel=$1 _is_dir=$2 _out='' {
+            if (~ $_is_dir yes) {
+                yield 'dir'
+            }
+            if (~ $_rel *^$nul^*) {
+                yield 'file'
+            }
+            _out=``''{
+                env 'APKG_REL='^$_rel awk 'BEGIN {
+                    s = ENVIRON["APKG_REL"]
+                    slash = 0
+                    for (i = length(s); i >= 1; i--) {
+                        if (substr(s, i, 1) == "/") {
+                            slash = i
+                            break
+                        }
+                    }
+                    if (slash > 1) {
+                        printf "%s", substr(s, 1, slash - 1)
+                        exit 0
+                    }
+                    dot = 0
+                    for (i = length(s); i >= 1; i--) {
+                        if (substr(s, i, 1) == ".") {
+                            dot = i
+                            break
+                        }
+                    }
+                    if (dot > 1 && dot < length(s)) {
+                        printf "%s", substr(s, dot + 1)
+                    } else {
+                        printf "file"
+                    }
+                }'
+            }
+            if (~ $bqstatus '' && ~ $#_out 1 && ! ~ $_out '') {
+                yield $_out
+            } else {
+                yield 'file'
+            }
+        }
+    }
+
+    fn _prod_git_toplevel {
+        _out=() {
+            _out=``''{
+                git rev-parse --show-toplevel | awk '{
+                    if (NR > 1) printf "\n"
+                    printf "%s", $0
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1 || ~ $_out '') {
+                echo 'apkg: not inside a git repository' >[1=2]
+                return 1
+            }
+            yield $_out
+        }
+    }
+
+    fn _prod_git_group {
+        _xy=$1 {
+            if (~ $_xy '??') {
+                yield 'untracked'
+            } else if (~ $_xy '!!') {
+                yield 'ignored'
+            } else if (~ $_xy 'DD' 'AU' 'UD' 'UA' 'DU' 'AA' 'UU') {
+                yield 'conflict'
+            } else if (~ $_xy R*) {
+                yield 'renamed'
+            } else if (~ $_xy C*) {
+                yield 'copied'
+            } else if (~ $_xy *D*) {
+                yield 'deleted'
+            } else if (~ $_xy *A*) {
+                yield 'added'
+            } else if (~ $_xy 'M ' 'T ') {
+                yield 'staged'
+            } else {
+                yield 'modified'
+            }
+        }
+    }
+
+    fn _prod_offsets_to_lines {
+        _sfile=$1 _offsets=$2 _lines=() {
+            if (~ $_offsets '') {
+                return 0
+            }
+            _lines=``($nl){
+                env 'LC_ALL=C' 'APKG_OFFSETS='^$_offsets awk '
+                    BEGIN {
+                        n = split(ENVIRON["APKG_OFFSETS"], raw, "\n")
+                        total = 0
+                        for (i = 1; i <= n; i++) {
+                            if (raw[i] ~ /^[0-9]+$/) {
+                                total++
+                                want[total] = raw[i] + 0
+                                line_of[total] = -1
+                            }
+                        }
+                        pos = 0
+                        ln = 0
+                    }
+                    {
+                        ln++
+                        end_pos = pos + length($0) + 1
+                        for (i = 1; i <= total; i++) {
+                            if (line_of[i] < 0 && want[i] < end_pos) {
+                                line_of[i] = ln
+                            }
+                        }
+                        pos = end_pos
+                    }
+                    END {
+                        last_ln = (ln > 0 ? ln : 1)
+                        for (i = 1; i <= total; i++) {
+                            if (line_of[i] < 0) line_of[i] = last_ln
+                            print line_of[i]
+                        }
+                    }
+                ' < $_sfile
+            }
+            if (! ~ $bqstatus '') {
+                return 1
+            }
+            if (! ~ $#_lines 0) {
+                printf '%s\n' $_lines
+            }
+            return 0
+        }
+    }
+}
+
+fn apkg-dir {
+    _depth='2' _expect='' _end_opts=no _pos=() _arg=() _dir='.' _cwd='' _base='' _entries=() _raw='' _rel='' _full='' _sfull='' _is_dir=no _grp='' _sz='' _detail='' _items={{}} _idx='1' _item=() _one=() _cnt=() _cnt_s='' _noun='entries' {
+        for (_arg in $*) {
+            if (~ $_expect 'depth') {
+                if (! ~ **{:string? $_arg} true || ! apkg:_prod_is_nonneg_int $_arg) {
+                    echo 'apkg: --depth expects a non-negative integer' >[1=2]
+                    return 1
+                }
+                _depth=$_arg
+                _expect=''
+                continue
+            }
+            if (~ $_end_opts no && ~ **{:string? $_arg} true) {
+                if (~ $_arg '--') {
+                    _end_opts=yes
+                    continue
+                } else if (~ $_arg '--depth') {
+                    _expect='depth'
+                    continue
+                } else if (~ $_arg -*) {
+                    echo 'apkg: unknown apkg-dir option: '^$_arg >[1=2]
+                    echo 'usage: apkg-dir [--depth N] [DIR]' >[1=2]
+                    return 1
+                }
+            }
+            _pos=($_pos $_arg)
+        }
+        if (! ~ $_expect '') {
+            echo 'apkg: missing value for --'^$_expect >[1=2]
+            return 1
+        }
+        if (~ $#_pos 1) {
+            if (! ~ **{:string? $_pos(1)} true || ~ $_pos(1) '') {
+                echo 'apkg: DIR must be a non-empty path string' >[1=2]
+                return 1
+            }
+            _dir=$_pos(1)
+        } else if (! ~ $#_pos 0) {
+            echo 'usage: apkg-dir [--depth N] [DIR]' >[1=2]
+            return 1
+        }
+
+        _cwd={apkg:_prod_abs_dir $_dir} || return 1
+        _base={apkg:_prod_basename $_cwd}
+        _entries=``($nul){
+            cd $_cwd && find . -mindepth 1 -maxdepth $_depth -name '.git' -prune -o -print0
+        }
+        if (! ~ $bqstatus '') {
+            echo 'apkg: failed to scan directory: '^$_cwd >[1=2]
+            return 1
+        }
+
+        for (_raw in $_entries) {
+            _rel={apkg:_prod_strip_dot_slash $_raw}
+            if (~ $_rel '' '.') {
+                continue
+            }
+            _full=$_cwd^'/'^$_rel
+            _sfull={apkg:_prod_safe_path $_full}
+            _is_dir=no
+            if (test -L $_sfull) {
+                _detail='symlink'
+            } else if (test -d $_sfull) {
+                _is_dir=yes
+                _detail='dir'
+            } else if (test -f $_sfull) {
+                _sz={apkg:_prod_file_size $_full}
+                if (! ~ $_sz '') {
+                    _detail='file, '^$_sz^' bytes'
+                } else {
+                    _detail='file'
+                }
+            } else {
+                _detail='other'
+            }
+            _grp={apkg:_prod_dir_group $_rel $_is_dir}
+            _item={{
+                id: $_idx,
+                label: $_rel,
+                group: $_grp,
+                detail: $_detail,
+                path: $_rel
+            }}
+            _items={:conj $_item $_items}
+            _idx={apkg:_prod_inc $_idx}
+        }
+
+        _items={:sort-by lam{ :get path $1 } $_items}
+        _cnt={:count $_items}
+        _cnt_s={:to-string $_cnt}
+        if (~ $_cnt_s '1') {
+            _noun='entry'
+        }
+        _one={:to-integer 1}
+        yield {{
+            schema_version: $_one,
+            title: 'Files: '^$_base,
+            summary: 'Scanned '^$_cnt_s^' '^$_noun^' (depth '^$_depth^').',
+            kind: 'files',
+            cwd: $_cwd,
+            source: 'apkg-dir',
+            items: $_items
+        }}
+    }
+}
+
+fn apkg-git {
+    _mode='status' _args=() _toplevel='' _recs=() _rec='' _items={{}} _idx='1' _expect_orig=no _pending_xy='' _pending_path='' _xy='' _path='' _grp='' _verb='' _detail='' _item=() _fields=() _hash='' _author='' _date='' _subject='' _cnt=() _cnt_s='' _one=() _noun='' {
+        if (~ $#* 0) {
+            _mode='status'
+        } else {
+            if (! ~ **{:string? $1} true || ! ~ $1 status log) {
+                echo 'usage: apkg-git [status|log] [ARGS...]' >[1=2]
+                return 1
+            }
+            _mode=$1
+            shift
+            _args=$*
+        }
+
+        _toplevel={apkg:_prod_git_toplevel} || return 1
+        _one={:to-integer 1}
+
+        if (~ $_mode 'status') {
+            _recs=``($nul){git status '--porcelain=v1' -z $_args}
+            if (! ~ $bqstatus '') {
+                echo 'apkg: git status failed' >[1=2]
+                return 1
+            }
+            for (_rec in $_recs) {
+                if (~ $_expect_orig yes) {
+                    _grp={apkg:_prod_git_group $_pending_xy}
+                    _verb='renamed'
+                    if (~ $_pending_xy C*) {
+                        _verb='copied'
+                    }
+                    _detail=$_verb^' from '^$_rec^' ('^$_pending_xy^')'
+                    _item={{
+                        id: $_idx,
+                        label: $_pending_path,
+                        group: $_grp,
+                        detail: $_detail,
+                        path: $_pending_path
+                    }}
+                    _items={:conj $_item $_items}
+                    _idx={apkg:_prod_inc $_idx}
+                    _expect_orig=no
+                    _pending_xy=''
+                    _pending_path=''
+                    continue
+                }
+                _fields=``($nul){
+                    env 'APKG_REC='^$_rec awk 'BEGIN {
+                        s = ENVIRON["APKG_REC"]
+                        if (length(s) < 4) exit 0
+                        printf "%s%c%s%c", substr(s, 1, 2), 0, substr(s, 4), 0
+                    }'
+                }
+                if (! ~ $#_fields 2) {
+                    continue
+                }
+                _xy=$_fields(1)
+                _path=$_fields(2)
+                if (~ $_xy R* C*) {
+                    _pending_xy=$_xy
+                    _pending_path=$_path
+                    _expect_orig=yes
+                    continue
+                }
+                _grp={apkg:_prod_git_group $_xy}
+                _detail=$_grp^' ('^$_xy^')'
+                _item={{
+                    id: $_idx,
+                    label: $_path,
+                    group: $_grp,
+                    detail: $_detail,
+                    path: $_path
+                }}
+                _items={:conj $_item $_items}
+                _idx={apkg:_prod_inc $_idx}
+            }
+            if (~ $_expect_orig yes) {
+                _grp={apkg:_prod_git_group $_pending_xy}
+                _detail=$_grp^' ('^$_pending_xy^')'
+                _item={{
+                    id: $_idx,
+                    label: $_pending_path,
+                    group: $_grp,
+                    detail: $_detail,
+                    path: $_pending_path
+                }}
+                _items={:conj $_item $_items}
+            }
+            _cnt={:count $_items}
+            _cnt_s={:to-string $_cnt}
+            _noun='entries'
+            if (~ $_cnt_s '1') {
+                _noun='entry'
+            }
+            yield {{
+                schema_version: $_one,
+                title: 'Git status',
+                summary: $_cnt_s^' changed/untracked '^$_noun^' in '^$_toplevel^'.',
+                kind: 'explore',
+                cwd: $_toplevel,
+                source: 'apkg-git',
+                items: $_items
+            }}
+        }
+
+        _recs=``($nul){git log -z -n 20 '--date=short' '--format=%h%x1f%an%x1f%ad%x1f%s' $_args}
+        if (! ~ $bqstatus '') {
+            echo 'apkg: git log failed' >[1=2]
+            return 1
+        }
+        for (_rec in $_recs) {
+            if (~ $_rec '') {
+                continue
+            }
+            _fields=``($nul){
+                env 'APKG_REC='^$_rec awk 'BEGIN {
+                    s = ENVIRON["APKG_REC"]
+                    p1 = index(s, "\037")
+                    if (p1 == 0) exit 0
+                    h = substr(s, 1, p1 - 1)
+                    rest = substr(s, p1 + 1)
+                    p2 = index(rest, "\037")
+                    if (p2 == 0) exit 0
+                    a = substr(rest, 1, p2 - 1)
+                    rest = substr(rest, p2 + 1)
+                    p3 = index(rest, "\037")
+                    if (p3 == 0) exit 0
+                    d = substr(rest, 1, p3 - 1)
+                    subj = substr(rest, p3 + 1)
+                    printf "%s%c%s%c%s%c%s%c", h, 0, a, 0, d, 0, subj, 0
+                }'
+            }
+            if (! ~ $#_fields 3 4) {
+                continue
+            }
+            _hash=$_fields(1)
+            _author=$_fields(2)
+            _date=$_fields(3)
+            _subject=''
+            if (~ $#_fields 4) {
+                _subject=$_fields(4)
+            }
+            _item={{
+                id: $_hash,
+                label: $_hash^' '^$_subject,
+                group: $_date,
+                detail: $_author^' - '^$_date
+            }}
+            _items={:conj $_item $_items}
+        }
+        _cnt={:count $_items}
+        _cnt_s={:to-string $_cnt}
+        _noun='commits'
+        if (~ $_cnt_s '1') {
+            _noun='commit'
+        }
+        yield {{
+            schema_version: $_one,
+            title: 'Git log',
+            summary: $_cnt_s^' '^$_noun^' in '^$_toplevel^'.',
+            kind: 'explore',
+            cwd: $_toplevel,
+            source: 'apkg-git',
+            items: $_items
+        }}
+    }
+}
+
+fn apkg-symbols {
+    if (! ~ $#* 1) {
+        echo 'usage: apkg-symbols FILE' >[1=2]
+        return 1
+    }
+    _file=$1 _sfile='' _bin='' _raw='' _doc=() _syms=() _diags=() _offsets='' _s=() _d=() _line_list=() _pos='1' _items={{}} _i='1' _j='1' _name='' _kind='' _lnum='' _elnum='' _lstr='' _elstr='' _item=() _sev='' _code='' _msg='' _sym_cnt=() _diag_cnt=() _sym_cnt_s='' _diag_cnt_s='' _cwd='' _one=() _def=() _ext=() _rng=() _sv=() _ev=() _e_raw='' _s_val='' _e_adj='' {
+        if (! ~ **{:string? $_file} true || ~ $_file '') {
+            echo 'apkg: FILE must be a non-empty path string' >[1=2]
+            return 1
+        }
+        if (~ $_file *^$nul^*) {
+            echo 'apkg: refusing FILE containing NUL byte' >[1=2]
+            return 1
+        }
+        _sfile={apkg:_prod_safe_path $_file}
+        if (! test -f $_sfile) {
+            echo 'apkg: file not found: '^$_file >[1=2]
+            return 1
+        }
+        _bin={apkg:_prod_rcrs_bin}
+        _raw=``''{$_bin --analyze $_sfile >[2]/dev/null; true}
+        if (~ $_raw '') {
+            echo 'apkg: rcrs --analyze produced no output for '^$_file >[1=2]
+            return 1
+        }
+        _doc={:parse json $_raw >[2]/dev/null}
+        if (! ~ $status '' || ! ~ **{:dict? $_doc} true) {
+            echo 'apkg: failed to parse rcrs --analyze JSON for '^$_file >[1=2]
+            return 1
+        }
+        if (! ~ **{:has? symbols $_doc} true || ! ~ **{:has? diagnostics $_doc} true) {
+            echo 'apkg: unexpected rcrs --analyze output for '^$_file >[1=2]
+            return 1
+        }
+        _syms={:get symbols $_doc}
+        _diags={:get diagnostics $_doc}
+        if (! ~ **{:vector? $_syms} true || ! ~ **{:vector? $_diags} true) {
+            echo 'apkg: unexpected rcrs --analyze output for '^$_file >[1=2]
+            return 1
+        }
+
+        _offsets=''
+        for (_s in *{$_syms}) {
+            _s_val='0'
+            if (~ **{:has? definition $_s} true) {
+                _def={:get definition $_s}
+                if (~ **{:dict? $_def} true && ~ **{:has? start $_def} true) {
+                    _sv={:get start $_def}
+                    if (~ **{:integer? $_sv} true) {
+                        _s_val={:to-string $_sv}
+                    }
+                }
+            }
+            _e_adj=$_s_val
+            if (~ **{:has? extent $_s} true) {
+                _ext={:get extent $_s}
+                if (~ **{:dict? $_ext} true && ~ **{:has? end $_ext} true) {
+                    _ev={:get end $_ext}
+                    if (~ **{:integer? $_ev} true) {
+                        _e_raw={:to-string $_ev}
+                        _e_adj=``($nl){env 'APKG_S='^$_s_val 'APKG_E='^$_e_raw awk 'BEGIN { s = ENVIRON["APKG_S"] + 0; e = ENVIRON["APKG_E"] + 0; print (e > s ? e - 1 : s) }'}
+                    }
+                }
+            }
+            if (~ $_offsets '') {
+                _offsets=$_s_val^$nl^$_e_adj
+            } else {
+                _offsets=$_offsets^$nl^$_s_val^$nl^$_e_adj
+            }
+        }
+        for (_d in *{$_diags}) {
+            _s_val='0'
+            _e_adj='0'
+            if (~ **{:has? range $_d} true) {
+                _rng={:get range $_d}
+                if (~ **{:dict? $_rng} true && ~ **{:has? start $_rng} true) {
+                    _sv={:get start $_rng}
+                    if (~ **{:integer? $_sv} true) {
+                        _s_val={:to-string $_sv}
+                        _e_adj=$_s_val
+                    }
+                }
+                if (~ **{:dict? $_rng} true && ~ **{:has? end $_rng} true) {
+                    _ev={:get end $_rng}
+                    if (~ **{:integer? $_ev} true) {
+                        _e_raw={:to-string $_ev}
+                        _e_adj=``($nl){env 'APKG_S='^$_s_val 'APKG_E='^$_e_raw awk 'BEGIN { s = ENVIRON["APKG_S"] + 0; e = ENVIRON["APKG_E"] + 0; print (e > s ? e - 1 : s) }'}
+                    }
+                }
+            }
+            if (~ $_offsets '') {
+                _offsets=$_s_val^$nl^$_e_adj
+            } else {
+                _offsets=$_offsets^$nl^$_s_val^$nl^$_e_adj
+            }
+        }
+
+        if (! ~ $_offsets '') {
+            _line_list=``($nl){apkg:_prod_offsets_to_lines $_sfile $_offsets}
+            if (! ~ $bqstatus '') {
+                echo 'apkg: failed to map byte offsets to line numbers for '^$_file >[1=2]
+                return 1
+            }
+        }
+
+        _pos='1'
+        _i='1'
+        for (_s in *{$_syms}) {
+            _name={:get name '' $_s}
+            _kind={:get kind 'symbol' $_s}
+            _lstr=$_line_list($_pos)
+            _pos={apkg:_prod_inc $_pos}
+            _elstr=$_line_list($_pos)
+            _pos={apkg:_prod_inc $_pos}
+            _lnum={:to-integer $_lstr}
+            _elnum={:to-integer $_elstr}
+            if (env 'APKG_L='^$_lstr 'APKG_E='^$_elstr awk 'BEGIN { exit (ENVIRON["APKG_E"] + 0 < ENVIRON["APKG_L"] + 0) ? 0 : 1 }') {
+                _elnum=$_lnum
+            }
+            _item={{
+                id: 'sym-'^$_i,
+                label: $_name^' ('^$_kind^')',
+                group: $_kind,
+                detail: $_kind^' '^$_name^' at line '^$_lstr,
+                path: $_file,
+                line: $_lnum,
+                end_line: $_elnum
+            }}
+            _items={:conj $_item $_items}
+            _i={apkg:_prod_inc $_i}
+        }
+
+        _j='1'
+        for (_d in *{$_diags}) {
+            _sev={:get severity 'error' $_d}
+            _code={:get code 'diagnostic' $_d}
+            _msg={:get message '' $_d}
+            _lstr=$_line_list($_pos)
+            _pos={apkg:_prod_inc $_pos}
+            _elstr=$_line_list($_pos)
+            _pos={apkg:_prod_inc $_pos}
+            _lnum={:to-integer $_lstr}
+            _elnum={:to-integer $_elstr}
+            if (env 'APKG_L='^$_lstr 'APKG_E='^$_elstr awk 'BEGIN { exit (ENVIRON["APKG_E"] + 0 < ENVIRON["APKG_L"] + 0) ? 0 : 1 }') {
+                _elnum=$_lnum
+            }
+            _item={{
+                id: 'diag-'^$_j,
+                label: '['^$_sev^'] '^$_msg,
+                group: 'diagnostic',
+                detail: $_sev^' ('^$_code^'): '^$_msg^' at line '^$_lstr,
+                path: $_file,
+                line: $_lnum,
+                end_line: $_elnum,
+                tags: {{'diagnostic', $_sev}}
+            }}
+            _items={:conj $_item $_items}
+            _j={apkg:_prod_inc $_j}
+        }
+
+        _cwd={apkg:_prod_pwd} || return 1
+        _sym_cnt={:count $_syms}
+        _diag_cnt={:count $_diags}
+        _sym_cnt_s={:to-string $_sym_cnt}
+        _diag_cnt_s={:to-string $_diag_cnt}
+        _one={:to-integer 1}
+        yield {{
+            schema_version: $_one,
+            title: 'Symbols: '^$_file,
+            summary: $_sym_cnt_s^' symbol(s), '^$_diag_cnt_s^' diagnostic(s) in '^$_file^'.',
+            kind: 'explore',
+            cwd: $_cwd,
+            source: 'apkg-symbols',
+            items: $_items
+        }}
+    }
+}

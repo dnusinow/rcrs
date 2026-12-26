@@ -20,6 +20,9 @@ PREVIEW_RC = APKG_DIR / "preview.rc"
 BROWSE_RC = APKG_DIR / "browse.rc"
 ENDPOINTS_RC = APKG_DIR / "endpoints.rc"
 ASK_RC = APKG_DIR / "ask.rc"
+PRODUCERS_RC = APKG_DIR / "producers.rc"
+APKG_RC = APKG_DIR / "apkg.rc"
+README_MD = APKG_DIR / "README.md"
 SCHEMA_PATH = APKG_DIR / "bundle.schema.json"
 STRICT_SCHEMA_PATH = APKG_DIR / "bundle.strict.schema.json"
 
@@ -3166,12 +3169,493 @@ if (~ $rc '') {{
             assert_fail(proc, f"bad call rejected: {bad_call}")
 
 
+def test_producers(shell: str) -> None:
+    # 1. Syntax checks on producers.rc and apkg.rc
+    assert_true(PRODUCERS_RC.is_file(), f"missing {PRODUCERS_RC}")
+    assert_true(APKG_RC.is_file(), f"missing {APKG_RC}")
+    for rc_file in (PRODUCERS_RC, APKG_RC):
+        chk = subprocess.run(
+            [shell, "--check", str(rc_file)],
+            text=True,
+            capture_output=True,
+            timeout=20,
+        )
+        assert_ok(chk, f"rcrs --check {rc_file.name}")
+
+    with tempfile.TemporaryDirectory(prefix="apkg-producers-test-") as tmp:
+        tmp_path = Path(tmp)
+        store_dir = tmp_path / "store"
+        other_dir = tmp_path / "other-cwd"
+        other_dir.mkdir(parents=True)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(parents=True)
+
+        # Mock fzf: always picks the first row's index field verbatim
+        mock_fzf = bin_dir / "fzf"
+        mock_fzf.write_text(
+            """#!/bin/sh
+out=""
+while IFS= read -r line; do
+    if [ -z "$out" ]; then
+        out="${line%%	*}"
+    fi
+done
+if [ -n "$out" ]; then
+    printf '\\n%s\\n' "$out"
+    exit 0
+fi
+exit 1
+""",
+            encoding="utf-8",
+        )
+        mock_fzf.chmod(0o755)
+
+        # Mock editor: logs argv as JSON lines
+        editor_log = tmp_path / "editor.json"
+        mock_editor = bin_dir / "mock-editor"
+        mock_editor.write_text(
+            f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+Path({str(editor_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
+        mock_editor.chmod(0o755)
+
+        # Mock codex CLI for `apkg ask` dispatch check
+        strict_ask_payload = json.dumps(
+            {
+                "schema_version": 1,
+                "title": "Dispatched Ask",
+                "summary": "Returned via apkg ask.",
+                "kind": "review",
+                "cwd": None,
+                "created_at": None,
+                "source": "codex",
+                "script": None,
+                "items": [
+                    {
+                        "id": "1",
+                        "label": "Ask item",
+                        "group": None,
+                        "detail": None,
+                        "path": None,
+                        "line": None,
+                        "end_line": None,
+                        "action": None,
+                        "tags": None,
+                    }
+                ],
+            }
+        )
+        mock_codex = bin_dir / "mock-codex"
+        mock_codex.write_text(
+            """#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+for i, a in enumerate(args):
+    if a in ("-o", "--output-last-message") and i + 1 < len(args):
+        Path(args[i + 1]).write_text(os.environ["MOCK_PAYLOAD"], encoding="utf-8")
+sys.exit(0)
+""",
+            encoding="utf-8",
+        )
+        mock_codex.chmod(0o755)
+
+        base_env = {
+            "RCRS_APKG_DIR": str(store_dir),
+            "RCRS_APKG_BIN": shell,
+            "RCRS_APKG_EDITOR": str(mock_editor),
+            "RCRS_APKG_CODEX_BIN": str(mock_codex),
+            "MOCK_PAYLOAD": strict_ask_payload,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        }
+
+        # 2. Source apkg.rc from another dir via RCRS_APKG_ROOT
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+printf '%s\\n' $'apkg:root'
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "source apkg.rc via RCRS_APKG_ROOT from other dir")
+        assert_eq(
+            Path(proc.stdout.strip()).resolve(),
+            APKG_DIR.resolve(),
+            "apkg:root canonicalized via RCRS_APKG_ROOT",
+        )
+
+        # 2b. Source apkg.rc via optional $1 argument from other dir
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))} {rc_quote(str(APKG_DIR))}
+printf '%s\\n' $'apkg:root'
+""",
+            cwd=other_dir,
+            env=base_env,
+        )
+        assert_ok(proc, "source apkg.rc via $1 from other dir")
+        assert_eq(
+            Path(proc.stdout.strip()).resolve(),
+            APKG_DIR.resolve(),
+            "apkg:root canonicalized via $1",
+        )
+
+        # 2c. Source apkg.rc from repo root, then cd elsewhere; apkg:root remains valid
+        #     and re-sourcing preserves apkg:last
+        sample_bundle = {
+            "schema_version": 1,
+            "title": "Persist Me",
+            "summary": "Check apkg:last survives re-source.",
+            "kind": "review",
+            "cwd": str(other_dir),
+            "items": [
+                {"id": "1", "label": "Keep", "group": "keep", "path": "a.txt"},
+                {"id": "2", "label": "Drop", "group": "drop", "path": "b.txt"},
+            ],
+        }
+        sample_bundle_path = tmp_path / "persist.apkg.json"
+        sample_bundle_path.write_text(json.dumps(sample_bundle), encoding="utf-8")
+
+        proc = run_rcrs(
+            shell,
+            f"""
+. ./examples/apkg/apkg.rc
+cd {rc_quote(str(other_dir))}
+apkg load {rc_quote(str(sample_bundle_path))} >[1]/dev/null
+. {rc_quote(str(APKG_RC))}
+lt={{:get title $'apkg:last'}}
+:to json {{{{root: $'apkg:root', last_title: $lt}}}}
+""",
+            cwd=REPO_ROOT,
+            env=base_env,
+        )
+        assert_ok(proc, "source from repo root, cd away, re-source preserves apkg:last")
+        res = json.loads(proc.stdout)
+        assert_eq(Path(res["root"]).resolve(), APKG_DIR.resolve(), "apkg:root after cd")
+        assert_eq(res["last_title"], "Persist Me", "apkg:last preserved on re-source")
+
+        # 2d. Missing root fails cleanly without `return outside function`
+        proc = run_rcrs(
+            shell,
+            f". {rc_quote(str(APKG_RC))}\n",
+            cwd=other_dir,
+            env=base_env,
+        )
+        assert_fail(proc, "source apkg.rc without root from unrelated dir")
+        assert_true(
+            "RCRS_APKG_ROOT" in proc.stderr and "return outside" not in proc.stderr,
+            f"expected clean RCRS_APKG_ROOT diagnostic, got: {proc.stderr!r}",
+        )
+
+        # 2e. Invalid explicit RCRS_APKG_ROOT fails loudly instead of silently falling back
+        bad_root = tmp_path / "no-core-here"
+        bad_root.mkdir()
+        proc = run_rcrs(
+            shell,
+            f". {rc_quote(str(APKG_RC))}\n",
+            cwd=REPO_ROOT,
+            env=dict(base_env, RCRS_APKG_ROOT=str(bad_root)),
+        )
+        assert_fail(proc, "invalid explicit RCRS_APKG_ROOT rejected")
+        assert_true(
+            "RCRS_APKG_ROOT" in proc.stderr and "return outside" not in proc.stderr,
+            f"expected invalid RCRS_APKG_ROOT diagnostic, got: {proc.stderr!r}",
+        )
+
+        # 3. `apkg` dispatch across load, filter, map, browse, jump, handback, ask
+        #    and rejection of unknown/private subcommands
+        (other_dir / "a.txt").write_text("hello\n", encoding="utf-8")
+        editor_log.unlink(missing_ok=True)
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+out={{apkg load {rc_quote(str(sample_bundle_path))} |> apkg filter lam{{ :get group '' $1 |> :eq? 'keep' }} |> apkg map lam{{ :assoc seen 'yes' $1 }} |> apkg browse}}
+hb=``''{{$out |> apkg handback --note 'looks good' --inline}}
+$out |> apkg jump
+asked={{apkg ask codex -q 'check'}}
+:to json {{{{out: $out, hb: $hb, asked: $asked}}}}
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "apkg dispatch load/filter/map/browse/jump/handback/ask")
+        disp = json.loads(proc.stdout)
+        assert_eq(len(disp["out"]["items"]), 1, "filtered+browsed item count")
+        assert_eq(disp["out"]["items"][0]["label"], "Keep", "kept item label")
+        assert_eq(disp["out"]["items"][0]["seen"], "yes", "map added seen field")
+        assert_true("looks good" in disp["hb"], "handback emitted note")
+        assert_eq(disp["asked"]["title"], "Dispatched Ask", "apkg ask dispatched")
+        ed_argv = json.loads(editor_log.read_text(encoding="utf-8"))
+        assert_true(
+            any(Path(arg).name == "a.txt" for arg in ed_argv),
+            f"mock editor did not receive a.txt: {ed_argv!r}",
+        )
+
+        for bad_sub in ("apkg", "apkg bogus", "apkg _init_root"):
+            proc = run_rcrs(
+                shell,
+                f"""
+. {rc_quote(str(APKG_RC))}
+{bad_sub}
+""",
+                cwd=other_dir,
+                env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+            )
+            assert_fail(proc, f"invalid apkg dispatch rejected: {bad_sub}")
+
+        # 4. apkg-dir with adversarial filename, nested files, and .git skip
+        scan_dir = tmp_path / "scan-root"
+        (scan_dir / ".git" / "objects").mkdir(parents=True)
+        (scan_dir / ".git" / "config").write_text("secret\n", encoding="utf-8")
+        (scan_dir / "sub" / ".git").mkdir(parents=True)
+        (scan_dir / "sub" / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (scan_dir / "sub" / "deep").mkdir(parents=True)
+        weird_name = "-weird's file.txt"
+        (scan_dir / weird_name).write_text("abcde", encoding="utf-8")
+        (scan_dir / "Makefile").write_text("all:\n", encoding="utf-8")
+        (scan_dir / "sub" / "nested.rc").write_text("echo hi\n", encoding="utf-8")
+        (scan_dir / "sub" / "deep" / "too-deep.txt").write_text("skip at depth 2\n", encoding="utf-8")
+
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-dir {rc_quote(str(scan_dir))} |> apkg:ensure-bundle |> :to json
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "apkg-dir default depth 2")
+        dir_bundle = json.loads(proc.stdout)
+        assert_eq(dir_bundle["schema_version"], 1, "apkg-dir schema_version")
+        assert_eq(dir_bundle["kind"], "files", "apkg-dir kind")
+        assert_eq(Path(dir_bundle["cwd"]).resolve(), scan_dir.resolve(), "apkg-dir cwd")
+        by_path = {it["path"]: it for it in dir_bundle["items"]}
+        assert_true(weird_name in by_path, f"missing {weird_name!r} in {list(by_path)}")
+        assert_eq(by_path[weird_name]["group"], "txt", "extension group for weird file")
+        assert_true("5" in by_path[weird_name]["detail"], f"expected byte size in detail: {by_path[weird_name]}")
+        assert_eq(by_path["Makefile"]["group"], "file", "no-extension root file group")
+        assert_eq(by_path["sub"]["group"], "dir", "directory group")
+        assert_eq(by_path["sub/nested.rc"]["group"], "sub", "nested file parent dir group")
+        assert_true("sub/deep/too-deep.txt" not in by_path, "default depth 2 skips depth 3")
+        assert_true(
+            all(".git" not in p.split("/") for p in by_path),
+            f".git must be skipped: {list(by_path)}",
+        )
+
+        # --depth 1 limits to top-level entries only
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-dir --depth 1 {rc_quote(str(scan_dir))} |> apkg:ensure-bundle |> :to json
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "apkg-dir --depth 1")
+        d1_paths = {it["path"] for it in json.loads(proc.stdout)["items"]}
+        assert_true("sub/nested.rc" not in d1_paths, "--depth 1 skips nested file")
+        assert_true(weird_name in d1_paths, "--depth 1 keeps top-level weird file")
+
+        # Invalid --depth and missing dir fail cleanly
+        for bad_dir_cmd in (
+            f"apkg-dir --depth abc {rc_quote(str(scan_dir))}",
+            f"apkg-dir --depth -1 {rc_quote(str(scan_dir))}",
+            f"apkg-dir --depth",
+            f"apkg-dir {rc_quote(str(tmp_path / 'does-not-exist'))}",
+        ):
+            proc = run_rcrs(
+                shell,
+                f"""
+. {rc_quote(str(APKG_RC))}
+{bad_dir_cmd}
+""",
+                cwd=other_dir,
+                env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+            )
+            assert_fail(proc, f"apkg-dir rejects: {bad_dir_cmd}")
+
+        # 5. apkg-git status (including spaces, apostrophes, leading dash, rename pair) & log
+        git_repo = tmp_path / "git-repo"
+        git_repo.mkdir()
+        (git_repo / "sub").mkdir()
+        git_env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="Test Author",
+            GIT_AUTHOR_EMAIL="test@example.com",
+            GIT_COMMITTER_NAME="Test Author",
+            GIT_COMMITTER_EMAIL="test@example.com",
+        )
+        assert_ok(subprocess.run(["git", "init", "-q"], cwd=git_repo, text=True, capture_output=True, env=git_env), "git init")
+        tracked_space = "tracked file.txt"
+        old_name = "old name.txt"
+        new_name = "new's name.txt"
+        (git_repo / tracked_space).write_text("v1\n", encoding="utf-8")
+        (git_repo / old_name).write_text("moved\n", encoding="utf-8")
+        assert_ok(subprocess.run(["git", "add", "--", tracked_space, old_name], cwd=git_repo, text=True, capture_output=True, env=git_env), "git add")
+        assert_ok(subprocess.run(["git", "commit", "-q", "-m", "initial commit"], cwd=git_repo, text=True, capture_output=True, env=git_env), "git commit 1")
+        (git_repo / "second.txt").write_text("2\n", encoding="utf-8")
+        assert_ok(subprocess.run(["git", "add", "--", "second.txt"], cwd=git_repo, text=True, capture_output=True, env=git_env), "git add 2")
+        assert_ok(subprocess.run(["git", "commit", "-q", "-m", "second's commit"], cwd=git_repo, text=True, capture_output=True, env=git_env), "git commit 2")
+
+        # Create modified, renamed, and adversarial untracked files
+        (git_repo / tracked_space).write_text("v2\n", encoding="utf-8")
+        assert_ok(subprocess.run(["git", "mv", "--", old_name, new_name], cwd=git_repo, text=True, capture_output=True, env=git_env), "git mv")
+        (git_repo / weird_name).write_text("untracked\n", encoding="utf-8")
+
+        # Run apkg-git status from subdirectory: cwd must be repo root and paths intact
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-git status |> apkg:ensure-bundle |> :to json
+""",
+            cwd=git_repo / "sub",
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "apkg-git status")
+        gs_bundle = json.loads(proc.stdout)
+        assert_eq(gs_bundle["schema_version"], 1, "apkg-git status schema_version")
+        assert_eq(gs_bundle["kind"], "explore", "apkg-git status kind")
+        assert_eq(Path(gs_bundle["cwd"]).resolve(), git_repo.resolve(), "apkg-git status cwd is toplevel")
+        gs_by_path = {it["path"]: it for it in gs_bundle["items"]}
+        assert_true(tracked_space in gs_by_path, f"missing tracked space file: {list(gs_by_path)}")
+        assert_true(weird_name in gs_by_path, f"missing weird untracked file: {list(gs_by_path)}")
+        assert_true(new_name in gs_by_path, f"missing renamed dest file: {list(gs_by_path)}")
+        assert_true(old_name not in gs_by_path, f"rename origin leaked as separate item: {list(gs_by_path)}")
+        assert_eq(gs_by_path[weird_name]["group"], "untracked", "untracked group")
+        assert_eq(gs_by_path[new_name]["group"], "renamed", "renamed group")
+        assert_true(old_name in gs_by_path[new_name]["detail"], f"rename detail missing origin: {gs_by_path[new_name]}")
+
+        # apkg-git log and -n 1 override
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+full={{apkg-git log |> apkg:ensure-bundle}}
+one={{apkg-git log -n 1 |> apkg:ensure-bundle}}
+:to json {{{{full: $full, one: $one}}}}
+""",
+            cwd=git_repo,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "apkg-git log")
+        gl = json.loads(proc.stdout)
+        assert_eq(gl["full"]["kind"], "explore", "apkg-git log kind")
+        assert_eq(len(gl["full"]["items"]), 2, "apkg-git log count")
+        assert_true("second's commit" in gl["full"]["items"][0]["label"], "log kept apostrophe in subject")
+        assert_eq(len(gl["one"]["items"]), 1, "apkg-git log -n 1 override")
+
+        # Invalid subcommand and non-git dir fail cleanly
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-git bogus
+""",
+            cwd=git_repo,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_fail(proc, "apkg-git bogus rejected")
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-git status
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_fail(proc, "apkg-git status outside repo fails")
+
+        # 6. apkg-symbols on file with functions and syntax diagnostic (including leading-dash filename)
+        sym_file = tmp_path / "-sample's.rc"
+        sym_file.write_text(
+            "fn alpha {\n    echo one\n}\n\nfn beta {\n    echo two\n}\n\nif (true) { echo broken\n",
+            encoding="utf-8",
+        )
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-symbols {rc_quote(str(sym_file))} |> apkg:ensure-bundle |> :to json
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "apkg-symbols with functions and diagnostic")
+        sym_bundle = json.loads(proc.stdout)
+        assert_eq(sym_bundle["schema_version"], 1, "apkg-symbols schema_version")
+        assert_eq(sym_bundle["kind"], "explore", "apkg-symbols kind")
+        sym_items = [it for it in sym_bundle["items"] if it["group"] == "function"]
+        diag_items = [it for it in sym_bundle["items"] if it["group"] == "diagnostic"]
+        assert_true(len(sym_items) >= 2, f"expected >=2 functions, got {sym_bundle['items']}")
+        assert_true(len(diag_items) >= 1, f"expected >=1 diagnostic, got {sym_bundle['items']}")
+        alpha = next(it for it in sym_items if it["label"].startswith("alpha "))
+        beta = next(it for it in sym_items if it["label"].startswith("beta "))
+        assert_eq(alpha["path"], str(sym_file), "alpha path preserved")
+        assert_eq(alpha["line"], 1, "alpha line 1")
+        assert_eq(beta["line"], 5, "beta line 5")
+        assert_true(
+            isinstance(diag_items[0]["line"], int) and diag_items[0]["line"] >= 9,
+            f"expected diagnostic line >= 9, got {diag_items[0]}",
+        )
+
+        # Missing file rejected by apkg-symbols
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-symbols {rc_quote(str(tmp_path / 'missing.rc'))}
+""",
+            cwd=other_dir,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_fail(proc, "apkg-symbols rejects missing file")
+
+        # 7. End-to-end composed pipeline: apkg-git status |> apkg filter ... |> apkg browse |> apkg jump
+        editor_log.unlink(missing_ok=True)
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(APKG_RC))}
+apkg-git status |> apkg filter lam{{ :get group '' $1 |> :eq? 'untracked' }} |> apkg browse |> apkg jump
+""",
+            cwd=git_repo,
+            env=dict(base_env, RCRS_APKG_ROOT=str(APKG_DIR)),
+        )
+        assert_ok(proc, "end-to-end apkg-git status |> apkg filter |> apkg browse |> apkg jump")
+        ed_argv = json.loads(editor_log.read_text(encoding="utf-8"))
+        expected_weird = str((git_repo / weird_name).resolve())
+        assert_true(
+            any(Path(arg).resolve() == Path(expected_weird) for arg in ed_argv if arg != "--"),
+            f"editor did not receive exact weird file path {expected_weird!r}: {ed_argv!r}",
+        )
+
+        # 8. README documents desugared :update items equivalents
+        assert_true(README_MD.is_file(), f"missing {README_MD}")
+        readme_text = README_MD.read_text(encoding="utf-8")
+        assert_true(":update items" in readme_text, "README.md must show :update items equivalents")
+        for kw in (":filter", ":map", ":sort-by", "RCRS_APKG_ROOT", "RCRS_APKG_DIR"):
+            assert_true(kw in readme_text, f"README.md missing {kw!r}")
+
+
 TESTS = {
     "core": test_core,
     "preview": test_preview,
     "browse": test_browse,
     "endpoints": test_endpoints,
     "ask": test_ask,
+    "producers": test_producers,
 }
 
 
