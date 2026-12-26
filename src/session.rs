@@ -1,5 +1,6 @@
 mod buffer_editor;
 mod capture;
+pub(crate) mod commands;
 mod completion_host;
 mod completion_worker;
 mod help_host;
@@ -35,7 +36,7 @@ use rcrs::editor::{
     Prompt, PromptHooks, SessionHooks, Validation, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
-use rcrs::themes::{EditorMode, PromptContext, Slot, ThemeAction, ThemeManager, ansi, git_branch};
+use rcrs::themes::{EditorMode, PromptContext, Slot, ThemeManager, ansi, git_branch};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::env;
@@ -80,13 +81,8 @@ impl Session {
         }
         let themes = Rc::new(RefCell::new(themes));
         let previous_duration = Rc::new(Cell::new(None));
-        let last_duration = Rc::clone(&previous_duration);
         let capabilities = TerminalCapabilities::detect(terminal);
-        let registry = Rc::clone(&themes);
-        let data_themes = Rc::clone(&themes);
         let menus = Rc::new(RefCell::new(rcrs::editor::MenuRegistry::default()));
-        let menu_definitions = Rc::clone(&menus);
-        let menu_commands = Rc::clone(&menus);
         let completions = Rc::new(RefCell::new(Registry::default()));
         if terminal && shell.structured_data() {
             use rcrs::completion::Candidate;
@@ -102,9 +98,7 @@ impl Session {
                 .collect(),
             );
         }
-        let completion_commands = Rc::clone(&completions);
         let keys = Rc::new(KeymapConfig::default());
-        let key_commands = Rc::clone(&keys);
         let session = Self {
             menus,
             themes,
@@ -115,236 +109,7 @@ impl Session {
             completion_worker: Rc::new(RefCell::new(CompletionWorker::default())),
             preferences: Rc::new(RefCell::new(None)),
         };
-        let config_session = session.clone();
-        let data_session = session.clone();
-        shell.set_data_builtin_handler(move |shell, args| {
-            if let [Argument::Word(name), rest @ ..] = args
-                && name == "config"
-                && rest.iter().any(|arg| matches!(arg, Argument::Value(_)))
-            {
-                return Some(data_session.config_command(shell, rest));
-            }
-            let [
-                Argument::Word(command),
-                Argument::Word(subcommand),
-                Argument::Word(name),
-                Argument::Value(layout),
-            ] = args
-            else {
-                return None;
-            };
-            if command == "menu" && subcommand == "define" {
-                return Some(
-                    match name
-                        .to_str()
-                        .ok_or_else(|| "expected a UTF-8 frontend name".into())
-                        .and_then(|name| menu_definitions.borrow_mut().define(name, layout))
-                    {
-                        Ok(()) => 0,
-                        Err(error) => {
-                            eprintln!("menu: {error}");
-                            1
-                        }
-                    },
-                );
-            }
-            if command != "theme" || subcommand != "define" {
-                return None;
-            }
-            if matches!(layout, Value::Vector(records) if records.iter().all(|record| {
-                matches!(record, Value::String(_) | Value::Bytes(_))
-            })) {
-                return None;
-            }
-            Some(match data_themes.borrow_mut().define_value(name, layout) {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("theme: {error}");
-                    1
-                }
-            })
-        });
-        shell.set_builtin_handler_names(crate::help::builtin_names(shell, true));
-        shell.set_reentrant_builtin_handler(move |shell, args| {
-            let [name, arguments @ ..] = args else {
-                return None;
-            };
-            if name == "config" && shell.structured_data() && terminal {
-                let open =
-                    arguments.is_empty() || arguments.first().is_some_and(|arg| arg == "browse");
-                let interactive = shell.is_standalone_command()
-                    && io::stdin().is_terminal()
-                    && io::stderr().is_terminal()
-                    && io::stdout().is_terminal();
-                if open && interactive {
-                    if arguments.len() > 2 {
-                        eprintln!("config: usage: config browse [GROUP|KEY]");
-                        return Some(1);
-                    }
-                    let target = arguments.get(1).and_then(|arg| arg.to_str());
-                    return Some(match config_session.open_preferences(shell, target) {
-                        Ok(()) => 0,
-                        Err(error) => {
-                            eprintln!("config: {error}");
-                            1
-                        }
-                    });
-                }
-                let args: Vec<_> = arguments.iter().cloned().map(Argument::Word).collect();
-                return Some(config_session.config_command(shell, &args));
-            }
-            if name == "menu" && shell.structured_data() {
-                return Some(match menu_commands.borrow_mut().command(arguments) {
-                    Ok(value) => {
-                        if let Some(value) = value {
-                            shell.set_data_result(value);
-                        }
-                        0
-                    }
-                    Err(error) => {
-                        eprintln!("menu: {error}");
-                        1
-                    }
-                });
-            }
-            if name == "complete" {
-                return Some(match completion_commands.borrow_mut().command(arguments) {
-                    Ok(()) => 0,
-                    Err(error) => {
-                        eprintln!("complete: {error}");
-                        1
-                    }
-                });
-            }
-            if name == "bind" || name == "editor" {
-                let result = if name == "bind" {
-                    key_commands.command(shell, arguments)
-                } else {
-                    key_commands.editor(shell, arguments)
-                };
-                return Some(match result {
-                    Ok(()) => 0,
-                    Err(error) => {
-                        eprintln!("{}: {error}", name.to_string_lossy());
-                        1
-                    }
-                });
-            }
-            if name == "tutorial" {
-                return Some(crate::tutorial::builtin(shell, arguments));
-            }
-            if name == "help" {
-                return Some(crate::help::session_command(
-                    shell,
-                    arguments,
-                    true,
-                    Some(&key_commands),
-                    |shell, topics, start| {
-                        let shared = RefCell::new(shell);
-                        let mut hooks = BrowserAdapter {
-                            keys: &key_commands,
-                            shell: &shared,
-                        };
-                        rcrs::editor::browse_help_from(topics, start, Some(&mut hooks))
-                    },
-                ));
-            }
-            if name != "theme" {
-                return None;
-            }
-            let colors = config_session.colors();
-            let result = registry.borrow_mut().command(arguments);
-            Some(match result {
-                Ok(ThemeAction::None) => 0,
-                Ok(ThemeAction::Context) => {
-                    if !shell.structured_data() {
-                        eprintln!("theme: context requires rcrs structured data");
-                        return Some(1);
-                    }
-                    let mut context = prompt_context(shell, shell.status(), last_duration.get());
-                    context.mode = configured_editor_mode(shell);
-                    let status_words = shell.variable(b"status").unwrap_or_default();
-                    let value = PromptInput {
-                        context: &context,
-                        status_words: &status_words,
-                        appearance: Appearance::new(shell, colors.capability, colors.no_color),
-                        viewport: terminal_viewport(),
-                        preview: false,
-                    }
-                    .value();
-                    shell.set_data_result(value);
-                    0
-                }
-                Ok(ThemeAction::Licenses(notices)) => {
-                    print!("{notices}");
-                    0
-                }
-                Ok(ThemeAction::List(names)) => {
-                    for name in names {
-                        println!("{name}");
-                    }
-                    0
-                }
-                Ok(ThemeAction::Browse(names)) => {
-                    if shell.is_subshell()
-                        || !terminal
-                        || !io::stdin().is_terminal()
-                        || !io::stderr().is_terminal()
-                    {
-                        eprintln!("theme: browse requires an interactive terminal");
-                        return Some(1);
-                    }
-                    let themes = registry.borrow().clone();
-                    let choice = theme_browser::choose(
-                        shell,
-                        &themes,
-                        &names,
-                        last_duration.get(),
-                        colors.capability,
-                        colors.no_color,
-                        &key_commands,
-                    );
-                    if shell.exited() {
-                        return Some(shell.status());
-                    }
-                    match choice {
-                        Ok(Some(index)) => match registry
-                            .borrow_mut()
-                            .command(&["use".into(), names[index].as_str().into()])
-                        {
-                            Ok(_) => 0,
-                            Err(error) => {
-                                eprintln!("theme: {error}");
-                                1
-                            }
-                        },
-                        Ok(None) => 0,
-                        Err(error) => {
-                            eprintln!("theme: {error}");
-                            1
-                        }
-                    }
-                }
-                Ok(ThemeAction::Preview(name)) => {
-                    let theme = registry.borrow().get(&name).cloned();
-                    match theme {
-                        Some(theme) => prompt_host::preview_theme(
-                            shell,
-                            &name,
-                            &theme,
-                            last_duration.get(),
-                            colors.capability,
-                            colors.no_color,
-                        ),
-                        None => 1,
-                    }
-                }
-                Err(message) => {
-                    eprintln!("theme: {message}");
-                    1
-                }
-            })
-        });
+        commands::install_session(&session, shell, terminal);
 
         session
     }

@@ -27,7 +27,7 @@ use crate::jobs::{self, ForegroundPipeline, Jobs, PipelineInterrupt, Started, Wa
 
 type Bytes = Vec<u8>;
 type Values = Vec<Bytes>;
-type BuiltinHandler = Rc<dyn Fn(&mut Shell, &[OsString]) -> Option<i32>>;
+type BuiltinHandler = Rc<dyn Fn(&mut Shell, &[Argument]) -> Option<i32>>;
 type SourceFilter = Box<dyn Fn(&Path, Vec<u8>, Dialect) -> Result<Vec<u8>, String>>;
 type Redirections = Vec<(Redirect, Option<Word>)>;
 
@@ -478,7 +478,7 @@ impl Shell {
         self.in_child = true;
         self.directory_trail = None;
         self.children.clear();
-        self.reset_subshell_data(inherit_builtins);
+        self.reset_subshell_data();
     }
 
     /// Whether this evaluator is running in a forked child of the shell.
@@ -585,21 +585,10 @@ impl Shell {
             .chain(self.visible_aliases(false))
     }
 
+    /// Register a reentrant host builtin handler receiving raw `Argument`s.
     pub fn set_builtin_handler(
         &mut self,
-        handler: impl FnMut(&mut Shell, &[OsString]) -> Option<i32> + 'static,
-    ) {
-        let handler = RefCell::new(handler);
-        self.set_reentrant_builtin_handler(move |shell, words| {
-            let mut handler = handler.try_borrow_mut().ok()?;
-            handler(shell, words)
-        });
-    }
-
-    /// Register a handler that may call back into the shell while it runs.
-    pub fn set_reentrant_builtin_handler(
-        &mut self,
-        handler: impl Fn(&mut Shell, &[OsString]) -> Option<i32> + 'static,
+        handler: impl Fn(&mut Shell, &[Argument]) -> Option<i32> + 'static,
     ) {
         self.hook = Some(Rc::new(handler));
     }
@@ -2877,19 +2866,26 @@ impl Shell {
         Ok(())
     }
 
-    fn invoke_builtin_handler(&mut self, name: &[u8], args: &[Bytes]) -> bool {
+    pub(super) fn invoke_argument_builtin_handler(&mut self, arguments: &[Argument]) -> bool {
         let Some(hook) = self.hook.clone() else {
             return false;
         };
-        let words: Vec<_> = std::iter::once(name)
-            .chain(args.iter().map(Vec::as_slice))
-            .map(|bytes| OsStr::from_bytes(bytes).to_owned())
-            .collect();
-        let result = hook(self, &words);
+        let result = hook(self, arguments);
         if let Some(status) = result {
             self.set_status(status);
         }
         result.is_some()
+    }
+
+    fn invoke_builtin_handler(&mut self, name: &[u8], args: &[Bytes]) -> bool {
+        if self.hook.is_none() {
+            return false;
+        }
+        let arguments: Vec<_> = std::iter::once(name)
+            .chain(args.iter().map(Vec::as_slice))
+            .map(|bytes| Argument::Word(OsStr::from_bytes(bytes).to_owned()))
+            .collect();
+        self.invoke_argument_builtin_handler(&arguments)
     }
 
     fn builtin(&mut self, name: &[u8], args: &[Bytes]) -> Result<bool, Error> {

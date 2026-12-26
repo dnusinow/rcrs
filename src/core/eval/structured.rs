@@ -37,7 +37,6 @@ impl Argument {
 }
 
 type Slots = Vec<Argument>;
-type TypedHandler = Box<dyn FnMut(&mut Shell, &[Argument]) -> Option<i32>>;
 
 fn word_bytes(value: &Value) -> Option<&[u8]> {
     match value {
@@ -145,7 +144,6 @@ pub(super) struct Structured {
     pub(super) exported_bindings: HashSet<Bytes>,
     interactive: bool,
     result: Option<(Value, Option<String>)>,
-    hook: Option<TypedHandler>,
 }
 
 #[derive(Clone)]
@@ -331,22 +329,10 @@ impl Shell {
         }
     }
 
-    pub fn set_data_builtin_handler(
-        &mut self,
-        handler: impl FnMut(&mut Shell, &[Argument]) -> Option<i32> + 'static,
-    ) {
-        if let Some(state) = &mut self.structured {
-            state.hook = Some(Box::new(handler));
-        }
-    }
-
-    pub(super) fn reset_subshell_data(&mut self, inherit_builtins: bool) {
+    pub(super) fn reset_subshell_data(&mut self) {
         if let Some(state) = &mut self.structured {
             state.interactive = false;
             state.result = None;
-            if !inherit_builtins {
-                state.hook = None;
-            }
         }
     }
 
@@ -1141,30 +1127,25 @@ impl Shell {
                 )));
             }
         }
-        if let Some(mut hook) = self.structured.as_mut().and_then(|state| state.hook.take()) {
-            let outcome = hook(self, arguments);
-            if let Some(state) = &mut self.structured {
-                state.hook = Some(hook);
-            }
-            if let Some(status) = outcome {
-                self.set_status(status);
-                return Ok(());
-            }
-        }
         if command == b"builtin"
-            && let Some((Argument::Word(name), args)) = args.split_first()
+            && let Some((Argument::Word(name), rest)) = args.split_first()
         {
             if let Some(id) = self.escaped_library_callable(name.as_bytes()) {
-                return self.call_value(id, None, args.to_vec());
+                return self.call_value(id, None, rest.to_vec());
             }
             match name.as_bytes() {
                 b"yield" => {
-                    self.structured_builtin(b"yield", args)?;
+                    self.structured_builtin(b"yield", rest)?;
                     return Ok(());
                 }
-                b"namespace" => return self.namespace_command(args),
-                b"import" => return self.import_namespace(args),
+                b"namespace" => return self.namespace_command(rest),
+                b"import" => return self.import_namespace(rest),
                 _ => {}
+            }
+            if rest.iter().any(|arg| matches!(arg, Argument::Value(_)))
+                && self.invoke_argument_builtin_handler(args)
+            {
+                return Ok(());
             }
         }
         match command {
@@ -1175,6 +1156,13 @@ impl Shell {
             b"namespace" => return self.namespace_command(args),
             b"import" => return self.import_namespace(args),
             _ => {}
+        }
+        if arguments
+            .iter()
+            .any(|arg| matches!(arg, Argument::Value(_)))
+            && self.invoke_argument_builtin_handler(arguments)
+        {
+            return Ok(());
         }
         let words = byte_arguments(arguments)?;
         self.execute_projected(&words, tail, projection)

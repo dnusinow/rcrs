@@ -427,15 +427,7 @@ fn new_shell(
     if !structured_data {
         shell.set_structured_data(false);
     }
-    if structured_data {
-        shell.set_builtin_handler_names(vec!["help".into()]);
-        shell.set_builtin_handler(|shell, words| {
-            let [command, args @ ..] = words else {
-                return None;
-            };
-            (command == "help").then(|| help::command(shell, args))
-        });
-    }
+    session::commands::install_batch(&mut shell);
     for flag in flags {
         shell.set_flag(*flag, true);
     }

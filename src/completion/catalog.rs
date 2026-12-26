@@ -199,7 +199,7 @@ pub(super) fn candidates(
     let result_category = Rc::clone(&category);
     let env = env.clone();
     let ctx = ctx.clone();
-    shell.set_data_builtin_handler(move |shell, words| {
+    shell.set_builtin_handler(move |shell, words| {
         let (command, args) = words.split_first()?;
         let Value::String(command) = command.to_value() else {
             return None;
