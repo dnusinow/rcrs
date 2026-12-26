@@ -157,7 +157,6 @@ fn rakitzis_redirected_structured_command_executes_non_scalar_arguments() {
             "--clean",
             "-c",
             ":to json {{a: 1, b: {{2, 3}}}} > $1; cat $1",
-            "rcrs",
         ])
         .arg(&path)
         .output()
@@ -169,5 +168,8 @@ fn rakitzis_redirected_structured_command_executes_non_scalar_arguments() {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "{\"a\":1,\"b\":[2,3]}\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"a\":1,\"b\":[2,3]}\n"
+    );
 }

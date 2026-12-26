@@ -11,7 +11,13 @@ pub(super) fn candidate(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<(), Error> {
-    let formatted = parse_for_format(output, dialect, structured_data).map_err(|error| {
+    let formatted = parse_for_format(
+        output,
+        dialect,
+        structured_data,
+        Some(&super::super::profile::scan_dictionary),
+    )
+    .map_err(|error| {
         Error::new(
             0..source.len(),
             format!(
@@ -205,7 +211,13 @@ mod tests {
     #[test]
     fn rejects_moving_a_trailing_comment_to_the_next_command() {
         let source = b"echo first # keep\necho second\n";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(
+            source,
+            Dialect::Plan9Port,
+            true,
+            Some(&crate::core::profile::scan_dictionary),
+        )
+        .unwrap();
         let output = b"echo first\n# keep\necho second\n";
         let error = candidate(source, &parsed, output, Dialect::Plan9Port, true).unwrap_err();
         assert!(error.message.contains("comment attachment"));
@@ -217,7 +229,13 @@ mod tests {
             (&b"echo ok >[2]log\n"[..], &b"echo ok >[3]log\n"[..]),
             (&b"f=lam{ echo ok }\n"[..], &b"f=lam { echo ok }\n"[..]),
         ] {
-            let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+            let parsed = parse_for_format(
+                source,
+                Dialect::Plan9Port,
+                true,
+                Some(&crate::core::profile::scan_dictionary),
+            )
+            .unwrap();
             let error = candidate(source, &parsed, output, Dialect::Plan9Port, true).unwrap_err();
             assert!(error.message.contains("executable structure"));
         }
@@ -226,7 +244,13 @@ mod tests {
     #[test]
     fn accepts_equivalent_statement_separators() {
         let source = b"fn f { echo one; echo two }\n";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(
+            source,
+            Dialect::Plan9Port,
+            true,
+            Some(&crate::core::profile::scan_dictionary),
+        )
+        .unwrap();
         candidate(
             source,
             &parsed,

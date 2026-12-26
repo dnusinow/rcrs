@@ -46,7 +46,12 @@ pub fn format_source(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Formatted, Error> {
-    let parsed = parse_for_format(source, dialect, structured_data)?;
+    let parsed = parse_for_format(
+        source,
+        dialect,
+        structured_data,
+        Some(&super::profile::scan_dictionary),
+    )?;
     let edits = layout::edits(source, &parsed);
     let mut bytes = Vec::with_capacity(source.len());
     let mut end = 0;

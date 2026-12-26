@@ -182,7 +182,7 @@ pub fn lex_with_data(
 ) -> Result<Vec<Token>, SyntaxError> {
     if structured_data && (source.contains(&b',') || source.windows(2).any(|bytes| bytes == b"{{"))
     {
-        let parsed = parse_source(source, dialect, true, SourceMode::Tokens);
+        let parsed = parse_source(source, dialect, true, SourceMode::Tokens, None);
         if let Some(error) = parsed.lex_errors.into_iter().next() {
             return Err(error);
         }
@@ -213,13 +213,18 @@ struct CollectionDepth {
     path: bool,
 }
 
+struct ProfileCapture<'a, 'b> {
+    scan: ProfileScanner<'a>,
+    blocks: &'b mut Vec<ProfileDeclaration>,
+}
+
 fn lex_into(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
     legacy_collections: bool,
     tokens: &mut Vec<Token>,
-    mut profile_blocks: Option<&mut Vec<ProfileDeclaration>>,
+    mut profile_capture: Option<ProfileCapture<'_, '_>>,
     ordinary_braces: &HashSet<usize>,
     path_parens: &HashSet<usize>,
     source_offset: usize,
@@ -236,7 +241,7 @@ fn lex_into(
         i += 1;
         let next = source.get(i).copied();
         let after_var = std::mem::take(&mut var);
-        if let Some(blocks) = &mut profile_blocks
+        if let Some(profile) = &mut profile_capture
             && nesting == 0
             && ch == b'{'
             && next == Some(b'{')
@@ -245,12 +250,11 @@ fn lex_into(
             // Native document punctuation (such as $, <, and |) is literal.
             // Keep its span as one opaque argument for the rc parser to check
             // the surrounding statement.
-            let (_, length) =
-                crate::data::native_dictionary_prefix(&source[start..]).map_err(|error| {
-                    SyntaxError::new(start..i + 1, format!("config preferences: {error}"))
-                })?;
+            let length = (profile.scan)(&source[start..]).map_err(|error| {
+                SyntaxError::new(start..i + 1, format!("config preferences: {error}"))
+            })?;
             i = start + length;
-            blocks.push((command..i, start..i));
+            profile.blocks.push((command..i, start..i));
             tokens.push(Token {
                 kind: TokenKind::Word(Vec::new(), true),
                 // The interior starts beyond the preceding command word,
@@ -349,7 +353,10 @@ fn lex_into(
             b'\\' if next == Some(b'\n') => {
                 i += 1;
                 if i == source.len() {
-                    return Err(SyntaxError::incomplete(i, "escaped newline requires more input"));
+                    return Err(SyntaxError::incomplete(
+                        i,
+                        "escaped newline requires more input",
+                    ));
                 }
                 if let Some(capture) = &mut capture {
                     capture.trivia.push(SourceSlice {
@@ -722,7 +729,10 @@ fn here_marker(tokens: &[Token], redirect: usize) -> Result<(Vec<u8>, bool), Syn
     {
         Ok((word.clone(), *quoted))
     } else {
-        Err(SyntaxError::new(0..0, "eof-marker not a single literal word"))
+        Err(SyntaxError::new(
+            0..0,
+            "eof-marker not a single literal word",
+        ))
     }
 }
 
@@ -889,54 +899,77 @@ pub fn check_with_data(
 /// are byte offsets: the first covers the command and the second its dictionary.
 pub type ProfileDeclaration = (Range<usize>, Range<usize>);
 
-pub fn profile_declaration(
+/// Scan a host-specific profile dictionary starting at byte 0, returning its
+/// byte length (including closing braces) or a diagnostic string.
+pub type ProfileScanner<'a> = &'a dyn Fn(&[u8]) -> Result<usize, String>;
+
+/// Result of probing a source file for a profile declaration, distinguishing a
+/// valid syntax tree (even if profile-block placement validation fails) from a
+/// lex or parse error.
+pub enum ProfileProbe {
+    Parsed {
+        first_dictionary: Option<Range<usize>>,
+        result: Result<Option<ProfileDeclaration>, SyntaxError>,
+    },
+    SyntaxError(SyntaxError),
+}
+
+pub fn profile_declaration_with(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
+    scan_dictionary: ProfileScanner<'_>,
 ) -> Result<Option<ProfileDeclaration>, SyntaxError> {
     validate_profile_declaration(parse_source(
         source,
         dialect,
         structured_data,
         SourceMode::Profile,
+        Some(scan_dictionary),
     ))
 }
 
-/// For a copy migration only, recognize the previous native literal grammar
-/// outside the passive preferences declaration. Prefer the grammar matching
-/// the profile version when both parse, and never fall back after a valid
-/// syntax tree establishes that the declaration is compound or nested.
-pub fn migration_profile_declaration(
+pub fn probe_profile_declaration(
     source: &[u8],
     dialect: Dialect,
-) -> Result<Option<ProfileDeclaration>, SyntaxError> {
-    let current = parse_source(source, dialect, true, SourceMode::Profile);
-    let parsed = |source: &ParsedSource| source.lex_errors.is_empty() && source.tree.is_ok();
-    let legacy_preferences = current
+    structured_data: bool,
+    legacy_collections: bool,
+    scan_dictionary: ProfileScanner<'_>,
+) -> ProfileProbe {
+    let mode = if legacy_collections {
+        SourceMode::LegacyProfile
+    } else {
+        SourceMode::Profile
+    };
+    let parsed = parse_source(
+        source,
+        dialect,
+        structured_data,
+        mode,
+        Some(scan_dictionary),
+    );
+    if let Some(error) = parsed.lex_errors.into_iter().next() {
+        return ProfileProbe::SyntaxError(error);
+    }
+    let tree = match parsed.tree {
+        Ok(tree) => tree,
+        Err(error) => return ProfileProbe::SyntaxError(error),
+    };
+    let first_dictionary = parsed
         .profile_blocks
         .first()
-        .is_some_and(|(_, dictionary)| {
-            crate::data::native_dictionary_prefix_versioned(&source[dictionary.clone()])
-                .is_ok_and(|(_, _, legacy)| legacy)
-        });
-    if parsed(&current) && !legacy_preferences {
-        return validate_profile_declaration(current);
+        .map(|(_, dictionary)| dictionary.clone());
+    let result = validate_profile_blocks(&tree, &parsed.profile_blocks)
+        .map(|()| parsed.profile_blocks.into_iter().next());
+    ProfileProbe::Parsed {
+        first_dictionary,
+        result,
     }
-    let legacy = parse_source(source, dialect, true, SourceMode::LegacyProfile);
-    if parsed(&legacy) {
-        return validate_profile_declaration(legacy);
-    }
-    if parsed(&current) {
-        return validate_profile_declaration(current);
-    }
-    let classic = parse_source(source, dialect, false, SourceMode::Profile);
-    if parsed(&classic) {
-        return validate_profile_declaration(classic);
-    }
-    validate_profile_declaration(current)
 }
 
-fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDeclaration>, SyntaxError> {
+fn validate_profile_declaration(
+    parsed: ParsedSource,
+) -> Result<Option<ProfileDeclaration>, SyntaxError> {
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);
     }
@@ -945,7 +978,10 @@ fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDe
     Ok(parsed.profile_blocks.into_iter().next())
 }
 
-fn validate_profile_blocks(tree: &Command, blocks: &[ProfileDeclaration]) -> Result<(), SyntaxError> {
+fn validate_profile_blocks(
+    tree: &Command,
+    blocks: &[ProfileDeclaration],
+) -> Result<(), SyntaxError> {
     let Command::List(commands) = tree else {
         unreachable!()
     };
@@ -1121,7 +1157,7 @@ pub(super) fn parse_with_data(
     dialect: Dialect,
     structured_data: bool,
 ) -> Result<Command, SyntaxError> {
-    let parsed = parse_source(source, dialect, structured_data, SourceMode::Strict);
+    let parsed = parse_source(source, dialect, structured_data, SourceMode::Strict, None);
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);
     }
@@ -1134,7 +1170,7 @@ pub(crate) fn parse_for_analysis(
     dialect: Dialect,
     structured_data: bool,
 ) -> (Command, Vec<SyntaxError>) {
-    let parsed = parse_source(source, dialect, structured_data, SourceMode::Analysis);
+    let parsed = parse_source(source, dialect, structured_data, SourceMode::Analysis, None);
     let tree = parsed.tree.unwrap_or(Command::List(Vec::new()));
     let mut errors = parsed.lex_errors;
     let lexer_incomplete = errors.iter().any(SyntaxError::is_incomplete);
@@ -1156,7 +1192,7 @@ pub(crate) fn tokens_for_analysis(
 ) -> Vec<Token> {
     if structured_data && (source.contains(&b',') || source.windows(2).any(|bytes| bytes == b"{{"))
     {
-        parse_source(source, dialect, true, SourceMode::Analysis).tokens
+        parse_source(source, dialect, true, SourceMode::Analysis, None).tokens
     } else {
         analysis_lex(
             source,
@@ -1193,6 +1229,7 @@ fn parse_source(
     dialect: Dialect,
     structured_data: bool,
     mode: SourceMode,
+    profile_scanner: Option<ProfileScanner<'_>>,
 ) -> ParsedSource {
     let mut ordinary_braces = HashSet::new();
     let mut path_parens = HashSet::new();
@@ -1209,17 +1246,24 @@ fn parse_source(
             )
         } else {
             let mut tokens = Vec::new();
+            let profile_capture = profile_scanner
+                .filter(|_| {
+                    matches!(
+                        mode,
+                        SourceMode::Format | SourceMode::Profile | SourceMode::LegacyProfile
+                    )
+                })
+                .map(|scan| ProfileCapture {
+                    scan,
+                    blocks: &mut profile_blocks,
+                });
             let result = lex_into(
                 source,
                 dialect,
                 structured_data,
                 mode == SourceMode::LegacyProfile,
                 &mut tokens,
-                matches!(
-                    mode,
-                    SourceMode::Format | SourceMode::Profile | SourceMode::LegacyProfile
-                )
-                .then_some(&mut profile_blocks),
+                profile_capture,
                 &ordinary_braces,
                 &path_parens,
                 0,
@@ -1303,10 +1347,7 @@ fn analysis_lex(
             })
             && let Ok((marker, _)) = here_marker(&segment, index)
         {
-            error.message = format!(
-                "expected heredoc delimiter {}",
-                display_text(&marker)
-            );
+            error.message = format!("expected heredoc delimiter {}", display_text(&marker));
         }
         tokens.extend(segment.into_iter().map(|mut token| {
             token.span = token.span.start + offset..token.span.end + offset;
@@ -1468,7 +1509,12 @@ impl Parser<'_> {
         while self.take(Op::Newline) {}
     }
 
-    fn recover(&mut self, error: SyntaxError, start: usize, close: Option<Op>) -> Result<(), SyntaxError> {
+    fn recover(
+        &mut self,
+        error: SyntaxError,
+        start: usize,
+        close: Option<Op>,
+    ) -> Result<(), SyntaxError> {
         let Some(errors) = &mut self.recovery else {
             return Err(error);
         };
@@ -1622,7 +1668,12 @@ impl Parser<'_> {
         self.command_tail(left, min, start)
     }
 
-    fn command_tail(&mut self, mut left: Command, min: u8, start: usize) -> Result<Command, SyntaxError> {
+    fn command_tail(
+        &mut self,
+        mut left: Command,
+        min: u8,
+        start: usize,
+    ) -> Result<Command, SyntaxError> {
         let mut operators = 0;
         loop {
             let (priority, operator) = match self.peek() {

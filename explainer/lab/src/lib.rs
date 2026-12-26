@@ -2,20 +2,6 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 
-// The native CLI uses this special lexer path when loading an on-disk
-// preferences profile. The browser only analyzes ordinary shell source.
-mod data {
-    pub fn native_dictionary_prefix(_bytes: &[u8]) -> Result<(Vec<()>, usize), String> {
-        Err("configuration profiles are unavailable in the browser lab".into())
-    }
-
-    pub fn native_dictionary_prefix_versioned(
-        _bytes: &[u8],
-    ) -> Result<(Vec<()>, usize, bool), String> {
-        Err("configuration profiles are unavailable in the browser lab".into())
-    }
-}
-
 #[path = "../../../src/core/syntax.rs"]
 #[allow(dead_code)]
 mod syntax;

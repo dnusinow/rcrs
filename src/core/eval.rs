@@ -2233,7 +2233,9 @@ impl Shell {
         body: &Command,
         setup: impl FnOnce(&mut Self) -> Result<Option<ByteOutputBoundary>, Error>,
     ) -> Result<i32, Error> {
-        self.fork_run_output(setup, |shell, output| shell.eval_child_command(body, output))
+        self.fork_run_output(setup, |shell, output| {
+            shell.eval_child_command(body, output)
+        })
     }
 
     fn fork_run_output(

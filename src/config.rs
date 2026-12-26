@@ -1,4 +1,4 @@
-use rcrs::core::{Dialect, syntax};
+use rcrs::core::{Dialect, profile};
 use rcrs::data::{self, NativeEntry, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -66,10 +66,10 @@ fn declaration(
     // The declaration is native even when ordinary rc uses classic syntax.
     // Try native first, then the classic parser for existing compatibility rc.
     let spans = if migration {
-        syntax::migration_profile_declaration(source, dialect)
+        profile::migration_profile_declaration(source, dialect)
     } else {
-        syntax::profile_declaration(source, dialect, true).or_else(|native| {
-            syntax::profile_declaration(source, dialect, false).map_err(|_| native)
+        profile::profile_declaration(source, dialect, true).or_else(|native| {
+            profile::profile_declaration(source, dialect, false).map_err(|_| native)
         })
     }
     .map_err(|error| error.to_string())?;
@@ -642,6 +642,7 @@ pub(crate) fn init(path: &Path) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rcrs::core::syntax;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

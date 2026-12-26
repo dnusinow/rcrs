@@ -1,5 +1,6 @@
 use super::{
-    Command, Dialect, SourceMode, SyntaxError, Token, parse_source, validate_profile_blocks,
+    Command, Dialect, ProfileScanner, SourceMode, SyntaxError, Token, parse_source,
+    validate_profile_blocks,
 };
 use std::ops::Range;
 
@@ -185,8 +186,15 @@ pub(crate) fn parse_for_format(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
+    profile_scanner: Option<ProfileScanner<'_>>,
 ) -> Result<FormatParse, SyntaxError> {
-    let parsed = parse_source(source, dialect, structured_data, SourceMode::Format);
+    let parsed = parse_source(
+        source,
+        dialect,
+        structured_data,
+        SourceMode::Format,
+        profile_scanner,
+    );
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);
     }
@@ -285,12 +293,22 @@ pub(crate) fn parse_for_format(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::Dialect;
+
+    fn scan_simple_braced_profile(bytes: &[u8]) -> Result<usize, String> {
+        if !bytes.starts_with(b"{{") {
+            return Err("expected profile dictionary".into());
+        }
+        bytes
+            .windows(2)
+            .position(|pair| pair == b"}}")
+            .map(|index| index + 2)
+            .ok_or_else(|| "unterminated profile dictionary".into())
+    }
 
     #[test]
     fn partitions_lexemes_trivia_and_queued_here_documents() {
         let source = b"echo '#quoted' <<'ONE' \\\n <<TWO # real\r\nfirst # body\nONE\nsecond\nTWO\necho done\n";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(source, Dialect::Plan9Port, true, None).unwrap();
         let mut end = 0;
         for slice in &parsed.slices {
             assert_eq!(slice.span.start, end);
@@ -320,7 +338,7 @@ mod tests {
     #[test]
     fn discards_annotations_for_reparsed_namespace_arguments() {
         let source = b"namespace lam{ echo >file hello } trailing";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(source, Dialect::Plan9Port, true, None).unwrap();
         assert_eq!(parsed.groups.len(), 1);
         assert_eq!(parsed.groups[0].kind, GroupKind::Lambda);
         assert_eq!(parsed.redirects.len(), 1);
@@ -330,7 +348,7 @@ mod tests {
     #[test]
     fn records_leading_and_interleaved_redirects_on_both_data_stages() {
         let source = b"<in cat >out extra |> <filter grep >log word";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(source, Dialect::Plan9Port, true, None).unwrap();
         assert_eq!(
             &source[parsed.stages[0].left.clone()],
             b"<in cat >out extra"
@@ -368,7 +386,13 @@ mod tests {
     #[test]
     fn keeps_the_complete_passive_profile_statement() {
         let source = b"# heading\nconfig  preferences {{version: 2}}\necho   done\n";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(
+            source,
+            Dialect::Plan9Port,
+            true,
+            Some(&scan_simple_braced_profile),
+        )
+        .unwrap();
         let profile = parsed
             .slices
             .iter()
@@ -383,7 +407,7 @@ mod tests {
     #[test]
     fn records_only_the_accepted_group_and_subscript_classifications() {
         let source = b"{{echo a,b:c}}; echo $cfg(server, ports)(1 2) >out extra |> cat\n";
-        let parsed = parse_for_format(source, Dialect::Plan9Port, true).unwrap();
+        let parsed = parse_for_format(source, Dialect::Plan9Port, true, None).unwrap();
         let groups = &parsed.groups;
         assert_eq!(
             groups.iter().filter(|g| g.kind == GroupKind::Block).count(),

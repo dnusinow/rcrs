@@ -3,6 +3,7 @@ mod environment;
 mod eval;
 mod format;
 pub(crate) mod process;
+pub mod profile;
 pub mod source_format;
 pub mod syntax;
 

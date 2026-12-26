@@ -804,3 +804,129 @@ fn library_module_graph_is_acyclic_and_respects_layer_boundaries() {
         "analysis must not depend on completion or editor, found: {forbidden_analysis_targets:?}"
     );
 }
+
+fn syntax_boundary_violations(source: &str, allow_single_super: bool) -> Vec<(usize, String)> {
+    let raw = tokenize_rust(source);
+    let (tokens, _) = strip_cfg_test_items(&raw);
+    let mut violations = Vec::new();
+    let mut i = 0;
+
+    while i < tokens.len() {
+        let is_colon = matches!(
+            tokens.get(i + 1).map(|t| &t.kind),
+            Some(TokenKind::ColonColon)
+        );
+        match &tokens[i].kind {
+            TokenKind::Ident(s) if s == "crate" && is_colon => {
+                violations.push((tokens[i].line, "crate::".to_string()));
+                i += 2;
+            }
+            TokenKind::Ident(s) if s == "super" && is_colon => {
+                if !allow_single_super {
+                    violations.push((tokens[i].line, "super::".to_string()));
+                    i += 2;
+                } else if matches!(
+                    (
+                        tokens.get(i + 2).map(|t| &t.kind),
+                        tokens.get(i + 3).map(|t| &t.kind),
+                    ),
+                    (Some(TokenKind::Ident(next)), Some(TokenKind::ColonColon)) if next == "super"
+                ) {
+                    violations.push((tokens[i].line, "super::super::".to_string()));
+                    i += 4;
+                } else if matches!(
+                    tokens.get(i + 2).map(|t| &t.kind),
+                    Some(TokenKind::Punct('{'))
+                ) {
+                    let end = skip_brace_block(&tokens, i + 2);
+                    let mut j = i + 3;
+                    while j < end {
+                        let next_colon = matches!(
+                            tokens.get(j + 1).map(|t| &t.kind),
+                            Some(TokenKind::ColonColon)
+                        );
+                        match &tokens[j].kind {
+                            TokenKind::Ident(inner) if inner == "crate" && next_colon => {
+                                violations.push((tokens[j].line, "crate::".to_string()));
+                                j += 2;
+                            }
+                            TokenKind::Ident(inner) if inner == "super" && next_colon => {
+                                violations.push((tokens[j].line, "super::super::".to_string()));
+                                j += 2;
+                            }
+                            _ => j += 1,
+                        }
+                    }
+                    i = end;
+                } else {
+                    i += 2;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+
+    violations
+}
+
+#[test]
+fn syntax_boundary_scanner_detects_forbidden_crate_and_outer_super_paths() {
+    let sample = r##"
+        // crate::data::Value
+        const S: &str = "super::Error";
+        pub(crate) struct Word;
+        pub(super) fn parse() {}
+        use super::{Command, Dialect};
+        use crate::core::Dialect as OuterDialect;
+        fn helper() {
+            let _ = crate::data::Value;
+            let _ = super::Error;
+            let _ = super::super::format::function_body;
+        }
+        use super::{Error, super::Other};
+
+        #[cfg(test)]
+        mod tests {
+            use crate::data::Value;
+            use super::super::format;
+        }
+    "##;
+
+    let strict = syntax_boundary_violations(sample, false);
+    assert_eq!(
+        strict
+            .iter()
+            .map(|(_, kind)| kind.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "super::", "crate::", "crate::", "super::", "super::", "super::", "super::", "super::",
+        ]
+    );
+
+    let submodule = syntax_boundary_violations(sample, true);
+    assert_eq!(
+        submodule
+            .iter()
+            .map(|(_, kind)| kind.as_str())
+            .collect::<Vec<_>>(),
+        vec!["crate::", "crate::", "super::super::", "super::super::"]
+    );
+}
+
+#[test]
+fn syntax_module_has_no_internal_crate_dependencies() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (rel, allow_single_super) in [
+        ("src/core/syntax.rs", false),
+        ("src/core/syntax/layout.rs", true),
+    ] {
+        let path = manifest_dir.join(rel);
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        let violations = syntax_boundary_violations(&source, allow_single_super);
+        assert!(
+            violations.is_empty(),
+            "{rel} must not depend on internal crate or outer parent modules outside #[cfg(test)], found: {violations:?}"
+        );
+    }
+}
