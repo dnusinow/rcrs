@@ -17,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 APKG_DIR = REPO_ROOT / "examples" / "apkg"
 CORE_RC = APKG_DIR / "core.rc"
 PREVIEW_RC = APKG_DIR / "preview.rc"
+BROWSE_RC = APKG_DIR / "browse.rc"
 SCHEMA_PATH = APKG_DIR / "bundle.schema.json"
 STRICT_SCHEMA_PATH = APKG_DIR / "bundle.strict.schema.json"
 
@@ -1263,9 +1264,670 @@ fn apkg_test_prev_fail {{
             assert_true(proc.stderr.strip() != "", f"expected stderr diagnostic for {len(bad_args)} args")
 
 
+def test_browse(shell: str) -> None:
+    assert_true(BROWSE_RC.is_file(), f"missing {BROWSE_RC}")
+    chk = subprocess.run(
+        [shell, "--check", str(BROWSE_RC)],
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+    assert_ok(chk, "rcrs --check browse.rc")
+
+    with tempfile.TemporaryDirectory(prefix="apkg-browse-test-") as tmp:
+        tmp_path = Path(tmp)
+        store_dir = tmp_path / "store"
+        work_dir = tmp_path / "repo"
+        mock_bin = tmp_path / "mock-bin"
+        work_dir.mkdir(parents=True)
+        mock_bin.mkdir(parents=True)
+
+        marker_name = "pwned-browse"
+        marker_candidates = (
+            tmp_path / marker_name,
+            work_dir / marker_name,
+            REPO_ROOT / marker_name,
+        )
+        evil_name = f"-starts-with-dash's file $(touch {marker_name}) *.txt"
+        evil_file = work_dir / evil_name
+        evil_file.write_text("EVIL_BROWSE_CONTENT\n", encoding="utf-8")
+
+        evil_label = f"evil\tlabel\nline2\r$(touch {marker_name})"
+        evil_group = "risk\thigh\nnow"
+        evil_detail = f"detail\twith\ttabs\nand $(touch {marker_name})"
+
+        bundle = {
+            "schema_version": 1,
+            "title": "Browse Review",
+            "summary": "Check lossless round-trip and lambda hooks.",
+            "kind": "review",
+            "cwd": str(work_dir),
+            "source": "codex",
+            "script": "explore.rc",
+            "items": [
+                {
+                    "id": "1",
+                    "label": evil_label,
+                    "group": evil_group,
+                    "detail": evil_detail,
+                    "path": evil_name,
+                    "line": 1,
+                    "custom_meta": {"nested": 42},
+                },
+                {
+                    "id": "2",
+                    "label": "Middle item",
+                    "group": "mid",
+                    "detail": "Second item detail",
+                },
+                {
+                    "id": "3",
+                    "label": "Third item",
+                    "group": "low",
+                    "tags": ["a", "b"],
+                    "note_extra": "keep-me",
+                },
+            ],
+        }
+        bundle_json = tmp_path / "bundle.json"
+        bundle_json.write_text(json.dumps(bundle), encoding="utf-8")
+
+        sentinel_bundle = {
+            "schema_version": 1,
+            "title": "Sentinel Prior",
+            "summary": "Must stay intact on cancel or empty input.",
+            "kind": "generic",
+            "cwd": str(work_dir),
+            "items": [{"id": "s1", "label": "Sentinel"}],
+        }
+        sentinel_json = tmp_path / "sentinel.json"
+        sentinel_json.write_text(json.dumps(sentinel_bundle), encoding="utf-8")
+
+        empty_bundle = {
+            "schema_version": 1,
+            "title": "Empty Bundle",
+            "summary": "No items here.",
+            "kind": "generic",
+            "cwd": str(work_dir),
+            "items": [],
+        }
+        empty_json = tmp_path / "empty.json"
+        empty_json.write_text(json.dumps(empty_bundle), encoding="utf-8")
+
+        mock_fzf = mock_bin / "fzf"
+        mock_fzf.write_text(
+            """#!/usr/bin/env python3
+import json
+import os
+import shlex
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+log_path = Path(os.environ["MOCK_FZF_LOG"])
+script_path = Path(os.environ["MOCK_FZF_SCRIPT"])
+steps = json.loads(script_path.read_text(encoding="utf-8"))
+existing = []
+if log_path.exists():
+    existing = json.loads(log_path.read_text(encoding="utf-8"))
+
+idx = len(existing)
+step = steps[idx] if idx < len(steps) else {"exit": 130, "stdout": ""}
+argv = sys.argv[1:]
+stdin_text = sys.stdin.buffer.read().decode("utf-8")
+
+preview_cmd = None
+for i, arg in enumerate(argv):
+    if arg == "--preview" and i + 1 < len(argv):
+        preview_cmd = argv[i + 1]
+    elif arg.startswith("--preview="):
+        preview_cmd = arg[len("--preview="):]
+
+preview_result = None
+snap_path = None
+snap_mode = None
+if preview_cmd:
+    try:
+        tokens = shlex.split(preview_cmd)
+        if len(tokens) >= 3:
+            snap_path = tokens[2]
+            sp = Path(snap_path)
+            if sp.exists():
+                snap_mode = oct(stat.S_IMODE(sp.stat().st_mode))
+    except Exception as exc:
+        snap_mode = f"parse-error:{exc}"
+
+    run_idx = step.get("run_preview_index")
+    if run_idx is not None:
+        cmd = preview_cmd.replace("{1}", shlex.quote(str(run_idx)))
+        proc = subprocess.run(
+            ["/bin/sh", "-c", cmd],
+            capture_output=True,
+            timeout=10,
+        )
+        preview_result = {
+            "cmd": cmd,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout.decode("utf-8"),
+            "stderr": proc.stderr.decode("utf-8"),
+        }
+
+existing.append({
+    "argv": argv,
+    "stdin": stdin_text,
+    "snap_path": snap_path,
+    "snap_mode": snap_mode,
+    "preview_result": preview_result,
+})
+log_path.write_text(json.dumps(existing), encoding="utf-8")
+
+out = step.get("stdout", "")
+if out:
+    sys.stdout.write(out)
+    sys.stdout.flush()
+sys.exit(step.get("exit", 0))
+""",
+            encoding="utf-8",
+        )
+        mock_fzf.chmod(0o755)
+
+        def make_env(log_path: Path, script_path: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+            env = {
+                "RCRS_APKG_DIR": str(store_dir),
+                "RCRS_APKG_BIN": shell,
+                "RCRS_APKG_ROOT": str(APKG_DIR),
+                "PATH": f"{mock_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "MOCK_FZF_LOG": str(log_path),
+                "MOCK_FZF_SCRIPT": str(script_path),
+            }
+            if extra:
+                env.update(extra)
+            return env
+
+        def run_browse_case(
+            name: str,
+            steps: list[dict[str, object]],
+            rc_script: str,
+            *,
+            extra_env: dict[str, str] | None = None,
+            clean: bool = True,
+        ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
+            log_path = tmp_path / f"log-{name}.json"
+            script_path = tmp_path / f"steps-{name}.json"
+            script_path.write_text(json.dumps(steps), encoding="utf-8")
+            merged_env = os.environ.copy()
+            merged_env.update(make_env(log_path, script_path, extra_env))
+            cmd = [shell, "--clean"] if clean else [shell]
+            proc = subprocess.run(
+                cmd,
+                input=rc_script,
+                text=True,
+                capture_output=True,
+                cwd=str(work_dir),
+                env=merged_env,
+                timeout=20,
+            )
+            calls = json.loads(log_path.read_text(encoding="utf-8")) if log_path.exists() else []
+            return proc, calls
+
+        def assert_no_leftover_snapshots(context: str) -> None:
+            if store_dir.exists():
+                leftovers = [p.name for p in store_dir.iterdir() if p.name.startswith(".browse-")]
+                assert_eq(leftovers, [], f"{context}: leftover temp files in store_dir")
+
+        # 1. Multi-select round-trip + Review Focus #1 + snapshot 0600 + cleanup + apkg:last update
+        proc, calls = run_browse_case(
+            "multiselect",
+            [{"exit": 0, "stdout": "\n1\n3\n", "run_preview_index": "1"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+res={{apkg:browse $b}}
+:to json {{{{result: $res, last: $'apkg:last'}}}}
+""",
+        )
+        assert_ok(proc, "apkg:browse multi-select")
+        assert_eq(len(calls), 1, "multi-select fzf call count")
+        call0 = calls[0]
+        argv0 = call0["argv"]
+        assert_true("--multi" in argv0, f"expected --multi in argv: {argv0}")
+        assert_true(
+            "--delimiter" in argv0 and argv0[argv0.index("--delimiter") + 1] == "\t",
+            f"expected --delimiter \\t in argv: {argv0}",
+        )
+        assert_true(
+            "--with-nth" in argv0 and argv0[argv0.index("--with-nth") + 1] == "2..",
+            f"expected --with-nth 2.. in argv: {argv0}",
+        )
+        assert_true(
+            "--accept-nth" in argv0 and argv0[argv0.index("--accept-nth") + 1] == "1",
+            f"expected --accept-nth 1 in argv: {argv0}",
+        )
+        assert_true("--expect" in argv0, f"expected --expect in argv: {argv0}")
+        expect_val = argv0[argv0.index("--expect") + 1]
+        assert_true("ctrl-o" in expect_val.split(","), f"ctrl-o missing from --expect: {expect_val!r}")
+        assert_eq(call0["snap_mode"], "0o600", "snapshot file mode must be 0600")
+        assert_true(
+            call0["snap_path"] is not None and not Path(call0["snap_path"]).exists(),
+            f"snapshot file was not cleaned up: {call0['snap_path']}",
+        )
+        assert_no_leftover_snapshots("multiselect")
+
+        preview_arg = argv0[argv0.index("--preview") + 1]
+        assert_true("{1}" in preview_arg, f"--preview missing {{1}}: {preview_arg!r}")
+        assert_true(
+            "touch" not in preview_arg and "evil" not in preview_arg,
+            f"untrusted item text leaked into --preview: {preview_arg!r}",
+        )
+        prev_res = call0["preview_result"]
+        assert_true(prev_res is not None and prev_res["returncode"] == 0, f"preview failed: {prev_res}")
+        assert_true("EVIL_BROWSE_CONTENT" in prev_res["stdout"], f"preview missing file content: {prev_res}")
+        assert_true(evil_label in prev_res["stdout"], f"preview missing original label: {prev_res}")
+        assert_true(evil_detail in prev_res["stdout"], f"preview missing original detail: {prev_res}")
+        assert_true(
+            all(not p.exists() for p in marker_candidates),
+            "adversarial item executed $(touch pwned-browse)!",
+        )
+
+        rows = call0["stdin"].splitlines()
+        assert_eq(len(rows), 3, f"expected 3 display rows, got {rows!r}")
+        for idx, row in enumerate(rows, start=1):
+            cols = row.split("\t")
+            assert_eq(len(cols), 3, f"row {idx} must have strictly 3 tab columns: {row!r}")
+            assert_eq(cols[0], str(idx), f"row {idx} field 1 must be 1-based index")
+            assert_true("\r" not in row and "\n" not in row, f"row {idx} contains CR/LF: {row!r}")
+
+        payload = json.loads(proc.stdout)
+        res_bundle = payload["result"]
+        last_bundle = payload["last"]
+        assert_eq(res_bundle, last_bundle, "apkg:last must equal filtered bundle")
+        for key in ("schema_version", "title", "summary", "kind", "cwd", "source", "script"):
+            assert_eq(res_bundle[key], bundle[key], f"filtered bundle kept {key}")
+        assert_eq(
+            res_bundle["items"],
+            [bundle["items"][0], bundle["items"][2]],
+            "filtered items must match exact original intact dicts 1 and 3",
+        )
+
+        # 2. --single omits --multi
+        proc, calls = run_browse_case(
+            "single",
+            [{"exit": 0, "stdout": "\n2\n"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse --single $b |> :to json
+""",
+        )
+        assert_ok(proc, "apkg:browse --single")
+        assert_true("--multi" not in calls[0]["argv"], f"--single must omit --multi: {calls[0]['argv']}")
+        assert_eq(json.loads(proc.stdout)["items"], [bundle["items"][1]], "--single returned item 2")
+        assert_no_leftover_snapshots("single")
+
+        # 3. Custom --label, --group, --preview lexical closure, and --actions parent-shell lambda loop
+        proc, calls = run_browse_case(
+            "hooks",
+            [
+                {"exit": 0, "stdout": "ctrl-x\n2\n", "run_preview_index": "1"},
+                {"exit": 0, "stdout": "ctrl-y\n3\n"},
+                {"exit": 0, "stdout": "\n1\n"},
+            ],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+outer_tag='CAP99'
+seen_ref=()
+fn rec_action {{
+    _it=$1 _bun=$2 {{
+        _lbl={{:get label $_it}}
+        _title={{:get title $_bun}}
+        seen_ref=($seen_ref $_lbl^'|'^$_title)
+    }}
+}}
+act_ref={{:ref rec_action}}
+act_lam=lam{{ printf 'LAM_ACTION:%s:%s:%s\\n' $outer_tag **{{:get id $1}} **{{:get title $2}} }}
+acts={{{{'ctrl-x': $act_lam, 'ctrl-y': $act_ref}}}}
+res={{apkg:browse --label lam{{ yield 'LBL:'^$outer_tag^':'^**{{:get id $1}} }} --group lam{{ yield 'GRP:'^$outer_tag^':'^**{{:get group '' $1}} }} --preview lam{{ yield 'PREV:'^$outer_tag^':'^**{{:get id $1}} }} --actions $acts $b}}
+printf 'SEEN=%s\\n' $seen_ref
+:to json $res
+""",
+        )
+        assert_ok(proc, "apkg:browse custom hooks and --actions loop")
+        assert_eq(len(calls), 3, "expected 3 fzf loop iterations (ctrl-x, ctrl-y, Enter)")
+        expect_hooks = calls[0]["argv"][calls[0]["argv"].index("--expect") + 1].split(",")
+        for k in ("ctrl-o", "ctrl-x", "ctrl-y"):
+            assert_true(k in expect_hooks, f"missing key {k!r} in --expect: {expect_hooks}")
+        hook_rows = calls[0]["stdin"].splitlines()
+        assert_eq(hook_rows[1], "2\tGRP:CAP99:mid\tLBL:CAP99:2", "custom --group/--label row 2")
+        assert_true(
+            calls[0]["preview_result"] is not None
+            and calls[0]["preview_result"]["returncode"] == 0
+            and calls[0]["preview_result"]["stdout"] == "PREV:CAP99:1",
+            f"lexical closure --preview did not reach preview.rc: {calls[0]['preview_result']}",
+        )
+        assert_true(
+            "LAM_ACTION:CAP99:2:Browse Review" in proc.stdout,
+            f"lexical closure --actions lambda did not run with item & bundle: {proc.stdout!r}",
+        )
+        assert_true(
+            "SEEN=Third item|Browse Review" in proc.stdout,
+            f":ref action did not mutate parent shell state: {proc.stdout!r}",
+        )
+        json_tail = proc.stdout[proc.stdout.index("{"):]
+        assert_eq(json.loads(json_tail)["items"], [bundle["items"][0]], "final Enter yielded item 1")
+        assert_no_leftover_snapshots("hooks")
+
+        # 3b. --actions returning 'exit' exits loop immediately without updating apkg:last
+        proc, calls = run_browse_case(
+            "action-exit",
+            [{"exit": 0, "stdout": "ctrl-q\n2\n"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{ last={{:read json {rc_quote(str(sentinel_json))}}} }}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse --actions {{{{'ctrl-q': lam{{ echo 'QUIT_ACTION'; yield 'exit' }}}}}} $b |> apkg:each lam{{ echo 'DOWNSTREAM_RAN' }}
+_rc=$status
+printf 'RC=%s\\n' $_rc
+printf 'LAST=%s\\n' **{{:get title $'apkg:last'}}
+""",
+        )
+        assert_ok(proc, "action-exit harness")
+        assert_eq(len(calls), 1, "action returning 'exit' must stop loop")
+        assert_true("QUIT_ACTION" in proc.stdout, f"quit action did not run: {proc.stdout!r}")
+        assert_true("DOWNSTREAM_RAN" not in proc.stdout, f"downstream ran after action exit: {proc.stdout!r}")
+        assert_true("RC=1" in proc.stdout, f"expected nonzero RC after action exit: {proc.stdout!r}")
+        assert_true("LAST=Sentinel Prior" in proc.stdout, f"apkg:last mutated on action exit: {proc.stdout!r}")
+        assert_no_leftover_snapshots("action-exit")
+
+        # 3c. --preview stdout-printing lambda and named-function string pass-through
+        proc, calls = run_browse_case(
+            "preview-stdout-lam",
+            [{"exit": 0, "stdout": "\n1\n", "run_preview_index": "1"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+tag='STD9'
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse --preview lam{{ printf 'STDOUT_PREV:%s:%s\\n' $tag **{{:get id $1}} }} $b |> :get items |> :count |> :to json
+""",
+        )
+        assert_ok(proc, "apkg:browse stdout-printing --preview lambda")
+        assert_eq(
+            calls[0]["preview_result"]["stdout"],
+            "STDOUT_PREV:STD9:1\n",
+            "stdout-printing preview lambda captured in snapshot",
+        )
+        assert_no_leftover_snapshots("preview-stdout-lam")
+
+        proc, calls = run_browse_case(
+            "preview-named-fn",
+            [{"exit": 0, "stdout": "\n2\n", "run_preview_index": "2"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+fn apkg_browse_named_prev {{
+    printf 'NAMED_PREV:%s\\n' **{{:get label $1}}
+}}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse --preview apkg_browse_named_prev $b |> :get items |> :count |> :to json
+""",
+            clean=False,
+        )
+        assert_ok(proc, "apkg:browse named-fn --preview")
+        assert_eq(
+            calls[0]["preview_result"]["stdout"],
+            "NAMED_PREV:Middle item\n",
+            "named-function --preview forwarded to preview.rc",
+        )
+        assert_no_leftover_snapshots("preview-named-fn")
+
+        # 4. ctrl-o without apkg:jump warns and stays in loop; with apkg:jump invokes it with 1-item bundle + cwd
+        proc, calls = run_browse_case(
+            "ctrl-o-missing",
+            [
+                {"exit": 0, "stdout": "ctrl-o\n2\n"},
+                {"exit": 0, "stdout": "\n1\n"},
+            ],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse $b |> :get items |> :count |> :to json
+""",
+        )
+        assert_ok(proc, "ctrl-o without apkg:jump")
+        assert_eq(len(calls), 2, "ctrl-o without apkg:jump must stay in loop")
+        assert_true("apkg:jump" in proc.stderr, f"expected apkg:jump stderr note: {proc.stderr!r}")
+        assert_eq(json.loads(proc.stdout), 1, "ctrl-o-missing final item count")
+
+        proc, calls = run_browse_case(
+            "ctrl-o-present",
+            [
+                {"exit": 0, "stdout": "ctrl-o\n2\n"},
+                {"exit": 0, "stdout": "\n1\n"},
+            ],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{
+    fn jump {{
+        printf 'JUMPED:%s:%s\\n' **{{:get cwd $1}} **{{:get {{{{items, 1, id}}}} $1}}
+    }}
+}}
+b={{:read json {rc_quote(str(bundle_json))}}}
+_discard={{apkg:browse $b}}
+""",
+        )
+        assert_ok(proc, "ctrl-o with apkg:jump")
+        assert_eq(len(calls), 2, "ctrl-o with apkg:jump must stay in loop")
+        assert_true(
+            f"JUMPED:{work_dir}:2" in proc.stdout,
+            f"ctrl-o did not invoke apkg:jump with 1-item bundle preserving cwd: {proc.stdout!r}",
+        )
+
+        # 5. Review Focus #4: cancel (130) short-circuits pipeline, leaves apkg:last intact, cleans snapshot
+        proc, calls = run_browse_case(
+            "cancel",
+            [{"exit": 130, "stdout": ""}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{ last={{:read json {rc_quote(str(sentinel_json))}}} }}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse $b |> apkg:each lam{{ echo 'RAN' }}
+_rc=$status
+printf 'RC=%s\\n' $_rc
+printf 'LAST=%s\\n' **{{:get title $'apkg:last'}}
+""",
+        )
+        assert_ok(proc, "cancel harness")
+        assert_eq(len(calls), 1, "cancel fzf call count")
+        assert_true("RC=1" in proc.stdout, f"expected browse cancel status 1, got: {proc.stdout!r}")
+        assert_true("RAN" not in proc.stdout, f"downstream stage ran after cancel: {proc.stdout!r}")
+        assert_true("LAST=Sentinel Prior" in proc.stdout, f"apkg:last changed on cancel: {proc.stdout!r}")
+        assert_true(
+            calls[0]["snap_path"] is not None and not Path(calls[0]["snap_path"]).exists(),
+            f"snapshot file leaked after cancel: {calls[0]['snap_path']}",
+        )
+        assert_no_leftover_snapshots("cancel")
+
+        # 6. Review Focus #4: empty items short-circuits before launching fzf, leaves apkg:last intact
+        proc, calls = run_browse_case(
+            "empty",
+            [{"exit": 0, "stdout": "\n1\n"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{ last={{:read json {rc_quote(str(sentinel_json))}}} }}
+b={{:read json {rc_quote(str(empty_json))}}}
+apkg:browse $b |> apkg:each lam{{ echo 'RAN' }}
+_rc=$status
+printf 'RC=%s\\n' $_rc
+printf 'LAST=%s\\n' **{{:get title $'apkg:last'}}
+""",
+        )
+        assert_ok(proc, "empty harness")
+        assert_eq(len(calls), 0, "empty bundle must not launch fzf")
+        assert_true("RC=1" in proc.stdout, f"expected empty browse status 1, got: {proc.stdout!r}")
+        assert_true("RAN" not in proc.stdout, f"downstream stage ran on empty bundle: {proc.stdout!r}")
+        assert_true("LAST=Sentinel Prior" in proc.stdout, f"apkg:last changed on empty bundle: {proc.stdout!r}")
+        assert_no_leftover_snapshots("empty")
+
+        # 7. Bare vector auto-wraps into valid bundle
+        proc, calls = run_browse_case(
+            "bare-vector",
+            [{"exit": 0, "stdout": "\n1\n"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+v={{{{ {{{{path: 'alpha.rc'}}}}, {{{{path: 'beta.rc'}}}} }}}}
+apkg:browse $v |> :to json
+""",
+        )
+        assert_ok(proc, "apkg:browse bare vector")
+        wrapped = json.loads(proc.stdout)
+        assert_eq(wrapped["schema_version"], 1, "bare vector wrapped schema_version")
+        assert_eq(wrapped["kind"], "generic", "bare vector wrapped kind")
+        assert_eq(len(wrapped["items"]), 1, "bare vector picked 1 item")
+        assert_eq(wrapped["items"][0]["path"], "alpha.rc", "bare vector item 1 kept")
+
+        # 8. Preview quoting with spaces & apostrophes in RCRS_APKG_ROOT
+        quoted_root = tmp_path / "root with 'quote'"
+        quoted_root.mkdir()
+        shutil.copy2(CORE_RC, quoted_root / "core.rc")
+        shutil.copy2(PREVIEW_RC, quoted_root / "preview.rc")
+        shutil.copy2(BROWSE_RC, quoted_root / "browse.rc")
+        proc, calls = run_browse_case(
+            "quoted-root",
+            [{"exit": 0, "stdout": "\n2\n", "run_preview_index": "2"}],
+            f"""
+. {rc_quote(str(quoted_root / 'core.rc'))}
+. {rc_quote(str(quoted_root / 'browse.rc'))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse $b |> :get items |> :count |> :to json
+""",
+            extra_env={"RCRS_APKG_ROOT": str(quoted_root)},
+        )
+        assert_ok(proc, "apkg:browse quoted RCRS_APKG_ROOT")
+        assert_eq(calls[0]["preview_result"]["returncode"], 0, f"quoted preview failed: {calls[0]['preview_result']}")
+        assert_true("Middle item" in calls[0]["preview_result"]["stdout"], "quoted preview rendered item 2")
+
+        # 9. apkg:open and apkg:open --jump (accept and cancel)
+        proc, calls = run_browse_case(
+            "open",
+            [{"exit": 0, "stdout": "\n1\n"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+_saved={{apkg:save 'browse-review' $b}}
+apkg:open latest |> :to json
+""",
+        )
+        assert_ok(proc, "apkg:open latest")
+        assert_true("Browse Review" in proc.stderr, f"apkg:open missing summary stderr: {proc.stderr!r}")
+        assert_eq(json.loads(proc.stdout)["items"], [bundle["items"][0]], "apkg:open yielded selected item 1")
+
+        proc, calls = run_browse_case(
+            "open-jump",
+            [{"exit": 0, "stdout": "\n3\n"}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{
+    fn jump {{
+        printf 'OPEN_JUMPED:%s\\n' **{{:get {{{{items, 1, id}}}} $1}}
+    }}
+}}
+apkg:open --jump latest
+""",
+        )
+        assert_ok(proc, "apkg:open --jump latest")
+        assert_true("OPEN_JUMPED:3" in proc.stdout, f"apkg:open --jump did not pass selected item: {proc.stdout!r}")
+
+        proc, calls = run_browse_case(
+            "open-jump-cancel",
+            [{"exit": 130, "stdout": ""}],
+            f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{
+    fn jump {{
+        echo 'JUMP_SHOULD_NOT_RUN'
+    }}
+}}
+apkg:open --jump latest
+printf 'RC=%s\\n' $status
+""",
+        )
+        assert_ok(proc, "apkg:open --jump cancel harness")
+        assert_true("JUMP_SHOULD_NOT_RUN" not in proc.stdout, "apkg:open --jump ran after cancel")
+        assert_true("RC=1" in proc.stdout, f"apkg:open --jump cancel status not 1: {proc.stdout!r}")
+
+        # 10. Invalid flags, bad hook types, and malformed fzf index output
+        for label, bad_cmd in (
+            ("unknown-flag", "apkg:browse --bogus $b"),
+            ("bad-label", "apkg:browse --label 'not-a-fn' $b"),
+            ("bad-actions", "apkg:browse --actions {{{{'ctrl-x': 'not-a-fn'}}}} $b"),
+        ):
+            proc, _ = run_browse_case(
+                label,
+                [{"exit": 0, "stdout": "\n1\n"}],
+                f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+b={{:read json {rc_quote(str(bundle_json))}}}
+{bad_cmd}
+""",
+            )
+            assert_fail(proc, f"apkg:browse rejects {label}")
+
+        for label, bad_out in (("oob-index", "\n99\n"), ("alpha-index", "\nabc\n")):
+            proc, calls = run_browse_case(
+                label,
+                [{"exit": 0, "stdout": bad_out}],
+                f"""
+. {rc_quote(str(CORE_RC))}
+. {rc_quote(str(BROWSE_RC))}
+namespace apkg {{ last={{:read json {rc_quote(str(sentinel_json))}}} }}
+b={{:read json {rc_quote(str(bundle_json))}}}
+apkg:browse $b
+_rc=$status
+printf 'RC=%s\\n' $_rc
+printf 'LAST=%s\\n' **{{:get title $'apkg:last'}}
+""",
+            )
+            assert_ok(proc, f"bad fzf output harness {label}")
+            assert_true("RC=1" in proc.stdout, f"{label} expected RC=1: {proc.stdout!r}")
+            assert_true("LAST=Sentinel Prior" in proc.stdout, f"{label} mutated apkg:last: {proc.stdout!r}")
+            assert_no_leftover_snapshots(label)
+
+        # apkg:list must never see hidden snapshot files
+        proc, _ = run_browse_case(
+            "list-clean",
+            [],
+            f"""
+. {rc_quote(str(CORE_RC))}
+apkg:list --all |> :to json
+""",
+        )
+        assert_ok(proc, "apkg:list after browse tests")
+        listed_paths = [row["path"] for row in json.loads(proc.stdout)]
+        assert_true(
+            all(".browse-" not in p for p in listed_paths),
+            f"apkg:list leaked browse temp file: {listed_paths}",
+        )
+
+
 TESTS = {
     "core": test_core,
     "preview": test_preview,
+    "browse": test_browse,
 }
 
 

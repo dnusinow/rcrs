@@ -1,0 +1,544 @@
+# Interactive fzf-backed browser and open helper for apkg.
+# Expects examples/apkg/core.rc to be sourced first.
+
+namespace apkg {
+    fn _browse_sh_quote {
+        _raw=$1 _qout=() {
+            if (~ $_raw *^$nul^*) {
+                echo 'apkg: refusing path or command argument containing NUL byte' >[1=2]
+                return 1
+            }
+            _qout=``''{
+                env 'APKG_S='^$_raw awk 'BEGIN {
+                    s = ENVIRON["APKG_S"]
+                    gsub(/\047/, "\047\\\047\047", s)
+                    printf "\047%s\047", s
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_qout 1) {
+                echo 'apkg: failed to shell-quote argument' >[1=2]
+                return 1
+            }
+            yield $_qout
+        }
+    }
+
+    fn _browse_sanitize_field {
+        _raw=$1 _sout=() {
+            if (~ $_raw '') {
+                yield ''
+            }
+            if (~ $_raw *^$nul^*) {
+                yield '(invalid NUL)'
+            }
+            _sout=``''{
+                env 'APKG_S='^$_raw awk 'BEGIN {
+                    s = ENVIRON["APKG_S"]
+                    sub(/[\r\n]+$/, "", s)
+                    gsub(/[\t\r\n]+/, " ", s)
+                    printf "%s", s
+                }'
+            }
+            if (! ~ $bqstatus '') {
+                yield ''
+            } else if (~ $#_sout 0) {
+                yield ''
+            } else {
+                yield $_sout
+            }
+        }
+    }
+
+    fn _browse_idx_in_range {
+        _idx=$1 _count=$2 {
+            env 'APKG_IDX='^$_idx 'APKG_COUNT='^$_count awk 'BEGIN {
+                idx = ENVIRON["APKG_IDX"]
+                cnt = ENVIRON["APKG_COUNT"]
+                if (idx !~ /^[1-9][0-9]*$/) exit 1
+                if (cnt !~ /^[0-9]+$/) exit 1
+                if (length(idx) < length(cnt)) exit 0
+                if (length(idx) > length(cnt)) exit 1
+                if (idx <= cnt) exit 0
+                exit 1
+            }'
+        }
+    }
+
+    fn _browse_check_action_key {
+        _key=$1 {
+            if (~ $_key '' || ~ $_key *^$nul^*) {
+                return 1
+            }
+            env 'APKG_K='^$_key awk 'BEGIN {
+                k = ENVIRON["APKG_K"]
+                if (k == "" || k ~ /[, \t\r\n]/) exit 1
+                exit 0
+            }'
+        }
+    }
+
+    fn _browse_mktemp {
+        _dir=$1 _tag=$2 _mp=() _msp=() {
+            _mp=``($nl){mktemp -- $_dir^'/.'^$_tag^'-'^$pid^'-XXXXXX'}
+            if (! ~ $bqstatus '' || ! ~ $#_mp 1 || ~ $_mp '') {
+                echo 'apkg: failed to create private temporary file in '^$_dir >[1=2]
+                return 1
+            }
+            _msp={_safe_path $_mp}
+            if (! test -f $_msp) {
+                echo 'apkg: temporary file missing after mktemp: '^$_mp >[1=2]
+                return 1
+            }
+            yield $_mp
+        }
+    }
+
+    fn _browse_cleanup {
+        _cp=() {
+            for (_cp in $*) {
+                if (! ~ $_cp '') {
+                    rm -f -- $_cp >[2]/dev/null
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _browse_call_text_hook {
+        _fn=$1 _item=$2 _cap_out=$3 _cap_err=$4 _label=$5 _val=() _s='' _err=() _txt=() {
+            printf '' > $_cap_out || return 1
+            printf '' > $_cap_err || return 1
+            { _val={$_fn $_item > $_cap_out} } >[2] $_cap_err
+            _s=$status
+            if (~ $_s '' && ~ $#_val 1) {
+                if (~ **{:string? $_val} true) {
+                    yield $_val
+                } else if (~ **{:null? $_val} true) {
+                    yield ''
+                } else if (~ **{:dict? $_val} true || ~ **{:vector? $_val} true) {
+                    :encode json $_val
+                } else {
+                    :to-string $_val
+                }
+            } else {
+                _err=``''{cat $_cap_err}
+                if (~ $_err *'command returned no structured value'*) {
+                    _txt=``''{cat $_cap_out}
+                    if (~ $#_txt 0) {
+                        yield ''
+                    } else {
+                        yield $_txt
+                    }
+                } else {
+                    printf 'apkg: %s callable failed\n' $_label >[1=2]
+                    if (! ~ $#_err 0) {
+                        printf '%s' $_err >[1=2]
+                    }
+                    return 1
+                }
+            }
+        }
+    }
+
+    fn _browse_invoke_action {
+        _act_fn=$1 _item=$2 _bundle=$3 _cap_err=$4 _act_res=() _s='' {
+            printf '' > $_cap_err || {
+                yield 'continue'
+            }
+            { _act_res={$_act_fn $_item $_bundle} } >[2] $_cap_err
+            _s=$status
+            awk '$0 != "rcrs: command returned no structured value" { print }' < $_cap_err >[1=2]
+            if (~ $_s '' && ~ $#_act_res 1) {
+                if (~ **{:string? $_act_res} true && ~ $_act_res 'exit' 'quit') {
+                    yield 'exit'
+                }
+            }
+            yield 'continue'
+        }
+    }
+
+    fn _browse_expect_list {
+        _acts=$1 _eout='ctrl-o' _ekeys=() _ek=() {
+            _ekeys={:keys $_acts}
+            for (_ek in *{$_ekeys}) {
+                if (! ~ $_ek 'ctrl-o') {
+                    _eout=$_eout^','^$_ek
+                }
+            }
+            yield $_eout
+        }
+    }
+
+    fn _browse_opt_str_field {
+        _item=$1 _key=$2 _ov=() {
+            if (~ **{:has? $_key $_item} true) {
+                _ov={:get $_key $_item}
+                if (~ **{:string? $_ov} true) {
+                    yield $_ov
+                }
+            }
+            yield ''
+        }
+    }
+
+    fn browse {
+        if (! whatis 'apkg:ensure-bundle' >/dev/null >[2]/dev/null || ! whatis 'apkg:store-dir' >/dev/null >[2]/dev/null) {
+            echo 'apkg: core.rc must be sourced before browse.rc' >[1=2]
+            return 1
+        }
+
+        _br_single=no _br_has_label=no _br_label_fn=() _br_has_group=no _br_group_fn=() _br_preview_mode='default' _br_preview_fn=() _br_preview_fn_name='' _br_actions={{:}} _br_raw_args=() _br_end_opts=no _br_expect_opt='' _br_arg=() _br_act_keys=() _br_ak=() _br_av=() _br_raw=() _br_bundle=() _br_items=() _br_count=() _br_count_s='' _br_preview_rc='' _br_safe_prc='' _br_dir='' _br_snap='' _br_rows='' _br_fzf_out='' _br_cap_out='' _br_cap_err='' _br_previews={{:}} _br_warned_cap=no _br_i='1' _br_item=() _br_raw_grp='' _br_raw_lbl='' _br_grp='' _br_lbl='' _br_ptxt='' _br_snap_doc=() _br_bcwd=() _br_bin='' _br_q_bin='' _br_q_prc='' _br_q_snap='' _br_preview_cmd='' _br_q_pfn='' _br_expect_str='' _br_fzf_args=() _br_fstatus='' _br_key=() _br_sel_indices=() _br_selected=() _br_sidx='' _br_idx_num=() _br_orig_item=() _br_filtered=() _br_hidx='' _br_hnum=() _br_hitem=() _br_act_fn=() _br_act_sig='' _br_one_bundle=() {
+            for (_br_arg in $*) {
+                if (! ~ $_br_expect_opt '') {
+                    if (~ $_br_expect_opt 'label') {
+                        if (! ~ **{:function? $_br_arg} true) {
+                            echo 'apkg: --label expects a callable function' >[1=2]
+                            return 1
+                        }
+                        _br_has_label=yes
+                        _br_label_fn=$_br_arg
+                    } else if (~ $_br_expect_opt 'group') {
+                        if (! ~ **{:function? $_br_arg} true) {
+                            echo 'apkg: --group expects a callable function' >[1=2]
+                            return 1
+                        }
+                        _br_has_group=yes
+                        _br_group_fn=$_br_arg
+                    } else if (~ $_br_expect_opt 'preview') {
+                        if (~ **{:function? $_br_arg} true) {
+                            _br_preview_mode='closure'
+                            _br_preview_fn=$_br_arg
+                        } else if (~ **{:string? $_br_arg} true && ! ~ $_br_arg '') {
+                            _br_preview_mode='named'
+                            _br_preview_fn_name=$_br_arg
+                        } else {
+                            echo 'apkg: --preview expects a callable function or non-empty function name' >[1=2]
+                            return 1
+                        }
+                    } else if (~ $_br_expect_opt 'actions') {
+                        if (! ~ **{:dict? $_br_arg} true) {
+                            echo 'apkg: --actions expects a dictionary mapping keys to functions' >[1=2]
+                            return 1
+                        }
+                        _br_act_keys={:keys $_br_arg}
+                        for (_br_ak in *{$_br_act_keys}) {
+                            _browse_check_action_key $_br_ak || {
+                                echo 'apkg: invalid --actions key: '^$_br_ak >[1=2]
+                                return 1
+                            }
+                            _br_av={:get $_br_ak $_br_arg}
+                            if (! ~ **{:function? $_br_av} true) {
+                                echo 'apkg: --actions value for "'^$_br_ak^'" must be a function' >[1=2]
+                                return 1
+                            }
+                        }
+                        _br_actions=$_br_arg
+                    }
+                    _br_expect_opt=''
+                    continue
+                }
+
+                if (~ $_br_end_opts no && ~ **{:string? $_br_arg} true) {
+                    if (~ $_br_arg '--') {
+                        _br_end_opts=yes
+                        continue
+                    } else if (~ $_br_arg '--single') {
+                        _br_single=yes
+                        continue
+                    } else if (~ $_br_arg '--label') {
+                        _br_expect_opt='label'
+                        continue
+                    } else if (~ $_br_arg '--group') {
+                        _br_expect_opt='group'
+                        continue
+                    } else if (~ $_br_arg '--preview') {
+                        _br_expect_opt='preview'
+                        continue
+                    } else if (~ $_br_arg '--actions') {
+                        _br_expect_opt='actions'
+                        continue
+                    } else if (~ $_br_arg --*) {
+                        echo 'apkg: unknown browse option: '^$_br_arg >[1=2]
+                        echo 'usage: apkg:browse [--single] [--label FN] [--group FN] [--preview FN] [--actions DICT] [BUNDLE]' >[1=2]
+                        return 1
+                    }
+                }
+                _br_raw_args=($_br_raw_args $_br_arg)
+            }
+
+            if (! ~ $_br_expect_opt '') {
+                echo 'apkg: missing value for --'^$_br_expect_opt >[1=2]
+                return 1
+            }
+
+            if (~ $#_br_raw_args 0) {
+                _br_raw=$last
+            } else if (~ $#_br_raw_args 1) {
+                _br_raw=$_br_raw_args(1)
+            } else {
+                echo 'usage: apkg:browse [--single] [--label FN] [--group FN] [--preview FN] [--actions DICT] [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _br_bundle={ensure-bundle $_br_raw} || return 1
+            _br_items={:get items $_br_bundle}
+            _br_count={:count $_br_items}
+            _br_count_s={:to-string $_br_count}
+            if (~ $_br_count_s '0') {
+                echo 'apkg: browse received empty bundle (0 items)' >[1=2]
+                return 1
+            }
+
+            if (! ~ $#root 1 || ~ $root '') {
+                echo 'apkg: apkg:root is not set; source core.rc first' >[1=2]
+                return 1
+            }
+            _br_preview_rc=$root^'/preview.rc'
+            _br_safe_prc={_safe_path $_br_preview_rc}
+            if (! test -f $_br_safe_prc) {
+                echo 'apkg: preview helper not found: '^$_br_preview_rc >[1=2]
+                return 1
+            }
+
+            _br_dir={store-dir} || return 1
+            _br_snap={_browse_mktemp $_br_dir 'browse-snapshot'} || return 1
+            _br_rows={_browse_mktemp $_br_dir 'browse-rows'} || {
+                _browse_cleanup $_br_snap
+                return 1
+            }
+            _br_fzf_out={_browse_mktemp $_br_dir 'browse-out'} || {
+                _browse_cleanup $_br_snap $_br_rows
+                return 1
+            }
+            _br_cap_out={_browse_mktemp $_br_dir 'browse-cap-out'} || {
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out
+                return 1
+            }
+            _br_cap_err={_browse_mktemp $_br_dir 'browse-cap-err'} || {
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out
+                return 1
+            }
+
+            for (_br_item in *{$_br_items}) {
+                _br_raw_grp=''
+                if (~ $_br_has_group yes) {
+                    _br_raw_grp={_browse_call_text_hook $_br_group_fn $_br_item $_br_cap_out $_br_cap_err '--group'} || {
+                        _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                } else {
+                    _br_raw_grp={_browse_opt_str_field $_br_item group}
+                }
+
+                _br_raw_lbl=''
+                if (~ $_br_has_label yes) {
+                    _br_raw_lbl={_browse_call_text_hook $_br_label_fn $_br_item $_br_cap_out $_br_cap_err '--label'} || {
+                        _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                } else {
+                    _br_raw_lbl={_browse_opt_str_field $_br_item label}
+                }
+
+                _br_grp={_browse_sanitize_field $_br_raw_grp}
+                _br_lbl={_browse_sanitize_field $_br_raw_lbl}
+                printf '%s\t%s\t%s\n' $_br_i $_br_grp $_br_lbl >> $_br_rows || {
+                    _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                    echo 'apkg: failed to write picker rows' >[1=2]
+                    return 1
+                }
+
+                if (~ $_br_preview_mode 'closure') {
+                    if (_browse_idx_in_range $_br_i '200') {
+                        _br_ptxt={_browse_call_text_hook $_br_preview_fn $_br_item $_br_cap_out $_br_cap_err '--preview'} || {
+                            _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                            return 1
+                        }
+                        _br_previews={:assoc $_br_i $_br_ptxt $_br_previews}
+                    } else if (~ $_br_warned_cap no) {
+                        printf 'apkg: --preview callable precomputed first 200 of %s items; using default preview for remaining items\n' $_br_count_s >[1=2]
+                        _br_warned_cap=yes
+                    }
+                }
+
+                _br_i={_inc_str $_br_i}
+            }
+
+            _br_snap_doc={{items: $_br_items}}
+            if (~ **{:has? cwd $_br_bundle} true) {
+                _br_bcwd={:get cwd $_br_bundle}
+                if (~ **{:string? $_br_bcwd} true && ! ~ $_br_bcwd '') {
+                    _br_snap_doc={:assoc cwd $_br_bcwd $_br_snap_doc}
+                }
+            }
+            if (~ $_br_preview_mode 'closure') {
+                _br_snap_doc={:assoc previews $_br_previews $_br_snap_doc}
+            }
+            :to json $_br_snap_doc > $_br_snap || {
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                echo 'apkg: failed to write browse snapshot' >[1=2]
+                return 1
+            }
+
+            _br_bin={_rcrs_bin}
+            _br_q_bin={_browse_sh_quote $_br_bin} || {
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                return 1
+            }
+            _br_q_prc={_browse_sh_quote $_br_preview_rc} || {
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                return 1
+            }
+            _br_q_snap={_browse_sh_quote $_br_snap} || {
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                return 1
+            }
+            _br_preview_cmd=$_br_q_bin^' '^$_br_q_prc^' '^$_br_q_snap^' {1}'
+            if (~ $_br_preview_mode 'named') {
+                _br_q_pfn={_browse_sh_quote $_br_preview_fn_name} || {
+                    _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                    return 1
+                }
+                _br_preview_cmd=$_br_preview_cmd^' '^$_br_q_pfn
+            }
+
+            _br_expect_str={_browse_expect_list $_br_actions}
+            _br_fzf_args=('--delimiter' $tab '--with-nth' '2..' '--accept-nth' '1' '--preview' $_br_preview_cmd '--expect' $_br_expect_str)
+            if (~ $_br_single no) {
+                _br_fzf_args=('--multi' $_br_fzf_args)
+            }
+
+            while (true) {
+                fzf $_br_fzf_args < $_br_rows > $_br_fzf_out
+                _br_fstatus=$status
+                if (! ~ $_br_fstatus '') {
+                    _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                    return 1
+                }
+
+                _br_key=``''{awk 'NR==1 { sub(/\r$/, ""); printf "%s", $0; exit }' < $_br_fzf_out}
+                if (~ $#_br_key 0) {
+                    _br_key=''
+                }
+
+                awk 'NR>1 { sub(/\r$/, ""); if ($0 !~ /^[1-9][0-9]*$/) exit 1 }' < $_br_fzf_out || {
+                    echo 'apkg: browse received invalid index from fzf' >[1=2]
+                    _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                    return 1
+                }
+                _br_sel_indices=``($nl){awk 'NR>1 { sub(/\r$/, ""); print }' < $_br_fzf_out}
+
+                if (~ $_br_key '') {
+                    if (~ $#_br_sel_indices 0) {
+                        _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                    _br_selected={{}}
+                    for (_br_sidx in $_br_sel_indices) {
+                        _browse_idx_in_range $_br_sidx $_br_count_s || {
+                            echo 'apkg: browse received out-of-range index from fzf: '^$_br_sidx >[1=2]
+                            _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                            return 1
+                        }
+                        _br_idx_num={:to-number $_br_sidx}
+                        _br_orig_item={:get $_br_idx_num $_br_items}
+                        _br_selected={:conj $_br_orig_item $_br_selected}
+                    }
+                    _br_filtered={:assoc items $_br_selected $_br_bundle}
+                    _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                    last=$_br_filtered
+                    yield $_br_filtered
+                }
+
+                if (~ **{:has? $_br_key $_br_actions} true) {
+                    if (~ $#_br_sel_indices 0) {
+                        continue
+                    }
+                    _br_hidx=$_br_sel_indices(1)
+                    _browse_idx_in_range $_br_hidx $_br_count_s || {
+                        echo 'apkg: browse received out-of-range index from fzf: '^$_br_hidx >[1=2]
+                        _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                    _br_hnum={:to-number $_br_hidx}
+                    _br_hitem={:get $_br_hnum $_br_items}
+                    _br_act_fn={:get $_br_key $_br_actions}
+                    _br_act_sig={_browse_invoke_action $_br_act_fn $_br_hitem $_br_bundle $_br_cap_err}
+                    if (~ $_br_act_sig 'exit') {
+                        _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                    continue
+                }
+
+                if (~ $_br_key 'ctrl-o') {
+                    if (~ $#_br_sel_indices 0) {
+                        continue
+                    }
+                    _br_hidx=$_br_sel_indices(1)
+                    _browse_idx_in_range $_br_hidx $_br_count_s || {
+                        echo 'apkg: browse received out-of-range index from fzf: '^$_br_hidx >[1=2]
+                        _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                    _br_hnum={:to-number $_br_hidx}
+                    _br_hitem={:get $_br_hnum $_br_items}
+                    _br_one_bundle={:assoc items {{ $_br_hitem }} $_br_bundle}
+                    if (whatis 'apkg:jump' >/dev/null >[2]/dev/null) {
+                        apkg:jump $_br_one_bundle || true
+                    } else {
+                        echo 'apkg: ctrl-o requires apkg:jump (source examples/apkg/endpoints.rc)' >[1=2]
+                    }
+                    continue
+                }
+
+                echo 'apkg: browse received unexpected key from fzf: '^$_br_key >[1=2]
+                _browse_cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                return 1
+            }
+        }
+    }
+
+    fn open {
+        if (! whatis 'apkg:load' >/dev/null >[2]/dev/null || ! whatis 'apkg:summary' >/dev/null >[2]/dev/null) {
+            echo 'apkg: core.rc must be sourced before browse.rc' >[1=2]
+            return 1
+        }
+
+        _op_do_jump=no _op_target=() _op_end_opts=no _op_arg=() {
+            for (_op_arg in $*) {
+                if (~ $_op_end_opts no) {
+                    if (~ $_op_arg '--') {
+                        _op_end_opts=yes
+                        continue
+                    } else if (~ $_op_arg '--jump') {
+                        _op_do_jump=yes
+                        continue
+                    } else if (~ $_op_arg --*) {
+                        echo 'usage: apkg:open [--jump] [latest|SLUG|PATH]' >[1=2]
+                        return 1
+                    }
+                }
+                if (! ~ $#_op_target 0) {
+                    echo 'usage: apkg:open [--jump] [latest|SLUG|PATH]' >[1=2]
+                    return 1
+                }
+                _op_target=$_op_arg
+            }
+
+            if (~ $#_op_target 0) {
+                _op_target='latest'
+            }
+
+            if (~ $_op_do_jump yes) {
+                if (! whatis 'apkg:jump' >/dev/null >[2]/dev/null) {
+                    echo 'apkg: --jump requires apkg:jump (source examples/apkg/endpoints.rc)' >[1=2]
+                    return 1
+                }
+                load $_op_target |> summary |> browse |> jump
+            } else {
+                load $_op_target |> summary |> browse
+            }
+        }
+    }
+}
