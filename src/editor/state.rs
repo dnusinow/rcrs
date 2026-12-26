@@ -84,6 +84,24 @@ impl State {
         }
     }
 
+    pub(super) fn format_draft(&mut self, hooks: &impl EditingHooks) {
+        let Some(formatted) = hooks.format_draft(self.source()) else {
+            return;
+        };
+        if formatted.edits.is_empty() {
+            return;
+        }
+        let cursor = formatted.map_offset(self.cursor);
+        let mark = self.mark.map(|mark| formatted.map_offset(mark));
+        let Ok(text) = String::from_utf8(formatted.bytes) else {
+            return;
+        };
+        self.record();
+        self.text = text;
+        self.cursor = cursor;
+        self.mark = mark;
+    }
+
     fn previous(&self) -> usize {
         self.text
             .grapheme_indices(true)
@@ -505,6 +523,51 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct DraftHooks;
+
+    impl EditingHooks for DraftHooks {
+        fn check(&mut self, _source: &str) -> super::super::Validation {
+            panic!("formatting must not submit the draft");
+        }
+    }
+
+    #[test]
+    fn format_draft_maps_a_backwards_unicode_selection_and_undo_restores_it() {
+        let source = "fn sample {\necho   雪x\n}";
+        let expected = "fn sample {\n    echo 雪x\n}\n";
+        let mut state = State::new(Keymap::Vi);
+        state.mode = Mode::ViNormal;
+        state.load(source.into());
+        state.cursor = source.find("echo").unwrap();
+        state.mark = Some(source.find("x").unwrap());
+
+        state.format_draft(&DraftHooks);
+        assert_eq!(state.source(), expected);
+        assert_eq!(state.cursor(), expected.find("echo").unwrap());
+        assert_eq!(state.mark, expected.find("x"));
+        assert_eq!(state.mode(), Mode::ViNormal);
+        assert_eq!(state.undo.len(), 1);
+
+        state.undo();
+        assert_eq!(state.source(), source);
+        assert_eq!(state.cursor(), source.find("echo").unwrap());
+        assert_eq!(state.mark, source.find("x"));
+        assert_eq!(state.mode(), Mode::ViNormal);
+        assert!(state.undo.is_empty());
+    }
+
+    #[test]
+    fn format_draft_skips_undo_for_clean_and_incomplete_source() {
+        let mut state = State::new(Keymap::Emacs);
+        for source in ["echo 雪\n", "fn sample {\n  echo 雪"] {
+            state.load(source.into());
+            state.format_draft(&DraftHooks);
+            assert_eq!(state.source(), source);
+            assert_eq!(state.cursor(), source.len());
+            assert!(state.undo.is_empty());
+        }
+    }
 
     #[test]
     fn transpose_uses_whole_graphemes() {

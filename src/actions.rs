@@ -42,6 +42,7 @@ editor_actions! {
     InsertLiteralSpace, "insert-literal-space", "Insert a space without expanding an abbreviation.";
     TransposeChars, "transpose-chars", "Swap neighboring characters.";
     TransposeArguments, "transpose-arguments", "Swap neighboring shell arguments.";
+    FormatDraft, "format-draft", "Format the current draft as one undoable edit.";
     Undo, "undo", "Undo the last buffer edit.";
     HistoryPrevious, "history-previous", "Move to an older command.";
     HistoryNext, "history-next", "Move to a newer command.";

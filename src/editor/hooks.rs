@@ -121,6 +121,15 @@ pub trait CompletionHooks {
 pub trait EditingHooks {
     fn check(&mut self, source: &str) -> Validation;
 
+    fn format_draft(&self, source: &str) -> Option<crate::core::source_format::Formatted> {
+        crate::core::source_format::format_source(
+            source.as_bytes(),
+            crate::core::Dialect::Plan9Port,
+            true,
+        )
+        .ok()
+    }
+
     fn history(&mut self) -> Vec<String> {
         Vec::new()
     }
