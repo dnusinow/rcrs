@@ -71,12 +71,14 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
   Track wildcard eligibility so quoted metacharacters stay literal.
 - **Substitution and patterns.** In native mode a backquote captures
   stdout from a braced command and splits it on the bytes in `ifs`.
-  Double backquotes take an explicit separator for one capture. The
-  default separators are space, tab, LF and CR. With `$nul`, the capture
-  can decode NUL-delimited filenames. A failed producer stops the
-  enclosing command unless `set -o rc-substitution` is active.
-  `$bqstatus` records the producer's outcome. Rakitzis single-word
-  substitutions and `<<<` here strings belong to the classic grammar.
+  Bind `ifs` in a scoped block (`ifs=$nl { ... }`, `ifs=$nul { ... }`,
+  `ifs='' { ... }`) to choose separators for a capture without changing the
+  caller's `ifs`. The default separators are space, tab, LF and CR. With
+  `ifs=$nul`, the capture can decode NUL-delimited filenames. A failed
+  producer stops the enclosing command unless `set -o rc-substitution` is
+  active. `$bqstatus` records the producer's outcome. Double backquotes
+  (` ``SEP{...} `), Rakitzis single-word substitutions, and `<<<` here
+  strings belong to `--rc-compat`.
   Implement globbing and `~` matching with dialect-specific behavior.
 - **Commands and scope.** Support sequences, groups, subshells, boolean
   operators, pipelines, asynchronous commands, functions and their positional

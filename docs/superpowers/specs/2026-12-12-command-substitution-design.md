@@ -2,6 +2,14 @@
 
 **December 12, 2026 · Both native dialects**
 
+> **Note (December 26, 2026):** The native double-backquote (` ``SEP{...} `)
+> syntax in this document is superseded by
+> [2026-12-26-retire-native-double-backquote-design.md](2026-12-26-retire-native-double-backquote-design.md).
+> Native mode uses scoped `ifs=SEP { ... }` blocks with single backquotes
+> (while `--rc-compat` retains ` ``SEP{...} `). Checked substitution failures,
+> `$bqstatus`, `set -o rc-substitution`, the six predefined separator
+> constants, and native NUL validation remain in force.
+
 Keep the rc idiom of collecting words from a command. Make the choice of
 separator visible where the output is captured, and let a failed producer
 stop the command that would use its output.

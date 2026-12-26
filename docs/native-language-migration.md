@@ -15,6 +15,7 @@ Classic rc scripts continue to select their dialect with `--rc-compat`.
 | `emit json $cfg` or `emit rcrs $cfg` | `:to json $cfg` or `:to rcrs $cfg`. Use `:encode FORMAT VALUE` for a returned string. |
 | A call to a closure variable by bare name | Invoke it as `$callback ARG`. Use `:ref NAME` to obtain a named reference or `fn NAME=VALUE` to install a dynamically scoped named definition. |
 | Value-first collection calls | Use `:get PATH VALUE`, `:update PATH CALLABLE VALUE`, `:select-keys KEYS DICT`, and `:conj ITEM VECTOR`. The incoming `|>` value is the last argument. |
+| Double-backquote capture ``` ``SEP{cmd} ``` | Wrap a single-backquote capture in a scoped block: ``ifs=SEP { x=`{cmd} }`` (e.g., `ifs=$nl { ... }`, `ifs=$nul { ... }`, `ifs='' { ... }`). Classic `--rc-compat` retains ``` ``SEP{cmd} ```. |
 
 Native `else` can follow a braced conditional on the same logical line.
 A separate `if not` can follow an `if` in either native dialect.

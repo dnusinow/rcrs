@@ -109,16 +109,20 @@ to bind a successful structured result in the current evaluator. A failure leave
 Use the [data pipe](#data-pipe) for direct handoffs.
 
 Backquote substitution captures stdout in a subshell. A structured result
-from the body needs an explicit consumer inside that body. Use double
-backquotes with an empty separator to keep the complete serialized text
-as one word, including its final newline.
+from the body needs an explicit consumer inside that body. Wrap the capture
+in `ifs='' { ... }` to keep the complete serialized text as one word,
+including its final newline (or use `foostring={:encode rcrs $foo}` for a
+direct structured string without a subshell).
 
 ```rc
-foostring=``''{to rcrs $foo}
+ifs='' {
+    foostring=`{:to rcrs $foo}
+}
 ```
 
 Use the [substitution rules](../superpowers/specs/2026-12-12-command-substitution-design.md)
-for explicit separators, NUL-delimited filenames and failure recovery.
+and [double-backquote retirement spec](../superpowers/specs/2026-12-26-retire-native-double-backquote-design.md)
+for scoped `ifs`, NUL-delimited filenames, and failure recovery.
 
 ## Data pipe
 
