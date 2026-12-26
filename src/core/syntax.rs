@@ -1490,7 +1490,8 @@ impl Parser<'_> {
                 // A leading redirect on a data stage belongs to that stage.
                 // Parse it before the ordinary prefix grammar can capture the chain.
                 let leading = self.redirects()?;
-                with_data_stage_redirects(self.command(priority + 1)?, leading)
+                let command = self.command(priority + 1)?;
+                self.with_data_stage_redirects(command, leading, right_start)
             } else {
                 self.command(priority + 1)?
             };
@@ -1511,7 +1512,11 @@ impl Parser<'_> {
                 }
                 TokenKind::DataPipe => {
                     if let Command::Redirect(body, redirects) = left {
-                        left = with_data_stage_redirects(*body, redirects);
+                        left = self.with_data_stage_redirects(
+                            *body,
+                            redirects,
+                            self.tokens[start].span.start,
+                        );
                     }
                     if !matches!(left, Command::DataPipe(..) | Command::Simple(..))
                         || !matches!(right, Command::Simple(..))
@@ -1527,6 +1532,28 @@ impl Parser<'_> {
             };
         }
         Ok(left)
+    }
+
+    fn with_data_stage_redirects(
+        &mut self,
+        command: Command,
+        leading: Vec<(Redirect, Option<Word>)>,
+        start: usize,
+    ) -> Command {
+        if !leading.is_empty()
+            && let Some(capture) = &mut self.capture
+        {
+            let mut head = &command;
+            while let Command::DataPipe(left, _) = head {
+                head = left;
+            }
+            if let Command::Simple(words, _) = head
+                && let Some(word) = words.first()
+            {
+                capture.attach_stage_redirects(start, word.span.start);
+            }
+        }
+        with_data_stage_redirects(command, leading)
     }
 
     fn prefix(&mut self) -> Result<Command, Error> {
@@ -1660,7 +1687,7 @@ impl Parser<'_> {
                 )?
             };
             return Ok(if matches!(cmd, Command::DataPipe(..)) {
-                with_data_stage_redirects(cmd, redirects)
+                self.with_data_stage_redirects(cmd, redirects, start)
             } else {
                 Command::Redirect(Box::new(cmd), redirects)
             });
