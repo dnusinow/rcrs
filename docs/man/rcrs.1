@@ -122,6 +122,7 @@ These modes accept multiple explicit paths.
 Write mode requires regular files with one hard link and rejects symbolic links.
 It replaces each changed file atomically, preserves permission bits, and leaves
 the modification time of clean files intact.
+If the filesystem cannot preserve the permission bits, the write fails.
 A batch can succeed for some files and fail for others.
 Another writer can change a file between the formatter's final check and rename.
 Use
