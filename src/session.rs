@@ -1,6 +1,8 @@
 mod buffer_editor;
 mod capture;
+mod completion_host;
 mod completion_worker;
+mod help_host;
 mod keymap;
 mod menu_host;
 mod picker;
@@ -14,6 +16,7 @@ mod terminal_policy;
 mod theme_browser;
 
 use self::capture::Capture;
+use self::completion_host::CompletionHost;
 use self::completion_worker::CompletionWorker;
 use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
 use self::menu_host::MenuHost;
@@ -23,7 +26,7 @@ use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
 use self::terminal_integration::TerminalIntegration;
 use self::terminal_policy::{ResolvedColors, TerminalCapabilities};
 pub(crate) use keymap::{KeymapConfig, chord_timeout as editor_chord_timeout};
-use rcrs::completion::{Environment, Registry};
+use rcrs::completion::Registry;
 use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
@@ -31,16 +34,13 @@ use rcrs::editor::{
     Hooks, Keymap, Mode, Outcome, PickerKind, Prompt, Validation, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
-use rcrs::themes::{
-    EditorMode, FunctionRequest, PromptContext, Slot, ThemeAction, ThemeManager, ansi, git_branch,
-};
+use rcrs::themes::{EditorMode, PromptContext, Slot, ThemeAction, ThemeManager, ansi, git_branch};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -835,7 +835,7 @@ struct EditSession<'a> {
     semantic_prompt: bool,
     status_words: Vec<OsString>,
     prompt_host: PromptHost,
-    picker_capture: Option<(Capture, Range<usize>)>,
+    completion_host: CompletionHost,
     menu_host: MenuHost,
     appearance: Appearance,
     viewport: (usize, usize),
@@ -863,7 +863,7 @@ impl<'a> EditSession<'a> {
             semantic_prompt: false,
             status_words,
             prompt_host: PromptHost::default(),
-            picker_capture: None,
+            completion_host: CompletionHost::default(),
             menu_host: MenuHost::default(),
             appearance,
             viewport: (80, 24),
@@ -917,45 +917,6 @@ impl EditSession<'_> {
             dialect: self.shell.dialect(),
             rc_compat: !self.shell.structured_data(),
         }
-    }
-
-    fn preference_completions(
-        &self,
-        context: &rcrs::completion::Context,
-    ) -> Option<Vec<rcrs::completion::Candidate>> {
-        use rcrs::completion::{Candidate, Position};
-        if context.command.as_deref() == Some("config")
-            && context.position == Position::Argument
-            && let [operation] = context.arguments.as_slice()
-            && matches!(
-                operation.as_str(),
-                "browse" | "show" | "set" | "try" | "follow" | "reset"
-            )
-        {
-            let mut choices = if matches!(operation.as_str(), "browse" | "show") {
-                preferences::preference_ids()
-                    .map(Candidate::word)
-                    .collect::<Vec<_>>()
-            } else {
-                preferences::writable_preference_ids()
-                    .map(Candidate::word)
-                    .collect::<Vec<_>>()
-            };
-            if let Some(preferences) = self.session.preferences.borrow().as_ref() {
-                choices.extend(preferences.route_ids().map(Candidate::word));
-                choices.extend(preferences.collection_ids().map(Candidate::word));
-            }
-            if operation == "browse" {
-                choices.extend(preferences::preference_groups().map(Candidate::word));
-            }
-            return Some(choices);
-        }
-        preferences::argument_choices(
-            context,
-            self.shell,
-            &self.session.themes.borrow(),
-            &self.session.menus.borrow(),
-        )
     }
 
     fn open_help(
@@ -1161,93 +1122,7 @@ impl Hooks for EditSession<'_> {
     }
 
     fn help_at_cursor(&mut self, source: &str, cursor: usize) -> io::Result<()> {
-        let options = self.analysis_options();
-        let analysis =
-            rcrs::analysis::analyze(source.as_bytes(), options, rcrs::analysis::Input::Draft);
-        let result = analysis
-            .help_at(source, cursor, "", &mut |_, _| None)
-            .ok_or_else(|| io::Error::other("no command under the cursor"))?;
-        let command = result.command.as_deref().unwrap_or_default();
-        let subtopic = result
-            .topic
-            .as_ref()
-            .and_then(|entry| entry.name.strip_prefix(command))
-            .and_then(|tail| tail.strip_prefix(' '))
-            .map(str::to_owned);
-        let local = || {
-            crate::help::cursor_page(self.shell, command, subtopic.as_deref(), &self.session.keys)
-        };
-        let mut page = match result.topic {
-            Some(entry)
-                if matches!(
-                    entry.category,
-                    rcrs::help_catalog::Category::Setting | rcrs::help_catalog::Category::Syntax
-                ) || (entry.name != command && subtopic.is_none()) =>
-            {
-                Some(crate::help::catalog_page(
-                    self.shell,
-                    &self.session.keys,
-                    entry,
-                ))
-            }
-            Some(entry) => local().or_else(|| {
-                Some(crate::help::catalog_page(
-                    self.shell,
-                    &self.session.keys,
-                    entry,
-                ))
-            }),
-            None => local(),
-        };
-        if let Some(resolution) = result
-            .resolution
-            .filter(|value| !value.definitions.is_empty())
-        {
-            let page = page.get_or_insert_with(|| rcrs::editor::HelpTopic {
-                name: command.to_owned(),
-                ..Default::default()
-            });
-            for definition in resolution.definitions.iter().rev() {
-                let line = source[..definition.start]
-                    .bytes()
-                    .filter(|&byte| byte == b'\n')
-                    .count()
-                    + 1;
-                page.details
-                    .insert(0, format!("Function defined in draft on line {line}."));
-            }
-            if resolution.possibly_absent {
-                page.details
-                    .insert(0, "Function may be absent on some paths.".into());
-            }
-        }
-        if let Some(topic) = page {
-            let mut pages = crate::help::browser_pages(self.shell, Some(&self.session.keys))
-                .map_err(io::Error::other)?;
-            pages.insert(0, topic);
-            return self.open_help(&pages, rcrs::editor::HelpStart::Page(0));
-        }
-        if self
-            .shell
-            .command_paths(command.as_bytes())
-            .next()
-            .is_none()
-        {
-            return Err(io::Error::other(format!("no documentation for {command}")));
-        }
-        let topic = std::path::Path::new(&command)
-            .file_name()
-            .filter(|name| !name.as_bytes().starts_with(b"-"))
-            .ok_or_else(|| io::Error::other("invalid manual page name"))?;
-        let man = self
-            .shell
-            .command_paths(b"man")
-            .next()
-            .ok_or_else(|| io::Error::other("man is unavailable"))?;
-        self.shell
-            .run_foreground_utility(&[man.into_os_string(), topic.to_owned()])
-            .map(|_| ())
-            .map_err(io::Error::other)
+        help_host::help_at_cursor(self.shell, &self.session.keys, source, cursor)
     }
 
     fn prompt_viewport(&mut self, viewport: (usize, usize)) {
@@ -1364,95 +1239,13 @@ impl Hooks for EditSession<'_> {
     }
 
     fn complete_menu(&mut self, source: &str, cursor: usize) -> Option<CategorizedCompletion> {
-        let builtins = crate::help::builtin_names(self.shell, true);
-        let options = self.analysis_options();
-        let mut functions: Vec<_> = self
-            .shell
-            .functions()
-            .map(|name| OsStr::from_bytes(name).to_owned())
-            .collect();
-        let context = rcrs::analysis::completion_context(source, cursor, options);
-        if context
-            .as_ref()
-            .is_some_and(|ctx| ctx.position == rcrs::completion::Position::Command)
-        {
-            let draft =
-                rcrs::analysis::analyze(source.as_bytes(), options, rcrs::analysis::Input::Draft);
-            functions.extend(
-                draft
-                    .symbols
-                    .into_iter()
-                    .filter(|symbol| symbol.kind == "function")
-                    .map(|symbol| symbol.name.into()),
-            );
-        }
-        let argument_choices =
-            if self.shell.structured_data() && !functions.iter().any(|name| name == "config") {
-                context
-                    .as_ref()
-                    .and_then(|ctx| self.preference_completions(ctx))
-            } else {
-                None
-            };
-        let environment = Environment {
-            cwd: self.context.cwd.clone(),
-            home: if self.shell.structured_data() {
-                self.shell.home_path().ok().flatten().map(PathBuf::from)
-            } else {
-                self.context.home.clone()
-            },
-            path: self.shell.variable(b"path").unwrap_or_default(),
-            functions,
-            variables: self
-                .shell
-                .variables()
-                .map(|name| OsStr::from_bytes(name).to_owned())
-                .collect(),
-            builtins,
-            dialect: self.shell.dialect(),
-            rc_compat: !self.shell.structured_data(),
-            provider_timeout: None,
-        };
-        let registry = self.session.completions.borrow();
-        if registry.needs_worker(source, cursor, &environment)
-            && self
-                .session
-                .completion_worker
-                .borrow_mut()
-                .start(|| {
-                    registry.complete_categorized_with_argument_choices(
-                        source,
-                        cursor,
-                        &environment,
-                        true,
-                        argument_choices.as_deref(),
-                    )
-                })
-                .is_ok()
-        {
-            return None;
-        }
-        registry.complete_categorized_with_argument_choices(
-            source,
-            cursor,
-            &environment,
-            false,
-            argument_choices.as_deref(),
-        )
+        self.completion_host
+            .complete_menu(self.session, self.shell, &self.context, source, cursor)
     }
 
     fn poll_menu_results(&mut self) -> Option<Option<CategorizedCompletion>> {
-        if let Some((capture, _)) = &mut self.picker_capture {
-            let result = capture.poll_prompt()?;
-            let (_, replace) = self.picker_capture.take().unwrap();
-            return Some(
-                result
-                    .ok()
-                    .and_then(|value| picker::provider_choices(value, replace))
-                    .map(Into::into),
-            );
-        }
-        self.session.completion_worker.borrow_mut().poll()
+        self.completion_host
+            .poll(&mut self.session.completion_worker.borrow_mut())
     }
 
     fn pick_directory(&mut self, path: &str) -> io::Result<()> {
@@ -1461,18 +1254,7 @@ impl Hooks for EditSession<'_> {
     }
 
     fn picker_binding(&self, words: &[OsString]) -> Option<OsString> {
-        let (shadow, provider) = match words {
-            [head, action, provider] if head == "editor" && action == "pick-provider" => {
-                (head, provider)
-            }
-            [head, name, action, provider]
-                if head == "builtin" && name == "editor" && action == "pick-provider" =>
-            {
-                (head, provider)
-            }
-            _ => return None,
-        };
-        (!self.shell.functions().any(|name| name == shadow.as_bytes())).then(|| provider.clone())
+        CompletionHost::picker_binding(self.shell, words)
     }
 
     fn start_picker(
@@ -1482,64 +1264,21 @@ impl Hooks for EditSession<'_> {
         cursor: usize,
         query: &str,
     ) -> bool {
-        let replace = if *kind == PickerKind::Directory {
-            Some(cursor..cursor)
-        } else {
-            rcrs::completion::picker_replacement(
-                source,
-                cursor,
-                self.shell.dialect(),
-                self.shell.structured_data(),
-            )
-        };
-        let Some(replace) = replace else {
-            return false;
-        };
-        if let PickerKind::Provider(provider) = kind {
-            let configured = self.shell.variable(b"rcrs_picker_provider");
-            let name = provider.as_ref().or_else(|| {
-                let [name] = configured.as_deref()? else {
-                    return None;
-                };
-                Some(name)
-            });
-            let Some(name) = name else {
-                return false;
-            };
-            if !self.shell.structured_data()
-                || !self
-                    .shell
-                    .functions()
-                    .any(|function| function == name.as_bytes())
-            {
-                return false;
-            }
-            let request = FunctionRequest {
-                name: name.clone(),
-                args: Vec::new(),
-            };
-            let context = picker::provider_context(source, cursor, &self.context.cwd, query);
-            self.picker_capture = Capture::start_prompt(
-                self.shell,
-                &request,
-                self.shell.status(),
-                &self.status_words,
-                context,
-            )
-            .ok()
-            .map(|capture| (capture, replace));
-            return self.picker_capture.is_some();
-        }
-        self.session
-            .completion_worker
-            .borrow_mut()
-            .start(|| Some(picker::scan(&self.context.cwd, kind, replace, query).into()))
-            .is_ok()
+        self.completion_host.start_picker(
+            self.session,
+            self.shell,
+            &self.context,
+            &self.status_words,
+            kind,
+            source,
+            cursor,
+            query,
+        )
     }
 
     fn cancel_completion(&mut self) {
-        self.picker_capture = None;
-        self.session.completion_worker.borrow_mut().cancel();
+        self.completion_host
+            .cancel(&mut self.session.completion_worker.borrow_mut());
     }
 
     fn notifications(&mut self) -> Vec<String> {
