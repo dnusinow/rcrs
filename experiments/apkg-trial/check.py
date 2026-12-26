@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -25,6 +26,13 @@ APKG_RC = APKG_DIR / "apkg.rc"
 README_MD = APKG_DIR / "README.md"
 SCHEMA_PATH = APKG_DIR / "bundle.schema.json"
 STRICT_SCHEMA_PATH = APKG_DIR / "bundle.strict.schema.json"
+PLUGIN_DIR = REPO_ROOT / "plugins" / "rcrs"
+SKILL_MD = PLUGIN_DIR / "skills" / "apkg" / "SKILL.md"
+BUNDLE_CONTRACT_MD = PLUGIN_DIR / "skills" / "apkg" / "references" / "bundle-contract.md"
+PLUGIN_README_MD = PLUGIN_DIR / "README.md"
+PLUGIN_JSON = PLUGIN_DIR / "plugin.json"
+CLAUDE_PLUGIN_JSON = PLUGIN_DIR / ".claude-plugin" / "plugin.json"
+TRIAL_README_MD = REPO_ROOT / "experiments" / "apkg-trial" / "README.md"
 
 ALL_TARGETS = (
     "core",
@@ -3697,6 +3705,184 @@ apkg-git status |> apkg filter lam{{ :get group '' $1 |> :eq? 'untracked' }} |> 
             assert_true(kw in readme_text, f"README.md missing {kw!r}")
 
 
+def _parse_frontmatter(text: str, path: Path) -> dict[str, str]:
+    assert_true(text.startswith("---\n"), f"{path} must start with YAML frontmatter '---'")
+    end = text.find("\n---\n", 4)
+    assert_true(end != -1, f"{path} missing closing YAML frontmatter '---'")
+    raw = text[4:end]
+    meta: dict[str, str] = {}
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" not in line:
+            raise AssertionError(f"{path} invalid frontmatter line: {line!r}")
+        key, val = line.split(":", 1)
+        meta[key.strip()] = val.strip().strip("'\"")
+    return meta
+
+
+def test_skill(shell: str) -> None:
+    # 1. SKILL.md frontmatter and required sections
+    assert_true(SKILL_MD.is_file(), f"missing {SKILL_MD}")
+    skill_text = SKILL_MD.read_text(encoding="utf-8")
+    meta = _parse_frontmatter(skill_text, SKILL_MD)
+    assert_eq(meta.get("name"), "apkg", "SKILL.md frontmatter name")
+    assert_true(bool(meta.get("description")), "SKILL.md frontmatter description must be non-empty")
+
+    skill_lower = skill_text.lower()
+    for needle in (
+        "prose",
+        ".apkg.json",
+        "$rcrs_apkg_dir",
+        "/tmp/rcrs-apkg-",
+        "0700",
+        "rcrs --check",
+        "apkg open",
+        "handback",
+        "selected_items",
+        "note",
+        "passive",
+        "action",
+        "preview-actions",
+        "references/bundle-contract.md",
+    ):
+        assert_true(needle in skill_lower, f"SKILL.md missing {needle!r}")
+
+    # 2. references/bundle-contract.md schema, handback, desugared :update items, and embedded JSON validation
+    assert_true(BUNDLE_CONTRACT_MD.is_file(), f"missing {BUNDLE_CONTRACT_MD}")
+    contract_text = BUNDLE_CONTRACT_MD.read_text(encoding="utf-8")
+    for needle in (
+        ":update items",
+        ":filter",
+        ":map",
+        ":sort-by",
+        "apkg filter",
+        "apkg map",
+        "apkg sort-by",
+        "$RCRS_APKG_DIR",
+        "/tmp/rcrs-apkg-",
+        "0700",
+        "source_bundle",
+        "selected_items",
+        "4096",
+        "bundle.schema.json",
+        "bundle.strict.schema.json",
+    ):
+        assert_true(needle in contract_text, f"bundle-contract.md missing {needle!r}")
+
+    json_blocks = re.findall(r"```json\s*\n(.*?)\n```", contract_text, flags=re.DOTALL)
+    assert_true(len(json_blocks) >= 1, "bundle-contract.md must contain at least one fenced json block")
+
+    bundle_examples: list[dict[str, object]] = []
+    handback_examples: list[dict[str, object]] = []
+    for idx, block in enumerate(json_blocks, start=1):
+        parsed = json.loads(block)
+        assert_true(isinstance(parsed, dict), f"bundle-contract.md json block {idx} must be an object")
+        if "items" in parsed:
+            bundle_examples.append(parsed)
+        elif "selected_items" in parsed:
+            handback_examples.append(parsed)
+
+    assert_true(len(bundle_examples) >= 1, "bundle-contract.md must include an example v1 bundle JSON block")
+    assert_true(len(handback_examples) >= 1, "bundle-contract.md must include an example v1 handback JSON block")
+
+    for idx, hb in enumerate(handback_examples, start=1):
+        assert_eq(hb.get("schema_version"), 1, f"handback example {idx} schema_version")
+        assert_true(isinstance(hb.get("note"), str), f"handback example {idx} note must be string")
+        src = hb.get("source_bundle")
+        assert_true(isinstance(src, dict), f"handback example {idx} source_bundle must be object")
+        assert_true(
+            {"title", "kind", "cwd", "source"}.issubset(set(src.keys())),
+            f"handback example {idx} source_bundle missing keys",
+        )
+        assert_true(
+            isinstance(hb.get("selected_items"), list),
+            f"handback example {idx} selected_items must be array",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="apkg-skill-test-") as tmp:
+        tmp_path = Path(tmp)
+        env = {
+            "RCRS_APKG_DIR": str(tmp_path / "store"),
+            "RCRS_APKG_BIN": shell,
+            "RCRS_APKG_ROOT": str(APKG_DIR),
+        }
+        for idx, bundle in enumerate(bundle_examples, start=1):
+            bpath = tmp_path / f"example-{idx}.apkg.json"
+            bpath.write_text(json.dumps(bundle), encoding="utf-8")
+            proc = run_rcrs(
+                shell,
+                f"""
+. {rc_quote(str(CORE_RC))}
+:read json {rc_quote(str(bpath))} |> apkg:ensure-bundle |> :to json
+""",
+                cwd=tmp_path,
+                env=env,
+            )
+            assert_ok(proc, f"bundle-contract.md example {idx} through apkg:ensure-bundle")
+            assert_eq(
+                json.loads(proc.stdout),
+                bundle,
+                f"bundle-contract.md example {idx} round-trip",
+            )
+
+    # 3. Plugin manifests valid JSON and reference apkg
+    for manifest_path in (PLUGIN_JSON, CLAUDE_PLUGIN_JSON):
+        assert_true(manifest_path.is_file(), f"missing {manifest_path}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert_true(isinstance(manifest, dict), f"{manifest_path} must be a JSON object")
+        assert_eq(manifest.get("name"), "rcrs", f"{manifest_path} name")
+        combined = (
+            str(manifest.get("description", ""))
+            + " "
+            + " ".join(str(k) for k in manifest.get("keywords", []))
+        ).lower()
+        assert_true("apkg" in combined, f"{manifest_path} should mention apkg")
+
+    claude_manifest = json.loads(CLAUDE_PLUGIN_JSON.read_text(encoding="utf-8"))
+    assert_true(
+        "rcrs" in claude_manifest.get("lspServers", {}),
+        ".claude-plugin/plugin.json must keep lspServers.rcrs",
+    )
+
+    # 4. Plugin README documents apkg and all 3 agent harnesses
+    assert_true(PLUGIN_README_MD.is_file(), f"missing {PLUGIN_README_MD}")
+    plugin_readme = PLUGIN_README_MD.read_text(encoding="utf-8")
+    for needle in (
+        "writing-rcrs",
+        "skills/apkg/SKILL.md",
+        "skills/apkg/references/bundle-contract.md",
+        "codex plugin add rcrs@rcrs-local",
+        "claude plugin install rcrs@rcrs-local",
+        "agy plugin install ./plugins/rcrs",
+        ".agents/plugins.json",
+    ):
+        assert_true(needle in plugin_readme, f"plugins/rcrs/README.md missing {needle!r}")
+
+    # 5. Trial protocol README has all 3 scenarios, dual-column log, and initial implementation notes
+    assert_true(TRIAL_README_MD.is_file(), f"missing {TRIAL_README_MD}")
+    trial_text = TRIAL_README_MD.read_text(encoding="utf-8")
+    trial_lower = trial_text.lower()
+    for needle in (
+        "companion design review",
+        "outer control room",
+        "file management",
+        "collaboration signal",
+        "language",
+        "friction",
+        "agy --print",
+        "claude --help",
+        "codex",
+        "--inherit-config",
+        "lam{",
+        "`env`",
+        "fzf --expect",
+        ":to-boolean",
+    ):
+        assert_true(needle in trial_lower, f"experiments/apkg-trial/README.md missing {needle!r}")
+
+
 TESTS = {
     "core": test_core,
     "preview": test_preview,
@@ -3704,6 +3890,7 @@ TESTS = {
     "endpoints": test_endpoints,
     "ask": test_ask,
     "producers": test_producers,
+    "skill": test_skill,
 }
 
 
