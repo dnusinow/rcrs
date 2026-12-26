@@ -2,6 +2,7 @@ mod buffer_editor;
 mod capture;
 mod completion_worker;
 mod keymap;
+mod menu_host;
 mod picker;
 mod preferences;
 mod preferences_browser;
@@ -15,6 +16,7 @@ mod theme_browser;
 use self::capture::Capture;
 use self::completion_worker::CompletionWorker;
 use self::keymap::{BrowserAdapter, binding_action, chord_timeout};
+use self::menu_host::MenuHost;
 use self::preferences::Preferences;
 use self::prompt_host::PromptHost;
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
@@ -22,7 +24,7 @@ use self::terminal_integration::TerminalIntegration;
 use self::terminal_policy::{ResolvedColors, TerminalCapabilities};
 pub(crate) use keymap::{KeymapConfig, chord_timeout as editor_chord_timeout};
 use rcrs::completion::{Environment, Registry};
-use rcrs::core::{self, Argument, Dialect, PinnedFunction, Shell};
+use rcrs::core::{self, Argument, Dialect, Shell};
 use rcrs::data::Value;
 use rcrs::editor::{
     BindingMap, BindingRun, Bindings, CategorizedCompletion, Editor, EditorAction, Highlight,
@@ -823,19 +825,6 @@ fn display_data_result(shell: &mut Shell) {
     }
 }
 
-struct MenuFunctions {
-    session_id: u64,
-    functions: HashMap<String, PinnedFunction>,
-}
-
-struct MenuCallback {
-    session_id: u64,
-    name: String,
-    snapshot: Value,
-    capture: Option<Capture>,
-    result: Option<Result<Value, String>>,
-}
-
 struct EditSession<'a> {
     session: &'a Session,
     shell: &'a mut Shell,
@@ -847,8 +836,7 @@ struct EditSession<'a> {
     status_words: Vec<OsString>,
     prompt_host: PromptHost,
     picker_capture: Option<(Capture, Range<usize>)>,
-    menu_callback: Option<MenuCallback>,
-    menu_functions: Option<MenuFunctions>,
+    menu_host: MenuHost,
     appearance: Appearance,
     viewport: (usize, usize),
     preference_notice: Option<String>,
@@ -876,8 +864,7 @@ impl<'a> EditSession<'a> {
             status_words,
             prompt_host: PromptHost::default(),
             picker_capture: None,
-            menu_callback: None,
-            menu_functions: None,
+            menu_host: MenuHost::default(),
             appearance,
             viewport: (80, 24),
             preference_notice: None,
@@ -1052,48 +1039,19 @@ impl Hooks for EditSession<'_> {
         result
     }
     fn open_menu(&mut self, session_id: u64, frontend: &rcrs::editor::ResolvedMenu) {
-        if self
-            .menu_functions
-            .as_ref()
-            .is_some_and(|functions| functions.session_id == session_id)
-        {
-            return;
-        }
-        let definition = &frontend.definition;
-        let functions = [
-            &definition.update,
-            &definition.matcher,
-            &definition.annotate,
-            &definition.render,
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|name| {
-            self.shell
-                .pin_function(name.as_bytes())
-                .map(|function| (name.clone(), function))
-        })
-        .collect();
-        self.menu_functions = Some(MenuFunctions {
-            session_id,
-            functions,
-        });
+        self.menu_host.open(self.shell, session_id, frontend);
     }
 
     fn close_menu(&mut self) {
-        self.menu_callback = None;
-        self.menu_functions = None;
+        self.menu_host.close();
     }
 
     fn run_menu_foreground(&mut self, name: &str, snapshot: Value) -> io::Result<Option<Value>> {
-        capture::run_foreground(self.shell, name, snapshot)
+        MenuHost::run_foreground(self.shell, name, snapshot)
     }
 
     fn menu_cwd(&self) -> Value {
-        self.context.cwd.to_str().map_or_else(
-            || Value::Bytes(self.context.cwd.as_os_str().as_bytes().to_vec()),
-            |cwd| Value::String(cwd.into()),
-        )
+        MenuHost::cwd_value(&self.context.cwd)
     }
 
     fn menu_callback(
@@ -1102,60 +1060,16 @@ impl Hooks for EditSession<'_> {
         name: &str,
         snapshot: Value,
     ) -> Option<Result<Value, String>> {
-        if let Some(render) = &mut self.menu_callback
-            && render.session_id == session_id
-            && render.name == name
-            && render.snapshot == snapshot
-        {
-            if let Some(capture) = &mut render.capture
-                && let Some(result) = capture.poll_prompt()
-            {
-                render.capture = None;
-                render.result = Some(result.map_err(|error| error.to_string()));
-            }
-            return render.result.clone();
-        }
-        self.menu_callback = None;
-        match rcrs::data::encode("rcrs", &snapshot) {
-            Ok(encoded) if encoded.len() <= 1024 * 1024 => (),
-            _ => return Some(Err("candidate snapshot exceeds 1 MiB".into())),
-        }
-        let Some(function) = self
-            .menu_functions
-            .as_ref()
-            .and_then(|functions| functions.functions.get(name))
-        else {
-            return Some(Err(format!("unknown menu function {name}")));
-        };
-        match Capture::start_menu(
-            self.shell,
-            function,
-            name,
-            &self.status_words,
-            snapshot.clone(),
-        ) {
-            Ok(capture) => {
-                self.menu_callback = Some(MenuCallback {
-                    session_id,
-                    name: name.into(),
-                    snapshot,
-                    capture: Some(capture),
-                    result: None,
-                });
-                None
-            }
-            Err(error) => Some(Err(error.to_string())),
-        }
+        self.menu_host
+            .callback(self.shell, &self.status_words, session_id, name, snapshot)
     }
 
     fn menu_callback_pending(&self) -> bool {
-        self.menu_callback
-            .as_ref()
-            .is_some_and(|render| render.capture.is_some())
+        self.menu_host.is_pending()
     }
 
     fn cancel_menu_callback(&mut self) {
-        self.menu_callback = None;
+        self.menu_host.cancel();
     }
 
     fn bindings(&self) -> Option<&RefCell<Bindings>> {
