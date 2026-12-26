@@ -1,0 +1,5 @@
+fn show-names {
+    # Keep the input filename as one argument.
+    cfg={:read json $1}
+    :get names $cfg |> :to json
+}

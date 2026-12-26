@@ -1,0 +1,7 @@
+fn f {
+    if (test -f $1) {
+        echo yes
+    } else {
+        echo no
+    } # retain
+}

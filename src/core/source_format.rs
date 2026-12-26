@@ -1,10 +1,11 @@
 //! Format source without evaluating it, retaining edits in original byte offsets.
 
+mod layout;
 mod verify;
 
 use std::ops::Range;
 
-use super::syntax::{PartKind, SliceKind, parse_for_format};
+use super::syntax::parse_for_format;
 use super::{Dialect, Error};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,37 +47,7 @@ pub fn format_source(
     structured_data: bool,
 ) -> Result<Formatted, Error> {
     let parsed = parse_for_format(source, dialect, structured_data)?;
-    let mut edits = Vec::new();
-    for parts in &parsed.simple_commands {
-        for pair in parts.windows(2) {
-            let [left, right] = pair else { unreachable!() };
-            if left.kind != PartKind::Word || right.kind != PartKind::Word {
-                continue;
-            }
-            let range = left.span.end..right.span.start;
-            if range.is_empty() || source[range.clone()] == *b" " {
-                continue;
-            }
-            let index = parsed
-                .slices
-                .partition_point(|slice| slice.span.end <= range.start);
-            let layout_gap = parsed
-                .slices
-                .get(index)
-                .is_some_and(|slice| slice.kind == SliceKind::Whitespace && slice.span == range);
-            if layout_gap
-                && source[range.clone()]
-                    .iter()
-                    .all(|byte| matches!(byte, b' ' | b'\t'))
-            {
-                edits.push(Edit {
-                    range,
-                    replacement: vec![b' '],
-                });
-            }
-        }
-    }
-    edits.sort_unstable_by_key(|edit| edit.range.start);
+    let edits = layout::edits(source, &parsed);
     let mut bytes = Vec::with_capacity(source.len());
     let mut end = 0;
     for edit in &edits {

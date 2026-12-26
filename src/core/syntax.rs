@@ -2,9 +2,9 @@
 mod layout;
 
 // Used by the source formatter; ordinary parsing skips layout capture.
-use layout::{Capture, HereDocument, SimplePart, SourceSlice, Stage, Statement};
+use layout::{Capture, HereDocument, PartKind, SimplePart, Stage, Statement};
 #[allow(unused_imports)]
-pub(super) use layout::{FormatParse, GroupKind, PartKind, SliceKind, parse_for_format};
+pub(super) use layout::{FormatParse, Group, GroupKind, SliceKind, SourceSlice, parse_for_format};
 
 use super::{Dialect, Error};
 use crate::data::Value;

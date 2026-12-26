@@ -1,0 +1,2 @@
+echo 'quoted  
+text' `{echo  a  ; echo  b} >[2=1]

@@ -51,3 +51,88 @@ fn retains_passive_profile_and_queued_here_documents() {
         b"config  preferences {{version: 2}}\r\necho args <<'ONE' <<TWO\r\none\xff\nONE\nsecond\nTWO\necho done\r\n"
     );
 }
+
+#[test]
+fn command_and_block_layout_fixtures() {
+    macro_rules! fixture {
+        ($name:literal) => {
+            (
+                $name,
+                include_bytes!(concat!("fixtures/formatter/", $name, ".in.rc")).as_slice(),
+                include_bytes!(concat!("fixtures/formatter/", $name, ".out.rc")).as_slice(),
+            )
+        };
+    }
+    for (name, source, expected) in [
+        fixture!("function"),
+        fixture!("conditional"),
+        fixture!("one-line"),
+        fixture!("scoped"),
+        fixture!("switch"),
+        fixture!("empty"),
+        fixture!("paragraphs"),
+        fixture!("mixed"),
+        fixture!("protected"),
+        fixture!("profile"),
+    ] {
+        let formatted = format_source(source, Dialect::Plan9Port, true)
+            .unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        assert_eq!(
+            String::from_utf8_lossy(&formatted.bytes),
+            String::from_utf8_lossy(expected),
+            "{name}"
+        );
+        assert_eq!(formatted.bytes, expected, "{name}");
+        let second = format_source(&formatted.bytes, Dialect::Plan9Port, true).unwrap();
+        assert!(second.edits.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn preserves_here_document_introducing_line() {
+    let source = b"fn f { cat <<EOF; echo   ok\nbody\nEOF\n}\n";
+    let formatted = format_source(source, Dialect::Plan9Port, true).unwrap();
+    assert_eq!(
+        formatted.bytes,
+        b"fn f {\n    cat <<EOF; echo ok\nbody\nEOF\n}\n"
+    );
+    assert!(
+        format_source(&formatted.bytes, Dialect::Plan9Port, true)
+            .unwrap()
+            .edits
+            .is_empty()
+    );
+}
+
+#[test]
+fn ignores_opaque_line_endings_and_preserves_a_final_continuation() {
+    let source = b"fn f {\r\necho `{echo first\necho second}\r\n}\r\n";
+    let formatted = format_source(source, Dialect::Plan9Port, true).unwrap();
+    assert_eq!(
+        formatted.bytes,
+        b"fn f {\r\n    echo `{echo first\necho second}\r\n}\r\n"
+    );
+    let continuation = b"echo a \\\n  ";
+    assert!(
+        format_source(continuation, Dialect::Plan9Port, true)
+            .unwrap()
+            .edits
+            .is_empty()
+    );
+}
+
+#[test]
+fn preserves_inline_lambdas_and_expands_a_nested_block_in_one_pass() {
+    let source = b"x=lam{echo ok}; y=lam{ { echo nested } }\n";
+    let formatted = format_source(source, Dialect::Plan9Port, true).unwrap();
+    assert_eq!(
+        formatted.bytes,
+        b"x=lam{ echo ok }; y=lam{\n    {\n        echo nested\n    }\n}\n"
+    );
+    assert!(
+        format_source(&formatted.bytes, Dialect::Plan9Port, true)
+            .unwrap()
+            .edits
+            .is_empty()
+    );
+}
