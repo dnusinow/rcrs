@@ -11,6 +11,7 @@ pub(crate) struct FormatParse {
     pub groups: Vec<Group>,
     pub stages: Vec<Stage>,
     pub statements: Vec<Statement>,
+    pub control_bodies: Vec<Range<usize>>,
     pub simple_commands: Vec<Vec<SimplePart>>,
     pub redirects: Vec<Range<usize>>,
     pub here_documents: Vec<HereDocument>,
@@ -98,6 +99,7 @@ pub(super) struct Capture {
     pub groups: Vec<Group>,
     pub stages: Vec<Stage>,
     pub statements: Vec<Statement>,
+    pub control_bodies: Vec<Range<usize>>,
     pub simple_commands: Vec<Vec<SimplePart>>,
     pub redirects: Vec<Range<usize>>,
     pub here_documents: Vec<HereDocument>,
@@ -107,6 +109,7 @@ pub(super) struct Checkpoint {
     groups: usize,
     stages: usize,
     statements: usize,
+    control_bodies: usize,
     simple_commands: usize,
     redirects: usize,
 }
@@ -159,6 +162,7 @@ impl Capture {
             groups: self.groups.len(),
             stages: self.stages.len(),
             statements: self.statements.len(),
+            control_bodies: self.control_bodies.len(),
             simple_commands: self.simple_commands.len(),
             redirects: self.redirects.len(),
         }
@@ -168,6 +172,7 @@ impl Capture {
         self.groups.truncate(checkpoint.groups);
         self.stages.truncate(checkpoint.stages);
         self.statements.truncate(checkpoint.statements);
+        self.control_bodies.truncate(checkpoint.control_bodies);
         self.simple_commands.truncate(checkpoint.simple_commands);
         self.redirects.truncate(checkpoint.redirects);
     }
@@ -258,6 +263,9 @@ pub(crate) fn parse_for_format(
     capture
         .statements
         .sort_unstable_by_key(|statement| statement.span.start);
+    capture
+        .control_bodies
+        .sort_unstable_by_key(|span| span.start);
     Ok(FormatParse {
         tree,
         tokens: parsed.tokens,
@@ -265,6 +273,7 @@ pub(crate) fn parse_for_format(
         groups: capture.groups,
         stages: capture.stages,
         statements: capture.statements,
+        control_bodies: capture.control_bodies,
         simple_commands: capture.simple_commands,
         redirects: capture.redirects,
         here_documents: capture.here_documents,
