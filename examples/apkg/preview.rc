@@ -1,0 +1,419 @@
+# Safe standalone snapshot preview helper for apkg / fzf.
+# Usage: rcrs examples/apkg/preview.rc SNAPSHOT_PATH INDEX [PREVIEW_FN]
+
+fn _safe_path {
+    _p=$1 {
+        if (~ $_p -*) {
+            yield './'^$_p
+        } else {
+            yield $_p
+        }
+    }
+}
+
+fn _strip_trailing_slashes {
+    _raw=$1 {
+        if (~ $_raw *^$nul^*) {
+            yield $_raw
+        }
+        _out=``''{
+            env 'APKG_P='^$_raw awk 'BEGIN {
+                s = ENVIRON["APKG_P"]
+                while (length(s) > 1 && substr(s, length(s), 1) == "/") {
+                    s = substr(s, 1, length(s) - 1)
+                }
+                printf "%s", s
+            }'
+        }
+        if (! ~ $bqstatus '' || ! ~ $#_out 1) {
+            yield $_raw
+        } else {
+            yield $_out
+        }
+    }
+}
+
+fn _idx_in_range {
+    _idx=$1 _count=$2 {
+        env 'APKG_IDX='^$_idx 'APKG_COUNT='^$_count awk 'BEGIN {
+            idx = ENVIRON["APKG_IDX"]
+            cnt = ENVIRON["APKG_COUNT"]
+            if (idx !~ /^[1-9][0-9]*$/) exit 1
+            if (cnt !~ /^[0-9]+$/) exit 1
+            if (length(idx) < length(cnt)) exit 0
+            if (length(idx) > length(cnt)) exit 1
+            if (idx <= cnt) exit 0
+            exit 1
+        }'
+    }
+}
+
+fn _resolve_path {
+    _path=$1 _cwd=$2 {
+        if (~ $_path /*) {
+            yield $_path
+        } else {
+            if (! ~ $_cwd '') {
+                _base={_strip_trailing_slashes $_cwd}
+                if (~ $_base '/') {
+                    yield '/'^$_path
+                } else {
+                    yield $_base^'/'^$_path
+                }
+            } else {
+                yield $_path
+            }
+        }
+    }
+}
+
+fn _opt_pos_int_str {
+    _obj=$1 _key=$2 {
+        if (~ **{:has? $_key $_obj} true) {
+            _v={:get $_key $_obj}
+            if (~ **{:integer? $_v} true) {
+                _s={:to-string $_v}
+                if (env 'APKG_V='^$_s awk 'BEGIN { exit ENVIRON["APKG_V"] ~ /^[1-9][0-9]*$/ ? 0 : 1 }') {
+                    yield $_s
+                }
+            }
+        }
+        yield ''
+    }
+}
+
+fn _render_tags {
+    _item=$1 {
+        if (~ **{:has? tags $_item} true) {
+            _tags={:get tags $_item}
+            if (~ **{:vector? $_tags} true) {
+                _n={:count $_tags}
+                _ns={:to-string $_n}
+                if (! ~ $_ns '0') {
+                    _first=yes
+                    printf 'tags: '
+                    for (_t in *{$_tags}) {
+                        if (~ $_first no) {
+                            printf ', '
+                        }
+                        if (~ **{:string? $_t} true) {
+                            printf '%s' $_t
+                        } else {
+                            _tj={:encode json $_t}
+                            printf '%s' $_tj
+                        }
+                        _first=no
+                    }
+                    printf '\n'
+                }
+            }
+        }
+    }
+}
+
+fn _render_action {
+    _item=$1 {
+        if (~ **{:has? action $_item} true) {
+            _act={:get action $_item}
+            if (~ **{:dict? $_act} true) {
+                _op=''
+                if (~ **{:has? op $_act} true) {
+                    _op_val={:get op $_act}
+                    if (~ **{:string? $_op_val} true) {
+                        _op=$_op_val
+                    }
+                }
+                if (~ $_op move) {
+                    if (~ **{:has? from $_act} true && ~ **{:has? to $_act} true) {
+                        _from={:get from $_act}
+                        _to={:get to $_act}
+                        if (~ **{:string? $_from} true && ~ **{:string? $_to} true) {
+                            printf 'action (passive): move %s -> %s\n' $_from $_to
+                            return 0
+                        }
+                    }
+                }
+                if (~ $_op command && ~ **{:has? argv $_act} true) {
+                    _argv={:get argv $_act}
+                    if (~ **{:vector? $_argv} true) {
+                        _all_str=yes
+                        for (_a in *{$_argv}) {
+                            if (! ~ **{:string? $_a} true) {
+                                _all_str=no
+                            }
+                        }
+                        if (~ $_all_str yes) {
+                            _argv_json={:encode json $_argv}
+                            printf 'action (passive): command %s\n' $_argv_json
+                            return 0
+                        }
+                    }
+                }
+                _act_json={:encode json $_act}
+                printf 'action (passive): %s\n' $_act_json
+            }
+        }
+    }
+}
+
+fn _render_file_excerpt {
+    _display=$1 _resolved=$2 _line_str=$3 _end_str=$4 {
+        if (~ $_display *^$nul^* || ~ $_resolved *^$nul^*) {
+            printf '\nfile: (invalid path containing NUL)\n'
+            return 0
+        }
+
+        printf '\nfile: %s' $_display
+        if (! ~ $_line_str '') {
+            if (! ~ $_end_str '') {
+                printf ':%s-%s' $_line_str $_end_str
+            } else {
+                printf ':%s' $_line_str
+            }
+        }
+        printf '\n'
+
+        _sp={_safe_path $_resolved}
+        if (! test -e $_sp) {
+            printf '(file not found: %s)\n' $_display
+            return 0
+        }
+        if (test -d $_sp) {
+            printf '(directory: %s)\n' $_display
+            return 0
+        }
+        if (! test -f $_sp) {
+            printf '(not a regular file: %s)\n' $_display
+            return 0
+        }
+        if (! test -r $_sp) {
+            printf '(unreadable: %s)\n' $_display
+            return 0
+        }
+
+        if (! env 'APKG_LINE='^$_line_str 'APKG_END='^$_end_str awk '
+            BEGIN {
+                max_lines = 40
+                ctx_before = 5
+                ctx_after = 15
+                raw_line = ENVIRON["APKG_LINE"]
+                raw_end = ENVIRON["APKG_END"]
+                has_line = (raw_line ~ /^[1-9][0-9]*$/)
+                has_end = (raw_end ~ /^[1-9][0-9]*$/)
+                if (has_line) {
+                    t_start = raw_line + 0
+                    if (has_end) {
+                        t_end = raw_end + 0
+                        if (t_end < t_start) t_end = t_start
+                        win_start = (t_start > ctx_before) ? t_start - ctx_before : 1
+                        win_end = t_end + ctx_before
+                    } else {
+                        t_end = t_start
+                        win_start = (t_start > ctx_before) ? t_start - ctx_before : 1
+                        win_end = t_start + ctx_after
+                    }
+                    if (win_end - win_start + 1 > max_lines) {
+                        win_end = win_start + max_lines - 1
+                    }
+                } else {
+                    t_start = 0
+                    t_end = 0
+                    win_start = 1
+                    win_end = max_lines
+                }
+                printed = 0
+                truncated = 0
+            }
+            NR >= win_start && NR <= win_end {
+                mark = (has_line && NR >= t_start && NR <= t_end) ? ">" : " "
+                line_txt = $0
+                if (length(line_txt) > 2000) {
+                    line_txt = substr(line_txt, 1, 2000) "..."
+                }
+                printf "%s %4d | %s\n", mark, NR, line_txt
+                printed++
+                next
+            }
+            NR > win_end {
+                truncated = 1
+                exit 0
+            }
+            END {
+                if (NR == 0) {
+                    print "(empty file)"
+                } else if (printed == 0) {
+                    printf "(line %d past end of file; %d lines)\n", t_start, NR
+                } else if (truncated) {
+                    printf "... (truncated at line %d)\n", win_end
+                }
+            }
+        ' < $_sp) {
+            printf '(failed to read excerpt: %s)\n' $_display
+        }
+        return 0
+    }
+}
+
+if (! ~ $#* 2 3) {
+    echo 'apkg preview: usage: preview.rc SNAPSHOT_PATH INDEX [PREVIEW_FN]' >[1=2]
+    exit 2
+}
+
+_snap=$1
+_idx=$2
+_has_fn=no
+_fn_name=''
+if (~ $#* 3) {
+    _has_fn=yes
+    _fn_name=$3
+    if (~ $_fn_name '') {
+        echo 'apkg preview: preview function name must be non-empty' >[1=2]
+        exit 2
+    }
+}
+
+if (~ $_snap '') {
+    echo 'apkg preview: snapshot path must be non-empty' >[1=2]
+    exit 2
+}
+
+_safe_snap={_safe_path $_snap}
+if (! test -e $_safe_snap) {
+    printf 'apkg preview: snapshot not found: %s\n' $_snap >[1=2]
+    exit 1
+}
+if (test -d $_safe_snap) {
+    printf 'apkg preview: snapshot path is a directory: %s\n' $_snap >[1=2]
+    exit 1
+}
+if (! test -f $_safe_snap) {
+    printf 'apkg preview: snapshot path is not a regular file: %s\n' $_snap >[1=2]
+    exit 1
+}
+if (! test -r $_safe_snap) {
+    printf 'apkg preview: snapshot not readable: %s\n' $_snap >[1=2]
+    exit 1
+}
+
+_read_ok=no
+if (~ $_snap *.rcrsdata *.rcrs) {
+    if (_data={:read rcrs $_safe_snap}) {
+        _read_ok=yes
+    }
+} else {
+    if (~ $_snap *.json) {
+        if (_data={:read json $_safe_snap}) {
+            _read_ok=yes
+        }
+    } else {
+        if (_data={:read json $_safe_snap}) {
+            _read_ok=yes
+        } else {
+            if (_data={:read rcrs $_safe_snap}) {
+                _read_ok=yes
+            }
+        }
+    }
+}
+
+if (~ $_read_ok no) {
+    printf 'apkg preview: failed to parse snapshot: %s\n' $_snap >[1=2]
+    exit 1
+}
+
+if (! ~ **{:dict? $_data} true) {
+    echo 'apkg preview: snapshot must be a dictionary' >[1=2]
+    exit 1
+}
+if (! ~ **{:has? items $_data} true) {
+    echo 'apkg preview: snapshot missing "items" field' >[1=2]
+    exit 1
+}
+_items={:get items $_data}
+if (! ~ **{:vector? $_items} true) {
+    echo 'apkg preview: snapshot "items" must be an array' >[1=2]
+    exit 1
+}
+
+_count={:count $_items}
+_count_str={:to-string $_count}
+if (! _idx_in_range $_idx $_count_str) {
+    printf 'apkg preview: index out of range or invalid: %s (count=%s)\n' $_idx $_count_str >[1=2]
+    exit 1
+}
+
+_idx_num={:to-number $_idx}
+_item={:get $_idx_num $_items}
+if (! ~ **{:dict? $_item} true) {
+    printf 'apkg preview: item %s is not a dictionary\n' $_idx >[1=2]
+    exit 1
+}
+
+if (~ $_has_fn yes) {
+    $_fn_name $_item
+    _rc=$status
+    if (~ $_rc '') {
+        exit 0
+    }
+    if (env 'APKG_RC='^$_rc awk 'BEGIN { exit ENVIRON["APKG_RC"] ~ /^(0|[1-9][0-9]*)$/ ? 0 : 1 }') {
+        exit $_rc
+    }
+    exit 1
+}
+
+if (~ **{:has? previews $_data} true) {
+    _previews={:get previews $_data}
+    if (~ **{:dict? $_previews} true && ~ **{:has? $_idx $_previews} true) {
+        _prev={:get $_idx $_previews}
+        if (~ **{:string? $_prev} true) {
+            printf '%s' $_prev
+            exit 0
+        }
+    }
+}
+
+_cwd=''
+if (~ **{:has? cwd $_data} true) {
+    _cwd_val={:get cwd $_data}
+    if (~ **{:string? $_cwd_val} true) {
+        _cwd=$_cwd_val
+    }
+}
+
+_label=''
+if (~ **{:has? label $_item} true) {
+    _lbl_val={:get label $_item}
+    if (~ **{:string? $_lbl_val} true) {
+        _label=$_lbl_val
+    }
+}
+printf '%s\n' $_label
+
+if (~ **{:has? group $_item} true) {
+    _grp_val={:get group $_item}
+    if (~ **{:string? $_grp_val} true && ! ~ $_grp_val '') {
+        printf 'group: %s\n' $_grp_val
+    }
+}
+
+_render_tags $_item
+_render_action $_item
+
+if (~ **{:has? detail $_item} true) {
+    _det_val={:get detail $_item}
+    if (~ **{:string? $_det_val} true && ! ~ $_det_val '') {
+        printf '\n%s\n' $_det_val
+    }
+}
+
+if (~ **{:has? path $_item} true) {
+    _path_val={:get path $_item}
+    if (~ **{:string? $_path_val} true && ! ~ $_path_val '') {
+        _resolved={_resolve_path $_path_val $_cwd}
+        _line_str={_opt_pos_int_str $_item line}
+        _end_str={_opt_pos_int_str $_item end_line}
+        _render_file_excerpt $_path_val $_resolved $_line_str $_end_str
+    }
+}
+
+exit 0

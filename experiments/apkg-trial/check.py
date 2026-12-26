@@ -16,6 +16,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 APKG_DIR = REPO_ROOT / "examples" / "apkg"
 CORE_RC = APKG_DIR / "core.rc"
+PREVIEW_RC = APKG_DIR / "preview.rc"
 SCHEMA_PATH = APKG_DIR / "bundle.schema.json"
 STRICT_SCHEMA_PATH = APKG_DIR / "bundle.strict.schema.json"
 
@@ -924,8 +925,347 @@ apkg:inspect-script $b
         assert_fail(proc, "apkg:inspect-script syntax error")
 
 
+def test_preview(shell: str) -> None:
+    assert_true(PREVIEW_RC.is_file(), f"missing {PREVIEW_RC}")
+    chk = subprocess.run(
+        [shell, "--check", str(PREVIEW_RC)],
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+    assert_ok(chk, "rcrs --check preview.rc")
+
+    with tempfile.TemporaryDirectory(prefix="apkg-preview-test-") as tmp:
+        tmp_path = Path(tmp)
+        work_dir = tmp_path / "repo"
+        other_dir = tmp_path / "other"
+        sub_dir = work_dir / "src"
+        sub_dir.mkdir(parents=True)
+        other_dir.mkdir(parents=True)
+
+        # File with 80 lines for bounded excerpt testing
+        long_file = sub_dir / "sample.rc"
+        long_file.write_text(
+            "".join(f"line-{i:02d} content\n" for i in range(1, 81)),
+            encoding="utf-8",
+        )
+
+        # Absolute file outside repo cwd
+        abs_file = tmp_path / "abs.txt"
+        abs_file.write_text("abs-1\nabs-2\nabs-3\n", encoding="utf-8")
+
+        # Adversarial file in work_dir (leading dash, apostrophe, $(touch ...), wildcard)
+        marker1_name = "marker1"
+        marker1_candidates = (
+            tmp_path / marker1_name,
+            work_dir / marker1_name,
+            other_dir / marker1_name,
+            REPO_ROOT / marker1_name,
+        )
+        marker2 = tmp_path / "marker2"
+        pwned_action = tmp_path / "pwned-action"
+        evil_name = f"-evil's $(touch {marker1_name}) *.txt"
+        evil_file = work_dir / evil_name
+        evil_file.write_text(
+            "EVIL_LINE_ONE\nEVIL_LINE_TWO\n",
+            encoding="utf-8",
+        )
+        evil_label = f"tab\there\nsecond line $(touch {marker2})"
+        evil_detail = f"detail\twith\ttabs\nand $(touch {marker2}) payload"
+
+        snapshot = {
+            "cwd": str(work_dir),
+            "items": [
+                {
+                    "id": "1",
+                    "label": "Inspect sample range",
+                    "group": "high",
+                    "tags": ["security", "review"],
+                    "detail": "Check bounds around lines 30-32.",
+                    "path": "src/sample.rc",
+                    "line": 30,
+                    "end_line": 32,
+                    "action": {"op": "move", "from": "a.rc", "to": "archive/a.rc"},
+                },
+                {
+                    "id": "2",
+                    "label": "Has precomputed preview",
+                    "group": "custom",
+                    "detail": "Should be shadowed by previews[2].",
+                },
+                {
+                    "id": "3",
+                    "label": "Null preview falls through",
+                    "group": "fallback",
+                    "detail": "Strict null preview should render structured view.",
+                    "path": str(abs_file),
+                    "line": 2,
+                    "end_line": None,
+                    "tags": None,
+                    "action": {"op": "move", "from": None, "to": "dest.txt", "argv": None},
+                },
+                {
+                    "id": "4",
+                    "label": "Strict null command and missing file",
+                    "group": None,
+                    "detail": None,
+                    "path": "does-not-exist.rc",
+                    "line": None,
+                    "end_line": None,
+                    "tags": None,
+                    "action": {"op": "command", "from": None, "to": None, "argv": None},
+                },
+                {
+                    "id": "5",
+                    "label": "Command action not executed",
+                    "path": "src",
+                    "action": {"op": "command", "argv": ["touch", str(pwned_action)]},
+                },
+                {
+                    "id": "6",
+                    "label": "No line number bounded excerpt",
+                    "path": "src/sample.rc",
+                },
+                {
+                    "id": "7",
+                    "label": evil_label,
+                    "detail": evil_detail,
+                    "path": evil_name,
+                    "line": 1,
+                    "end_line": 2,
+                },
+                {
+                    "id": "8",
+                    "label": "Null action item",
+                    "action": None,
+                },
+            ],
+            "previews": {
+                "2": "PRECOMPUTED_CUSTOM_PREVIEW\nSECOND_CUSTOM_LINE\n",
+                "3": None,
+            },
+        }
+        snap_json = tmp_path / "snapshot.json"
+        snap_json.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        def run_preview(*args: str, cwd: Path = other_dir) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [shell, "--clean", str(PREVIEW_RC), *args],
+                text=True,
+                capture_output=True,
+                cwd=str(cwd),
+                timeout=20,
+            )
+
+        # 1. Structured preview with cwd resolution & bounded line excerpt
+        proc = run_preview(str(snap_json), "1")
+        assert_ok(proc, "preview item 1")
+        assert_eq(proc.stderr, "", "preview item 1 stderr must be empty")
+        for needle in (
+            "Inspect sample range",
+            "high",
+            "security",
+            "review",
+            "Check bounds around lines 30-32.",
+            "move",
+            "a.rc",
+            "archive/a.rc",
+            "src/sample.rc",
+            "30",
+            "line-30 content",
+            "31",
+            "line-31 content",
+            "32",
+            "line-32 content",
+        ):
+            assert_true(needle in proc.stdout, f"item 1 missing {needle!r}:\n{proc.stdout}")
+        assert_true("line-01 content" not in proc.stdout, f"excerpt not bounded at start:\n{proc.stdout}")
+        assert_true("line-80 content" not in proc.stdout, f"excerpt not bounded at end:\n{proc.stdout}")
+
+        # 2. Precomputed custom preview (no extra blank line when trailing newline present)
+        proc = run_preview(str(snap_json), "2")
+        assert_ok(proc, "preview item 2 (precomputed)")
+        assert_eq(
+            proc.stdout,
+            "PRECOMPUTED_CUSTOM_PREVIEW\nSECOND_CUSTOM_LINE\n",
+            "precomputed preview output",
+        )
+
+        # 3. Null preview falls through; absolute path; strict null move action -> JSON
+        proc = run_preview(str(snap_json), "3")
+        assert_ok(proc, "preview item 3 (null preview + strict null move)")
+        for needle in ("Null preview falls through", "fallback", "abs-2", '"from":null'):
+            assert_true(needle in proc.stdout, f"item 3 missing {needle!r}:\n{proc.stdout}")
+        assert_true("move null -> dest.txt" not in proc.stdout, f"null move leaked:\n{proc.stdout}")
+
+        # 4. Strict null command action -> JSON; missing file handled cleanly
+        proc = run_preview(str(snap_json), "4")
+        assert_ok(proc, "preview item 4 (strict null cmd + missing file)")
+        assert_true('"argv":null' in proc.stdout, f"null cmd did not fall back to JSON:\n{proc.stdout}")
+        assert_true("command null" not in proc.stdout, f"null cmd leaked:\n{proc.stdout}")
+        assert_true("not found" in proc.stdout.lower(), f"missing file note absent:\n{proc.stdout}")
+
+        # 5. Passive command action not executed; directory path handled cleanly
+        proc = run_preview(str(snap_json), "5")
+        assert_ok(proc, "preview item 5 (command action + directory)")
+        assert_true(not pwned_action.exists(), "preview executed passive command action!")
+        assert_true("command" in proc.stdout and "touch" in proc.stdout, f"action absent:\n{proc.stdout}")
+        assert_true("directory" in proc.stdout.lower(), f"directory note absent:\n{proc.stdout}")
+
+        # 6. No line/end_line still bounds excerpt from start of file
+        proc = run_preview(str(snap_json), "6")
+        assert_ok(proc, "preview item 6 (no line bounds)")
+        assert_true("line-01 content" in proc.stdout, f"missing line 1:\n{proc.stdout}")
+        assert_true("line-80 content" not in proc.stdout, f"unbounded excerpt:\n{proc.stdout}")
+
+        # 7. Review Focus #1: adversarial path + tabs/newlines/$(touch ...) with snapshot cwd
+        proc = run_preview(str(snap_json), "7")
+        assert_ok(proc, "preview item 7 (adversarial with cwd)")
+        assert_eq(proc.stderr, "", "preview item 7 stderr must be empty")
+        for needle in (evil_label, evil_detail, "EVIL_LINE_ONE", "EVIL_LINE_TWO"):
+            assert_true(needle in proc.stdout, f"item 7 missing {needle!r}:\n{proc.stdout}")
+        assert_true(
+            all(not p.exists() for p in marker1_candidates),
+            "adversarial path executed $(touch marker1)!",
+        )
+        assert_true(not marker2.exists(), "adversarial label/detail executed $(touch marker2)!")
+
+        # 7b. Review Focus #1: same adversarial relative path WITHOUT snapshot cwd (tests leading-dash ./ prefix)
+        snap_no_cwd = tmp_path / "snapshot-no-cwd.json"
+        snap_no_cwd.write_text(
+            json.dumps(
+                {
+                    "items": [
+                        {
+                            "id": "1",
+                            "label": evil_label,
+                            "detail": evil_detail,
+                            "path": evil_name,
+                            "line": 1,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = run_preview(str(snap_no_cwd), "1", cwd=work_dir)
+        assert_ok(proc, "preview adversarial without snapshot cwd")
+        for needle in (evil_label, evil_detail, "EVIL_LINE_ONE", "EVIL_LINE_TWO"):
+            assert_true(needle in proc.stdout, f"no-cwd adversarial missing {needle!r}:\n{proc.stdout}")
+        assert_true(
+            all(not p.exists() for p in marker1_candidates),
+            "no-cwd adversarial path executed $(touch marker1)!",
+        )
+        assert_true(not marker2.exists(), "no-cwd adversarial label/detail executed $(touch marker2)!")
+
+        # 7c. Review Focus #1: NUL byte in path rejected cleanly without error
+        snap_nul = tmp_path / "snapshot-nul.json"
+        snap_nul.write_text(
+            json.dumps(
+                {
+                    "cwd": str(work_dir),
+                    "items": [{"id": "1", "label": "NUL path", "path": "a\x00b.txt"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        proc = run_preview(str(snap_nul), "1")
+        assert_ok(proc, "preview NUL path")
+        assert_eq(proc.stderr, "", "preview NUL path stderr must be empty")
+        assert_true("nul" in proc.stdout.lower(), f"NUL path note absent:\n{proc.stdout}")
+
+        # 8. Null action item renders cleanly
+        proc = run_preview(str(snap_json), "8")
+        assert_ok(proc, "preview item 8 (null action)")
+        assert_true("Null action item" in proc.stdout, f"item 8 missing label:\n{proc.stdout}")
+
+        # 9. Native .rcrsdata snapshot format supported
+        snap_rcrs = tmp_path / "snapshot.rcrsdata"
+        conv = run_rcrs(
+            shell,
+            f":read json {rc_quote(str(snap_json))} |> :to rcrs > {rc_quote(str(snap_rcrs))}\n",
+            cwd=other_dir,
+        )
+        assert_ok(conv, "convert snapshot to .rcrsdata")
+        proc = run_preview(str(snap_rcrs), "1")
+        assert_ok(proc, "preview .rcrsdata item 1")
+        assert_true("line-30 content" in proc.stdout, f".rcrsdata preview missing line-30:\n{proc.stdout}")
+
+        # 10. Optional 3rd arg PREVIEW_FN (inherited named function from parent native rcrs shell)
+        parent_script = f"""
+fn apkg_test_prev_ok {{
+    _lbl={{:get label $1}}
+    _grp={{:get group 'none' $1}}
+    printf 'FN_PREVIEW:%s:%s\\n' $_lbl $_grp
+}}
+fn apkg_test_prev_fail {{
+    echo 'custom preview failed' >[1=2]
+    return 7
+}}
+{rc_quote(shell)} {rc_quote(str(PREVIEW_RC))} {rc_quote(str(snap_json))} 2 apkg_test_prev_ok
+"""
+        proc = subprocess.run(
+            [shell, "--clean"],
+            input=parent_script,
+            text=True,
+            capture_output=True,
+            cwd=str(other_dir),
+            timeout=20,
+        )
+        assert_ok(proc, "preview with PREVIEW_FN override")
+        assert_eq(
+            proc.stdout,
+            "FN_PREVIEW:Has precomputed preview:custom\n",
+            "PREVIEW_FN must override precomputed preview",
+        )
+
+        fail_script = f"""
+fn apkg_test_prev_fail {{
+    echo 'custom preview failed' >[1=2]
+    return 7
+}}
+{rc_quote(shell)} {rc_quote(str(PREVIEW_RC))} {rc_quote(str(snap_json))} 1 apkg_test_prev_fail
+"""
+        proc = subprocess.run(
+            [shell, "--clean"],
+            input=fail_script,
+            text=True,
+            capture_output=True,
+            cwd=str(other_dir),
+            timeout=20,
+        )
+        assert_eq(proc.returncode, 7, "PREVIEW_FN exit status must propagate")
+        assert_true("custom preview failed" in proc.stderr, f"missing fn stderr: {proc.stderr!r}")
+
+        # 11. Invalid / out-of-range indices and bad invocations
+        for bad_idx in ("0", "-1", "9", "99", "01", "abc", "1.5", "", "1; echo pwn"):
+            proc = run_preview(str(snap_json), bad_idx)
+            assert_fail(proc, f"invalid index {bad_idx!r}")
+            assert_true(proc.stderr.strip() != "", f"expected stderr diagnostic for index {bad_idx!r}")
+
+        empty_snap = tmp_path / "empty.json"
+        empty_snap.write_text(json.dumps({"items": []}), encoding="utf-8")
+        proc = run_preview(str(empty_snap), "1")
+        assert_fail(proc, "empty items snapshot index 1")
+        assert_true(proc.stderr.strip() != "", "expected stderr diagnostic for empty items")
+
+        proc = run_preview(str(snap_json), "1", "")
+        assert_fail(proc, "empty PREVIEW_FN")
+        assert_true(proc.stderr.strip() != "", "expected stderr diagnostic for empty PREVIEW_FN")
+
+        proc = run_preview(str(tmp_path / "missing.json"), "1")
+        assert_fail(proc, "missing snapshot file")
+        assert_true(proc.stderr.strip() != "", "expected stderr diagnostic for missing snapshot")
+
+        for bad_args in ((), (str(snap_json),), (str(snap_json), "1", "fn", "extra")):
+            proc = run_preview(*bad_args)
+            assert_fail(proc, f"wrong arg count {len(bad_args)}")
+            assert_true(proc.stderr.strip() != "", f"expected stderr diagnostic for {len(bad_args)} args")
+
+
 TESTS = {
     "core": test_core,
+    "preview": test_preview,
 }
 
 
