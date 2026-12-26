@@ -72,7 +72,7 @@ workspace.
 ## Consume handback envelopes as scoped focus
 
 When the user sends back either a `.handback.json` file path (for example
-`apkg handback (512 bytes): /tmp/rcrs-apkg-501/...handback.json`) or inline
+`apkg handback (6144 bytes): /tmp/rcrs-apkg-501/...handback.json`) or inline
 handback JSON:
 
 - Read `selected_items` and `note` (plus `source_bundle` for workspace context).

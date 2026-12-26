@@ -488,7 +488,7 @@ namespace apkg {
                 _sout={_safe_path $_out}
                 _n={_inc_str $_n}
             }
-            _tmp=$_dir^'/.tmp-'^$_ts^'-'^$_slug^'-'^$pid^'.apkg.json'
+            _tmp=$_dir^'/.tmp-'^$_ts^'-'^$_slug^'-'^$pid^'.apkg.tmp'
             :to json $_to_save > $_tmp || {
                 rm -f -- $_tmp
                 echo 'apkg: failed to serialize bundle to '^$_tmp >[1=2]
@@ -514,7 +514,7 @@ namespace apkg {
             _dir={store-dir} || return 1
             _sdir={_safe_path $_dir}
             _here=``($nl){pwd -P}
-            _files=``($nl){find $_sdir -maxdepth 1 -type f -name '*.apkg.json' | sort -r}
+            _files=``($nl){find $_sdir -maxdepth 1 -type f -name '*.apkg.json' ! -name '.tmp-*' | sort -r}
             _rows={{}}
             for (_file in $_files) {
                 _doc={:read json $_file >[2]/dev/null}

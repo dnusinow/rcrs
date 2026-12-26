@@ -47,7 +47,7 @@ All 7 suites (`core`, `preview`, `browse`, `endpoints`, `ask`, `producers`,
      `apkg ask claude 'Map the error-handling paths'` (using `--slug` for each).
   2. Confirm each provider returns a validated v1 bundle saved in the handoff
      store, writes no workspace files, and leaves `git status` clean.
-  3. Chain and merge two passes:
+  3. Chain and merge two passes (`a={apkg ask codex '...'}`, `b={apkg ask agy '...'}`):
      `apkg merge $a $b |> apkg browse |> apkg handback --note 'Combined pass'`.
   4. Test `--no-tools` (confirm fail-closed behavior on providers without native
      tool-disabling), `--inherit-config` (confirm writes stay blocked), and a

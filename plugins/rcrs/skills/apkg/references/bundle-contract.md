@@ -54,7 +54,7 @@ providers such as `codex` `--output-schema`: all root, item, and `action` keys
 are required, optional fields allow `null`, and `additionalProperties` is
 `false`. `apkg ask` strips `null` optionals before saving.
 
-### Example v1 bundle
+### Example v1 bundle (illustrative example)
 
 ```json
 {

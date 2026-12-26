@@ -578,6 +578,23 @@ apkg:load latest |> apkg:summary |> :to json
                 f"summary stderr missing {needle!r}: {proc.stderr!r}",
             )
 
+        # stray atomic-save temp file is ignored cleanly by list --all with empty stderr
+        stray_tmp_path = store_dir / ".tmp-123-aborted-999.apkg.tmp"
+        stray_tmp_path.write_text("{aborted write", encoding="utf-8")
+        proc = run_rcrs(
+            shell,
+            f"""
+. {rc_quote(str(CORE_RC))}
+apkg:list --all |> :to json
+""",
+            cwd=ws_b,
+            env=env,
+        )
+        assert_ok(proc, "apkg:list --all ignores stray .apkg.tmp")
+        assert_eq(proc.stderr, "", "apkg:list --all stderr must be empty with stray .apkg.tmp")
+        assert_eq(len(json.loads(proc.stdout)), 1, "list --all finds only valid bundle")
+        stray_tmp_path.unlink()
+
         # corrupt .apkg.json is skipped by list, and failed load leaves apkg:last untouched
         corrupt_path = store_dir / "20990101-000000-corrupt.apkg.json"
         corrupt_path.write_text("{not valid json", encoding="utf-8")

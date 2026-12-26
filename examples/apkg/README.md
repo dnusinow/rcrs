@@ -81,7 +81,9 @@ apkg load latest |> apkg inspect-script
 
 `apkg ask` runs `codex`, `agy`, `claude`, or `custom` in strict local read-only
 isolation by default (disabling MCP servers, hooks, plugins, and web search
-where supported):
+where supported); see [experiments/apkg-trial/README.md](../../experiments/apkg-trial/README.md)
+for live online verification status of `agy` `--settings` isolation keys,
+`claude` CLI flags, and `codex` `--inherit-config` `approval_policy`:
 
 ```rc
 apkg ask codex 'Review the staged diff for edge cases' |> apkg browse |> apkg jump
@@ -132,8 +134,12 @@ apkg load latest |> apkg browse \
   --label lam{ :get label $1 } \
   --group lam{ :get group 'other' $1 } \
   --preview lam{ :get detail '' $1 } \
-  --actions {{'ctrl-o': lam{ apkg jump $1 }}}
+  --actions {{'ctrl-j': lam{ :assoc items {{ $1 }} $2 |> apkg jump }}}
 ```
+
+(`ctrl-o` quick-jump is already built into `apkg browse`; custom `--actions`
+callbacks receive `(item, bundle)` as `$1` and `$2`, so wrapping `$1` inside
+`$2` preserves `cwd`.)
 
 ## Desugared Native `:update items` Equivalents
 
@@ -196,10 +202,10 @@ selected by `apkg jump`.
 | `RCRS_APKG_ROOT` | `$1`, existing `apkg:root`, `./examples/apkg`, `.` | `apkg.rc`, `core.rc` |
 | `RCRS_APKG_DIR` | `/tmp/rcrs-apkg-<uid>` (mode `0700`) | `core.rc`, `browse.rc`, `endpoints.rc`, `ask.rc` |
 | `RCRS_APKG_BIN` | `$0` (if executable), then `rcrs` on `PATH` | `core.rc`, `browse.rc`, `producers.rc` |
-| `RCRS_APKG_EDITOR` | `VISUAL`, `EDITOR`, `code`, macOS VS Code app bundle | `endpoints.rc` |
+| `RCRS_APKG_EDITOR` | `code` on `PATH`, macOS VS Code app bundle (`/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code`), `VISUAL`, `EDITOR` | `endpoints.rc` |
 | `RCRS_APKG_CLIPBOARD_CMD` | `pbcopy`, `wl-copy`, `xclip` | `endpoints.rc` |
 | `RCRS_APKG_CODEX_BIN` | `codex` on `PATH` | `ask.rc` |
 | `RCRS_APKG_AGY_BIN` | `agy` on `PATH` | `ask.rc` |
 | `RCRS_APKG_CLAUDE_BIN` | `claude` on `PATH` | `ask.rc` |
 | `RCRS_APKG_CUSTOM_CMD` | *(required when provider is `custom`)* | `ask.rc` |
-| `VISUAL`, `EDITOR` | fallback after `RCRS_APKG_EDITOR` | `endpoints.rc` |
+| `VISUAL`, `EDITOR` | fallback after `RCRS_APKG_EDITOR`, `code` on `PATH`, and macOS VS Code app bundle | `endpoints.rc` |
