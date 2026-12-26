@@ -57,8 +57,17 @@ the call. `file=() { … }` gives this loop a temporary binding.
 The previous binding is restored when the group ends. A sourced file
 runs in the current shell. Load a trusted helper with `. ./jump.rc`,
 then type `workroot`. Running `rcrs jump.rc` only defines the function
-in a child. Keep effects such as `cd` out of byte pipelines and substitutions
-when the caller needs to see them.
+in a child. In native rcrs the final byte-pipeline stage runs in the current
+evaluator. Earlier stages and backquote substitutions run in children.
+A `cd` in the final stage can therefore change the caller's directory.
+
+Named functions read the bindings active at the call site. A
+`lam{ ... }` captures bindings when constructed. Call a lambda variable
+as `$callback arg`, or obtain a named function as a value with
+`callback={:ref name}`. Use `namespace app { ... }` to group related
+definitions, then call `app:name` or use `import app name` for a live alias.
+Native child rcrs processes inherit named functions. Use `export NAME`
+to pass a serializable structured variable to a new native child.
 
 ## Capturing output
 

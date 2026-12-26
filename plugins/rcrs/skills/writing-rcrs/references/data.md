@@ -9,6 +9,30 @@ structured value. Decide which result the next step needs.
 - **Arguments** — `**{:get files $cfg}` recursively projects a scalar or collection.
 - **Condition** — `if (~ **{':has?' files $cfg} true) …` tests a boolean via status.
 
+## Choose a library operation
+
+Native rcrs includes the data library in the `rcrs` namespace. Use
+`:NAME` or `rcrs:NAME` directly. A script that wants a bare alias can
+declare it with `import rcrs NAME`. Look up the installed signature with
+`help :reduce |> :get usage |> :to json`.
+
+| Task | Operations and argument order |
+| --- | --- |
+| Read a document | `:read FORMAT PATH` or `:parse FORMAT TEXT` for JSON, YAML, TOML, or native rcrs documents (lowercase format names). |
+| Look up or edit a field | `:get PATH [DEFAULT] VALUE`, `:assoc PATH NEW VALUE`, `:update PATH CALLBACK VALUE`. Edits return a new value. Bind it to retain the change. |
+| Reshape a record | `:select-keys KEYS DICT`, `:rename-keys RENAMES DICT`, or `:merge DEFAULTS DICT` for a shallow merge with the final dictionary winning. |
+| Transform a list | `:map` collects callback results. `:filter` keeps items whose callback returns boolean true. `:sort-by` takes a string or numeric key callback with a consistent key type. `:group-by` takes a string key callback. |
+| Accumulate | `:reduce CALLBACK INITIAL LIST` calls the callback with the accumulator in `$1` and the item in `$2`. An empty list returns the initial value. |
+
+For example, normalize a numeric field and sort the resulting records.
+Input such as `[{"rank":"10"},{"rank":"2"}]` produces `[{"rank":2},{"rank":10}]`.
+
+```rc
+number={:ref :to-integer}
+normalize=lam{ :update rank $number $1 }
+:read json - |> :map $normalize |> :sort-by lam{ :get rank $1 } |> :to json
+```
+
 ## Follow a small example
 
 ```rc
@@ -16,6 +40,12 @@ cfg={{files: {{'read me', 'literal*'}}}}
 printf '<%s>\n' **{:get files $cfg}
 :get files $cfg |> :count |> :to json
 ```
+
+Use `$cfg(files)` for a literal field or `$cfg(files)(1)` for its first
+item. `{{}}` is an empty structured list and `{{:}}` an empty dictionary.
+Use `*{$items}` to pass one argument per immediate list element (or
+dictionary key), keeping nested values intact for a receiving function.
+Use `**{$items}` when the receiver needs recursively projected words.
 
 The first command after the assignment passes two literal arguments.
 The next writes the JSON number `2`. A dictionary separates each key and value with a colon. A list is one value when passed to an rcrs function. A flat
