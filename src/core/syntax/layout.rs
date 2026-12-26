@@ -1,4 +1,6 @@
-use super::{Command, Dialect, Error, SourceMode, Token, parse_source, validate_profile_blocks};
+use super::{
+    Command, Dialect, SourceMode, SyntaxError, Token, parse_source, validate_profile_blocks,
+};
 use std::ops::Range;
 
 // These annotations are consumed by the source formatter, independently of
@@ -183,7 +185,7 @@ pub(crate) fn parse_for_format(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
-) -> Result<FormatParse, Error> {
+) -> Result<FormatParse, SyntaxError> {
     let parsed = parse_source(source, dialect, structured_data, SourceMode::Format);
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);

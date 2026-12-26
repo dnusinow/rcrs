@@ -480,7 +480,7 @@ fn run_stdin(shell: &mut Shell, verbose: bool) -> Result<i32, (u8, String)> {
         }
         match core::syntax::check_with_data(&source, shell.dialect(), shell.structured_data()) {
             Err(error) if error.is_incomplete() && consumed > 0 => continue,
-            Err(error) => return Err(shell_error(shell, error, false)),
+            Err(error) => return Err(shell_error(shell, error.into(), false)),
             Ok(()) => {}
         }
         status = shell

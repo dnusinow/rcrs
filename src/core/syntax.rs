@@ -6,9 +6,95 @@ use layout::{Capture, HereDocument, PartKind, SimplePart, Stage, Statement};
 #[allow(unused_imports)]
 pub(super) use layout::{FormatParse, Group, GroupKind, SliceKind, SourceSlice, parse_for_format};
 
-use super::{Dialect, Error};
 use crate::data::Value;
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, fmt, ops::Range};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialect {
+    #[default]
+    Plan9Port,
+    Rakitzis,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    pub span: Range<usize>,
+    pub message: String,
+    incomplete: bool,
+    syntax_context: Option<(usize, String)>,
+}
+
+impl SyntaxError {
+    pub fn new(span: Range<usize>, message: impl Into<String>) -> Self {
+        Self {
+            span,
+            message: message.into(),
+            incomplete: false,
+            syntax_context: None,
+        }
+    }
+
+    fn incomplete(offset: usize, message: impl Into<String>) -> Self {
+        let mut error = Self::new(offset..offset, message);
+        error.incomplete = true;
+        error
+    }
+
+    pub fn is_incomplete(&self) -> bool {
+        self.incomplete
+    }
+
+    pub fn syntax_context(&self) -> Option<(usize, &str)> {
+        self.syntax_context
+            .as_ref()
+            .map(|(line, token)| (*line, token.as_str()))
+    }
+
+    pub fn rakitzis_message(&self, interactive: bool) -> String {
+        match (&self.syntax_context, interactive) {
+            (Some(_), true) => "syntax error".to_owned(),
+            (Some((line, token)), false) => format!("line {line}: syntax error near {token}"),
+            (None, _) => self.message.clone(),
+        }
+    }
+}
+
+impl fmt::Display for SyntaxError {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.span.is_empty() {
+            write!(output, "{}", self.message)
+        } else {
+            write!(output, "byte {}: {}", self.span.start + 1, self.message)
+        }
+    }
+}
+
+impl std::error::Error for SyntaxError {}
+
+pub fn display_text(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '\n' => text.push_str("\\n"),
+                '\r' => text.push_str("\\r"),
+                '\t' => text.push_str("\\t"),
+                ch if ch.is_control() && ch.is_ascii() => {
+                    write!(text, "\\x{:02x}", u32::from(ch)).expect("writing to String");
+                }
+                ch if ch.is_control() => {
+                    write!(text, "\\u{{{:x}}}", u32::from(ch)).expect("writing to String");
+                }
+                ch => text.push(ch),
+            }
+        }
+        for byte in chunk.invalid() {
+            write!(text, "\\x{byte:02x}").expect("writing to String");
+        }
+    }
+    text
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
@@ -86,7 +172,7 @@ impl RedirectKind {
     }
 }
 
-pub fn lex(source: &[u8], dialect: Dialect) -> Result<Vec<Token>, Error> {
+pub fn lex(source: &[u8], dialect: Dialect) -> Result<Vec<Token>, SyntaxError> {
     lex_with_data(source, dialect, false)
 }
 
@@ -94,7 +180,7 @@ pub fn lex_with_data(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
-) -> Result<Vec<Token>, Error> {
+) -> Result<Vec<Token>, SyntaxError> {
     if structured_data && (source.contains(&b',') || source.windows(2).any(|bytes| bytes == b"{{"))
     {
         let parsed = parse_source(source, dialect, true, SourceMode::Tokens);
@@ -139,7 +225,7 @@ fn lex_into(
     path_parens: &HashSet<usize>,
     source_offset: usize,
     mut capture: Option<&mut Capture>,
-) -> Result<(), Error> {
+) -> Result<(), SyntaxError> {
     let mut here: Vec<usize> = Vec::new();
     let mut i = 0;
     let mut var = false;
@@ -162,7 +248,7 @@ fn lex_into(
             // the surrounding statement.
             let (_, length) =
                 crate::data::native_dictionary_prefix(&source[start..]).map_err(|error| {
-                    Error::new(start..i + 1, format!("config preferences: {error}"))
+                    SyntaxError::new(start..i + 1, format!("config preferences: {error}"))
                 })?;
             i = start + length;
             blocks.push((command..i, start..i));
@@ -259,12 +345,12 @@ fn lex_into(
             }
         }
         let op = match ch {
-            0 => return Err(Error::new(start..i, "NUL in source")),
+            0 => return Err(SyntaxError::new(start..i, "NUL in source")),
             b' ' | b'\t' | b'\r' => continue,
             b'\\' if next == Some(b'\n') => {
                 i += 1;
                 if i == source.len() {
-                    return Err(Error::incomplete(i, "escaped newline requires more input"));
+                    return Err(SyntaxError::incomplete(i, "escaped newline requires more input"));
                 }
                 if let Some(capture) = &mut capture {
                     capture.trivia.push(SourceSlice {
@@ -298,7 +384,7 @@ fn lex_into(
                     let body_start = i;
                     let body_end = loop {
                         if i >= source.len() {
-                            return Err(Error::incomplete(i, "heredoc incomplete"));
+                            return Err(SyntaxError::incomplete(i, "heredoc incomplete"));
                         }
                         let line_start = i;
                         let end = source[i..]
@@ -397,7 +483,7 @@ fn lex_into(
                 let mut word = Vec::new();
                 loop {
                     let Some(&byte) = source.get(i) else {
-                        return Err(Error::incomplete(
+                        return Err(SyntaxError::incomplete(
                             i,
                             if dialect == Dialect::Rakitzis {
                                 "eof in quoted string"
@@ -426,7 +512,7 @@ fn lex_into(
                     (b'<', Some(b'<')) => {
                         i += 1;
                         if structured_data && source.get(i) == Some(&b'<') {
-                            return Err(Error::new(
+                            return Err(SyntaxError::new(
                                 start..i + 1,
                                 "here strings require classic Rakitzis rc compatibility",
                             ));
@@ -546,7 +632,7 @@ fn lex_into(
         if tokens.get(redirect + 1).is_some() {
             here_marker(tokens, redirect)?;
         }
-        return Err(Error::incomplete(source.len(), "heredoc incomplete"));
+        return Err(SyntaxError::incomplete(source.len(), "heredoc incomplete"));
     }
     Ok(())
 }
@@ -580,7 +666,7 @@ fn starts_shell_word(tokens: &[Token], start: usize) -> bool {
     })
 }
 
-fn descriptor(source: &[u8], i: &mut usize, message: &'static str) -> Result<i32, Error> {
+fn descriptor(source: &[u8], i: &mut usize, message: &'static str) -> Result<i32, SyntaxError> {
     let start = *i;
     while source.get(*i).is_some_and(u8::is_ascii_digit) {
         *i += 1;
@@ -591,7 +677,7 @@ fn descriptor(source: &[u8], i: &mut usize, message: &'static str) -> Result<i32
     std::str::from_utf8(&source[start..*i])
         .unwrap()
         .parse()
-        .map_err(|_| Error::new(start..*i, "descriptor too large"))
+        .map_err(|_| SyntaxError::new(start..*i, "descriptor too large"))
 }
 
 fn delimiter(
@@ -599,7 +685,7 @@ fn delimiter(
     i: &mut usize,
     delimiter: u8,
     message: &'static str,
-) -> Result<(), Error> {
+) -> Result<(), SyntaxError> {
     if source.get(*i) == Some(&delimiter) {
         *i += 1;
         Ok(())
@@ -608,17 +694,17 @@ fn delimiter(
     }
 }
 
-fn scan_error(source: &[u8], index: usize, message: &'static str) -> Error {
+fn scan_error(source: &[u8], index: usize, message: &'static str) -> SyntaxError {
     if index == source.len() {
-        Error::incomplete(index, message)
+        SyntaxError::incomplete(index, message)
     } else {
-        Error::new(index..index + 1, message)
+        SyntaxError::new(index..index + 1, message)
     }
 }
 
-fn here_marker(tokens: &[Token], redirect: usize) -> Result<(Vec<u8>, bool), Error> {
+fn here_marker(tokens: &[Token], redirect: usize) -> Result<(Vec<u8>, bool), SyntaxError> {
     let Some(marker) = tokens.get(redirect + 1) else {
-        return Err(Error::incomplete(
+        return Err(SyntaxError::incomplete(
             tokens[redirect].span.end,
             "heredoc incomplete",
         ));
@@ -637,7 +723,7 @@ fn here_marker(tokens: &[Token], redirect: usize) -> Result<(Vec<u8>, bool), Err
     {
         Ok((word.clone(), *quoted))
     } else {
-        Err(Error::eval("eof-marker not a single literal word"))
+        Err(SyntaxError::new(0..0, "eof-marker not a single literal word"))
     }
 }
 
@@ -716,7 +802,7 @@ pub(crate) enum Command {
     Background(Box<Command>),
 }
 
-pub fn check(source: &[u8], dialect: Dialect) -> Result<(), Error> {
+pub fn check(source: &[u8], dialect: Dialect) -> Result<(), SyntaxError> {
     check_with_data(source, dialect, false)
 }
 
@@ -724,7 +810,7 @@ pub fn check_with_data(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
-) -> Result<(), Error> {
+) -> Result<(), SyntaxError> {
     parse_with_data(source, dialect, structured_data).map(|_| ())
 }
 
@@ -736,7 +822,7 @@ pub fn profile_declaration(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
-) -> Result<Option<ProfileDeclaration>, Error> {
+) -> Result<Option<ProfileDeclaration>, SyntaxError> {
     validate_profile_declaration(parse_source(
         source,
         dialect,
@@ -752,7 +838,7 @@ pub fn profile_declaration(
 pub fn migration_profile_declaration(
     source: &[u8],
     dialect: Dialect,
-) -> Result<Option<ProfileDeclaration>, Error> {
+) -> Result<Option<ProfileDeclaration>, SyntaxError> {
     let current = parse_source(source, dialect, true, SourceMode::Profile);
     let parsed = |source: &ParsedSource| source.lex_errors.is_empty() && source.tree.is_ok();
     let legacy_preferences = current
@@ -779,7 +865,7 @@ pub fn migration_profile_declaration(
     validate_profile_declaration(current)
 }
 
-fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDeclaration>, Error> {
+fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDeclaration>, SyntaxError> {
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);
     }
@@ -788,7 +874,7 @@ fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDe
     Ok(parsed.profile_blocks.into_iter().next())
 }
 
-fn validate_profile_blocks(tree: &Command, blocks: &[ProfileDeclaration]) -> Result<(), Error> {
+fn validate_profile_blocks(tree: &Command, blocks: &[ProfileDeclaration]) -> Result<(), SyntaxError> {
     let Command::List(commands) = tree else {
         unreachable!()
     };
@@ -804,14 +890,14 @@ fn validate_profile_blocks(tree: &Command, blocks: &[ProfileDeclaration]) -> Res
             _ => false,
         });
         if !standalone {
-            return Err(Error::new(
+            return Err(SyntaxError::new(
                 command.clone(),
                 "config preferences must be a standalone top-level profile declaration",
             ));
         }
     }
     if let Some((span, _)) = blocks.get(1) {
-        return Err(Error::new(
+        return Err(SyntaxError::new(
             span.clone(),
             "duplicate config preferences declaration",
         ));
@@ -955,7 +1041,7 @@ fn in_simple_command<T>(command: &Command, find: &impl Fn(&[Word]) -> Option<T>)
     }
 }
 
-pub(super) fn parse(source: &[u8], dialect: Dialect) -> Result<Command, Error> {
+pub(super) fn parse(source: &[u8], dialect: Dialect) -> Result<Command, SyntaxError> {
     parse_with_data(source, dialect, false)
 }
 
@@ -963,7 +1049,7 @@ pub(super) fn parse_with_data(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
-) -> Result<Command, Error> {
+) -> Result<Command, SyntaxError> {
     let parsed = parse_source(source, dialect, structured_data, SourceMode::Strict);
     if let Some(error) = parsed.lex_errors.into_iter().next() {
         return Err(error);
@@ -976,11 +1062,11 @@ pub(crate) fn parse_for_analysis(
     source: &[u8],
     dialect: Dialect,
     structured_data: bool,
-) -> (Command, Vec<Error>) {
+) -> (Command, Vec<SyntaxError>) {
     let parsed = parse_source(source, dialect, structured_data, SourceMode::Analysis);
     let tree = parsed.tree.unwrap_or(Command::List(Vec::new()));
     let mut errors = parsed.lex_errors;
-    let lexer_incomplete = errors.iter().any(Error::is_incomplete);
+    let lexer_incomplete = errors.iter().any(SyntaxError::is_incomplete);
     errors.extend(
         parsed
             .parser_errors
@@ -1024,9 +1110,9 @@ enum SourceMode {
 
 struct ParsedSource {
     tokens: Vec<Token>,
-    lex_errors: Vec<Error>,
-    tree: Result<Command, Error>,
-    parser_errors: Vec<Error>,
+    lex_errors: Vec<SyntaxError>,
+    tree: Result<Command, SyntaxError>,
+    parser_errors: Vec<SyntaxError>,
     profile_blocks: Vec<ProfileDeclaration>,
     capture: Option<Capture>,
 }
@@ -1118,7 +1204,7 @@ fn analysis_lex(
     structured_data: bool,
     ordinary_braces: &HashSet<usize>,
     path_parens: &HashSet<usize>,
-) -> (Vec<Token>, Vec<Error>) {
+) -> (Vec<Token>, Vec<SyntaxError>) {
     let mut errors = Vec::new();
     let mut tokens = Vec::new();
     let mut offset = 0;
@@ -1148,7 +1234,7 @@ fn analysis_lex(
         {
             error.message = format!(
                 "expected heredoc delimiter {}",
-                super::display_text(&marker)
+                display_text(&marker)
             );
         }
         tokens.extend(segment.into_iter().map(|mut token| {
@@ -1183,7 +1269,7 @@ struct Parser<'a> {
     dialect: Dialect,
     structured_data: bool,
     legacy_collections: bool,
-    recovery: Option<&'a mut Vec<Error>>,
+    recovery: Option<&'a mut Vec<SyntaxError>>,
     depth: usize,
     ordinary_braces: &'a HashSet<usize>,
     discovered_group: Option<usize>,
@@ -1204,11 +1290,11 @@ impl Parser<'_> {
             .map_or(self.eof..self.eof, |token| token.span.clone())
     }
 
-    fn error(&self, message: &'static str) -> Error {
+    fn error(&self, message: &'static str) -> SyntaxError {
         let mut error = if self.peek().is_some() {
-            Error::new(self.span(), message)
+            SyntaxError::new(self.span(), message)
         } else {
-            Error::incomplete(self.eof, message)
+            SyntaxError::incomplete(self.eof, message)
         };
         if self.recovery.is_none()
             && self.dialect == Dialect::Rakitzis
@@ -1269,7 +1355,7 @@ impl Parser<'_> {
         false
     }
 
-    fn expect(&mut self, op: Op, message: &'static str) -> Result<(), Error> {
+    fn expect(&mut self, op: Op, message: &'static str) -> Result<(), SyntaxError> {
         self.take(op)
             .then_some(())
             .ok_or_else(|| self.error(message))
@@ -1311,11 +1397,11 @@ impl Parser<'_> {
         while self.take(Op::Newline) {}
     }
 
-    fn recover(&mut self, error: Error, start: usize, close: Option<Op>) -> Result<(), Error> {
+    fn recover(&mut self, error: SyntaxError, start: usize, close: Option<Op>) -> Result<(), SyntaxError> {
         let Some(errors) = &mut self.recovery else {
             return Err(error);
         };
-        if !error.is_incomplete() || !errors.iter().any(Error::is_incomplete) {
+        if !error.is_incomplete() || !errors.iter().any(SyntaxError::is_incomplete) {
             errors.push(error);
         }
         if self.index == start && self.peek().is_some() {
@@ -1337,19 +1423,19 @@ impl Parser<'_> {
 
     fn without_else_boundary<T>(
         &mut self,
-        parse: impl FnOnce(&mut Self) -> Result<T, Error>,
-    ) -> Result<T, Error> {
+        parse: impl FnOnce(&mut Self) -> Result<T, SyntaxError>,
+    ) -> Result<T, SyntaxError> {
         let previous = std::mem::replace(&mut self.else_boundary, false);
         let result = parse(self);
         self.else_boundary = previous;
         result
     }
 
-    fn list(&mut self, close: Option<Op>) -> Result<Command, Error> {
+    fn list(&mut self, close: Option<Op>) -> Result<Command, SyntaxError> {
         self.without_else_boundary(|parser| parser.list_inner(close))
     }
 
-    fn grouped_list(&mut self, close: Op, kind: GroupKind) -> Result<Command, Error> {
+    fn grouped_list(&mut self, close: Op, kind: GroupKind) -> Result<Command, SyntaxError> {
         let open = self.index - 1;
         let body = self.list(Some(close))?;
         self.record_group(kind, open, 1);
@@ -1370,7 +1456,7 @@ impl Parser<'_> {
         }
     }
 
-    fn list_inner(&mut self, close: Option<Op>) -> Result<Command, Error> {
+    fn list_inner(&mut self, close: Option<Op>) -> Result<Command, SyntaxError> {
         let mut commands = Vec::new();
         loop {
             if self.take(Op::Newline) || self.take(Op::Semi) {
@@ -1444,8 +1530,8 @@ impl Parser<'_> {
 
     fn bounded_depth<T>(
         &mut self,
-        parse: impl FnOnce(&mut Self) -> Result<T, Error>,
-    ) -> Result<T, Error> {
+        parse: impl FnOnce(&mut Self) -> Result<T, SyntaxError>,
+    ) -> Result<T, SyntaxError> {
         if self.depth >= 128 {
             return Err(self.error("syntax nesting limit exceeded"));
         }
@@ -1455,17 +1541,17 @@ impl Parser<'_> {
         result
     }
 
-    fn command(&mut self, min: u8) -> Result<Command, Error> {
+    fn command(&mut self, min: u8) -> Result<Command, SyntaxError> {
         self.bounded_depth(|parser| parser.command_inner(min))
     }
 
-    fn command_inner(&mut self, min: u8) -> Result<Command, Error> {
+    fn command_inner(&mut self, min: u8) -> Result<Command, SyntaxError> {
         let start = self.index;
         let left = self.prefix()?;
         self.command_tail(left, min, start)
     }
 
-    fn command_tail(&mut self, mut left: Command, min: u8, start: usize) -> Result<Command, Error> {
+    fn command_tail(&mut self, mut left: Command, min: u8, start: usize) -> Result<Command, SyntaxError> {
         let mut operators = 0;
         loop {
             let (priority, operator) = match self.peek() {
@@ -1521,7 +1607,7 @@ impl Parser<'_> {
                     if !matches!(left, Command::DataPipe(..) | Command::Simple(..))
                         || !matches!(right, Command::Simple(..))
                     {
-                        return Err(Error::new(
+                        return Err(SyntaxError::new(
                             operator_span,
                             "expected simple commands on both sides of the data pipe",
                         ));
@@ -1556,7 +1642,7 @@ impl Parser<'_> {
         with_data_stage_redirects(command, leading)
     }
 
-    fn control_body(&mut self) -> Result<Command, Error> {
+    fn control_body(&mut self) -> Result<Command, SyntaxError> {
         let before_newline = self.index;
         self.newline();
         let start = self.index;
@@ -1570,7 +1656,7 @@ impl Parser<'_> {
         Ok(body)
     }
 
-    fn prefix(&mut self) -> Result<Command, Error> {
+    fn prefix(&mut self) -> Result<Command, SyntaxError> {
         if self.take(Op::LeftBrace) {
             let body = self.grouped_list(Op::RightBrace, GroupKind::Block)?;
             let redirects = self.redirects()?;
@@ -1731,7 +1817,7 @@ impl Parser<'_> {
         self.simple_prefix(first)
     }
 
-    fn simple_prefix(&mut self, first: Word) -> Result<Command, Error> {
+    fn simple_prefix(&mut self, first: Word) -> Result<Command, SyntaxError> {
         if self.take(Op::Eq) {
             let value = self.assignment_value()?;
             let body = if self.at_end() {
@@ -1791,7 +1877,7 @@ impl Parser<'_> {
         Ok(Command::Simple(words, redirects))
     }
 
-    fn assignment_value(&mut self) -> Result<Word, Error> {
+    fn assignment_value(&mut self) -> Result<Word, SyntaxError> {
         if self.structured_data
             && !self.legacy_collections
             && !self.at_collection()
@@ -1831,7 +1917,7 @@ impl Parser<'_> {
             )
     }
 
-    fn collection_close(&mut self) -> Result<bool, Error> {
+    fn collection_close(&mut self) -> Result<bool, SyntaxError> {
         if !self.take(Op::RightBrace) {
             return Ok(false);
         }
@@ -1842,7 +1928,7 @@ impl Parser<'_> {
         Ok(true)
     }
 
-    fn collection(&mut self) -> Result<WordKind, Error> {
+    fn collection(&mut self) -> Result<WordKind, SyntaxError> {
         self.newline();
         if self.legacy_collections {
             let mut entries = Vec::new();
@@ -1898,7 +1984,7 @@ impl Parser<'_> {
         })
     }
 
-    fn unpack_operand(&mut self) -> Result<UnpackOperand, Error> {
+    fn unpack_operand(&mut self) -> Result<UnpackOperand, SyntaxError> {
         self.without_else_boundary(|parser| {
             parser.newline();
             let span = parser.span();
@@ -1925,7 +2011,7 @@ impl Parser<'_> {
                 }
                 parser.index = after_word;
                 if collection {
-                    return Err(Error::new(
+                    return Err(SyntaxError::new(
                         span,
                         "expected a value or a simple producing command",
                     ));
@@ -1938,7 +2024,7 @@ impl Parser<'_> {
                 parser.command(3)?
             };
             if !is_simple_call(&command) {
-                return Err(Error::new(
+                return Err(SyntaxError::new(
                     span,
                     "expected a value or a simple producing command",
                 ));
@@ -1969,12 +2055,12 @@ impl Parser<'_> {
                 && matches!(self.peek(), Some(TokenKind::Word(text, false)) if text == b"else"))
     }
 
-    fn condition(&mut self) -> Result<Command, Error> {
+    fn condition(&mut self) -> Result<Command, SyntaxError> {
         self.expect(Op::LeftParen, "expected condition in parentheses")?;
         self.grouped_list(Op::RightParen, GroupKind::Condition)
     }
 
-    fn redirects(&mut self) -> Result<Vec<(Redirect, Option<Word>)>, Error> {
+    fn redirects(&mut self) -> Result<Vec<(Redirect, Option<Word>)>, SyntaxError> {
         let mut list = Vec::new();
         while let Some(redirect) = self.redirect()? {
             list.push(redirect);
@@ -1992,7 +2078,7 @@ impl Parser<'_> {
         ) && matches!(self.tokens.get(self.index + 1), Some(next) if next.kind == TokenKind::Op(Op::LeftBrace) && next.span.start == self.span().end)
     }
 
-    fn redirect(&mut self) -> Result<Option<(Redirect, Option<Word>)>, Error> {
+    fn redirect(&mut self) -> Result<Option<(Redirect, Option<Word>)>, SyntaxError> {
         let Some(TokenKind::Redirect(redirect)) = self.peek().cloned() else {
             return Ok(None);
         };
@@ -2036,7 +2122,7 @@ impl Parser<'_> {
             || self.process_substitution()
     }
 
-    fn words(&mut self) -> Result<Vec<Word>, Error> {
+    fn words(&mut self) -> Result<Vec<Word>, SyntaxError> {
         let mut words = Vec::new();
         while self.can_word() && !self.at_end() {
             words.push(self.word()?);
@@ -2044,11 +2130,11 @@ impl Parser<'_> {
         Ok(words)
     }
 
-    fn word(&mut self) -> Result<Word, Error> {
+    fn word(&mut self) -> Result<Word, SyntaxError> {
         self.bounded_depth(Self::word_inner)
     }
 
-    fn word_inner(&mut self) -> Result<Word, Error> {
+    fn word_inner(&mut self) -> Result<Word, SyntaxError> {
         let match_token = self.peek() == Some(&TokenKind::Op(Op::Match));
         let mut word = self.atom(true)?;
         if self.structured_data {
@@ -2108,7 +2194,7 @@ impl Parser<'_> {
         false
     }
 
-    fn subscript(&mut self, native: bool) -> Result<Subscript, Error> {
+    fn subscript(&mut self, native: bool) -> Result<Subscript, SyntaxError> {
         if !native {
             return self.words().map(Subscript::Positions);
         }
@@ -2137,11 +2223,11 @@ impl Parser<'_> {
         }
     }
 
-    fn atom(&mut self, value_position: bool) -> Result<Word, Error> {
+    fn atom(&mut self, value_position: bool) -> Result<Word, SyntaxError> {
         self.bounded_depth(|parser| parser.atom_inner(value_position))
     }
 
-    fn atom_inner(&mut self, value_position: bool) -> Result<Word, Error> {
+    fn atom_inner(&mut self, value_position: bool) -> Result<Word, SyntaxError> {
         let open = self.index;
         let start = self.span().start;
         let Some(token) = self.tokens.get(self.index).cloned() else {
@@ -2249,7 +2335,7 @@ impl Parser<'_> {
                     Box::new(self.grouped_list(Op::RightBrace, GroupKind::ProcessSubstitution)?),
                 )
             }
-            _ => return Err(Error::new(token.span, "expected word")),
+            _ => return Err(SyntaxError::new(token.span, "expected word")),
         };
         Ok(Word {
             kind,

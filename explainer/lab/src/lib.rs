@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::ops::Range;
 
 use serde_json::{Value, json};
 
@@ -39,51 +38,10 @@ mod data {
 #[allow(dead_code)]
 mod syntax;
 
+use syntax::Dialect;
+
 mod classroom;
 mod trace;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Dialect {
-    Plan9Port,
-    Rakitzis,
-}
-
-// Adapter for the parser's parent module. Keep in sync with src/core/mod.rs.
-struct Error {
-    span: Range<usize>,
-    message: String,
-    incomplete: bool,
-    syntax_context: Option<(usize, String)>,
-}
-
-impl Error {
-    fn new(span: Range<usize>, message: impl Into<String>) -> Self {
-        Self {
-            span,
-            message: message.into(),
-            incomplete: false,
-            syntax_context: None,
-        }
-    }
-
-    fn incomplete(offset: usize, message: impl Into<String>) -> Self {
-        let mut error = Self::new(offset..offset, message);
-        error.incomplete = true;
-        error
-    }
-
-    fn is_incomplete(&self) -> bool {
-        self.incomplete
-    }
-
-    fn eval(message: impl Into<String>) -> Self {
-        Self::new(0..0, message)
-    }
-}
-
-fn display_text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).escape_debug().to_string()
-}
 
 const CAPACITY: usize = 8192;
 thread_local! {

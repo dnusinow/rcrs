@@ -7,16 +7,9 @@ pub mod source_format;
 pub mod syntax;
 
 pub use eval::{Argument, PinnedFunction, Shell};
-pub use syntax::check;
+pub use syntax::{Dialect, SyntaxError, check, display_text};
 
 use std::{fmt, ops::Range};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Dialect {
-    #[default]
-    Plan9Port,
-    Rakitzis,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -58,12 +51,6 @@ impl Error {
         }
     }
 
-    fn incomplete(offset: usize, message: impl Into<String>) -> Self {
-        let mut error = Self::new(offset..offset, message);
-        error.incomplete = true;
-        error
-    }
-
     fn substitution_failure(outcome: process::Outcome, message: impl Into<String>) -> Self {
         let mut error = Self::eval(message);
         error.substitution_failure = Some(outcome);
@@ -103,33 +90,60 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<SyntaxError> for Error {
+    fn from(error: SyntaxError) -> Self {
+        let incomplete = error.is_incomplete();
+        let syntax_context = error
+            .syntax_context()
+            .map(|(line, token)| (line, token.to_owned()));
+        Self {
+            span: error.span,
+            message: error.message,
+            incomplete,
+            substitution_failure: None,
+            syntax_context,
+            runtime_failure: None,
+        }
+    }
+}
+
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Self::eval(error.to_string())
     }
 }
 
-pub fn display_text(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::new();
-    for chunk in bytes.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            match ch {
-                '\n' => text.push_str("\\n"),
-                '\r' => text.push_str("\\r"),
-                '\t' => text.push_str("\\t"),
-                ch if ch.is_control() && ch.is_ascii() => {
-                    write!(text, "\\x{:02x}", u32::from(ch)).expect("writing to String");
-                }
-                ch if ch.is_control() => {
-                    write!(text, "\\u{{{:x}}}", u32::from(ch)).expect("writing to String");
-                }
-                ch => text.push(ch),
-            }
-        }
-        for byte in chunk.invalid() {
-            write!(text, "\\x{byte:02x}").expect("writing to String");
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syntax_error_preserves_display_incomplete_and_rakitzis_context() {
+        assert_eq!(
+            SyntaxError::new(4..7, "bad token").to_string(),
+            "byte 5: bad token"
+        );
+        assert_eq!(SyntaxError::new(0..0, "plain").to_string(), "plain");
+
+        let incomplete = syntax::check(b"echo (", Dialect::Plan9Port).unwrap_err();
+        assert!(incomplete.is_incomplete());
+        let converted = Error::from(incomplete.clone());
+        assert_eq!(converted.span, incomplete.span);
+        assert_eq!(converted.message, incomplete.message);
+        assert!(converted.is_incomplete());
+
+        let rakitzis = syntax::check(b"echo )", Dialect::Rakitzis).unwrap_err();
+        assert_eq!(rakitzis.syntax_context(), Some((1, ")")));
+        assert_eq!(rakitzis.rakitzis_message(true), "syntax error");
+        assert_eq!(
+            rakitzis.rakitzis_message(false),
+            "line 1: syntax error near )"
+        );
+        let converted = Error::from(rakitzis);
+        assert_eq!(converted.rakitzis_message(true), "syntax error");
+        assert_eq!(
+            converted.rakitzis_message(false),
+            "line 1: syntax error near )"
+        );
     }
-    text
 }

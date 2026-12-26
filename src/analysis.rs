@@ -3,7 +3,7 @@ mod flow;
 mod lint;
 
 use crate::core::cursor::{self, Context, Position};
-use crate::core::{Dialect, Error, syntax};
+use crate::core::{Dialect, SyntaxError, syntax};
 use crate::help_catalog::{self, CatalogContext, Category, Entry};
 use flow::{Flow, Index};
 use serde::Serialize;
@@ -41,7 +41,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    fn from_error(error: Error) -> Self {
+    fn from_error(error: SyntaxError) -> Self {
         Self {
             code: if error.is_incomplete() {
                 "incomplete-syntax"
