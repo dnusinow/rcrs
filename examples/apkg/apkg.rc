@@ -69,23 +69,27 @@ namespace apkg {
 }
 
 if (apkg:_loader_resolve_root $*) {
-    _apkg_missing=no _apkg_mod=() _apkg_mf=() _apkg_smf=() {
+    _apkg_failed=no _apkg_mod='' _apkg_mf='' _apkg_smf='' {
         for (_apkg_mod in core.rc browse.rc endpoints.rc ask.rc producers.rc) {
             _apkg_mf=$'apkg:root'^'/'^$_apkg_mod
             _apkg_smf={apkg:_loader_safe_path $_apkg_mf}
-            if (! test -f $_apkg_smf) {
+            if (test -f $_apkg_smf) {
+                if (. $_apkg_smf) {
+                    true
+                } else {
+                    echo 'apkg: failed to source module: '^$_apkg_mf >[1=2]
+                    _apkg_failed=yes
+                    break
+                }
+            } else {
                 echo 'apkg: missing module: '^$_apkg_mf >[1=2]
-                _apkg_missing=yes
+                _apkg_failed=yes
+                break
             }
         }
-        if (~ $_apkg_missing yes) {
+        if (~ $_apkg_failed yes) {
             false
         } else {
-            . $'apkg:root'^'/core.rc'
-            . $'apkg:root'^'/browse.rc'
-            . $'apkg:root'^'/endpoints.rc'
-            . $'apkg:root'^'/ask.rc'
-            . $'apkg:root'^'/producers.rc'
             fn apkg {
                 if (~ $#* 0) {
                     echo 'usage: apkg <list|load|save|summary|browse|open|filter|map|sort-by|merge|each|jump|handback|ask|preview-actions|inspect-script> [ARGS...]' >[1=2]

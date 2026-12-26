@@ -934,5 +934,7 @@ namespace apkg {
 
     if (~ $#root 0) {
         _init_root
+    } else {
+        true
     }
 }

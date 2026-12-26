@@ -3369,6 +3369,54 @@ lt={{:get title $'apkg:last'}}
             f"expected invalid RCRS_APKG_ROOT diagnostic, got: {proc.stderr!r}",
         )
 
+        # 2f. Missing module, init failure, and syntax error fail loudly without defining apkg
+        for case_name, mutate, expect_needle in (
+            ("missing_producers", lambda d: (d / "producers.rc").unlink(), "producers.rc"),
+            (
+                "init_fail_browse",
+                lambda d: (d / "browse.rc").write_text("fn _fail_init { return 1 }\n_fail_init\n", encoding="utf-8"),
+                "browse.rc",
+            ),
+            (
+                "syntax_fail_browse",
+                lambda d: (d / "browse.rc").write_text("if (true) { echo broken\n", encoding="utf-8"),
+                "",
+            ),
+        ):
+            copy_dir = tmp_path / f"broken-kit-{case_name}"
+            shutil.copytree(APKG_DIR, copy_dir)
+            mutate(copy_dir)
+            proc = run_rcrs(
+                shell,
+                f"""
+if (. {rc_quote(str(copy_dir / 'apkg.rc'))}) {{
+    echo 'UNEXPECTED_SOURCE_OK'
+    exit 98
+}}
+if (whatis apkg >/dev/null >[2]/dev/null) {{
+    echo 'APKG_DEFINED'
+    exit 97
+}}
+exit 1
+""",
+                cwd=other_dir,
+                env=dict(base_env, RCRS_APKG_ROOT=str(copy_dir)),
+            )
+            assert_fail(proc, f"broken kit {case_name} must exit nonzero")
+            assert_true(
+                "UNEXPECTED_SOURCE_OK" not in proc.stdout,
+                f"broken kit {case_name} unexpectedly succeeded: {proc.stdout!r}",
+            )
+            assert_true(
+                "APKG_DEFINED" not in proc.stdout,
+                f"broken kit {case_name} must not define fn apkg: {proc.stdout!r}",
+            )
+            if expect_needle:
+                assert_true(
+                    expect_needle in proc.stderr,
+                    f"broken kit {case_name} missing {expect_needle!r} in stderr: {proc.stderr!r}",
+                )
+
         # 3. `apkg` dispatch across load, filter, map, browse, jump, handback, ask
         #    and rejection of unknown/private subcommands
         (other_dir / "a.txt").write_text("hello\n", encoding="utf-8")
