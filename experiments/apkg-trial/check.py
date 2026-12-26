@@ -19,6 +19,7 @@ CORE_RC = APKG_DIR / "core.rc"
 PREVIEW_RC = APKG_DIR / "preview.rc"
 BROWSE_RC = APKG_DIR / "browse.rc"
 ENDPOINTS_RC = APKG_DIR / "endpoints.rc"
+ASK_RC = APKG_DIR / "ask.rc"
 SCHEMA_PATH = APKG_DIR / "bundle.schema.json"
 STRICT_SCHEMA_PATH = APKG_DIR / "bundle.strict.schema.json"
 
@@ -2590,11 +2591,587 @@ apkg:open --jump latest
         )
 
 
+def test_ask(shell: str) -> None:
+    assert_true(ASK_RC.is_file(), f"missing {ASK_RC}")
+    chk = subprocess.run(
+        [shell, "--check", str(ASK_RC)],
+        text=True,
+        capture_output=True,
+        timeout=20,
+    )
+    assert_ok(chk, "rcrs --check ask.rc")
+
+    with tempfile.TemporaryDirectory(prefix="apkg-ask-test-") as tmp:
+        tmp_path = Path(tmp)
+        store_dir = tmp_path / "store"
+        ws_dir = tmp_path / "workspace"
+        ws_dir.mkdir(parents=True)
+        ws_real = ws_dir.resolve()
+        bin_dir = tmp_path / "mock-bin"
+        bin_dir.mkdir()
+        sentinel = tmp_path / "pwned"
+
+        base_env = {
+            "RCRS_APKG_DIR": str(store_dir),
+            "RCRS_APKG_BIN": shell,
+            "RCRS_APKG_ROOT": str(APKG_DIR),
+        }
+
+        def run_ask(
+            body: str,
+            *,
+            extra_env: dict[str, str] | None = None,
+            cwd: Path | None = None,
+        ) -> subprocess.CompletedProcess[str]:
+            env = dict(base_env)
+            if extra_env:
+                env.update(extra_env)
+            return run_rcrs(
+                shell,
+                f". {rc_quote(str(CORE_RC))}\n. {rc_quote(str(ASK_RC))}\n{body}\n",
+                cwd=cwd or ws_dir,
+                env=env,
+            )
+
+        def list_store_entries() -> tuple[set[str], set[str]]:
+            if not store_dir.exists():
+                return set(), set()
+            bundles = {p.name for p in store_dir.glob("*.apkg.json")}
+            temps = {p.name for p in store_dir.iterdir() if p.name.startswith(".ask-")}
+            return bundles, temps
+
+        def make_mock_cli(name: str, log_path: Path) -> Path:
+            script = bin_dir / name
+            script.write_text(
+                f"""#!/usr/bin/env python3
+import json, os, sys
+
+log_path = {str(log_path)!r}
+argv = sys.argv[1:]
+stdin_text = sys.stdin.read()
+record = {{"argv": argv, "stdin": stdin_text, "cwd": os.getcwd()}}
+with open(log_path, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(record))
+
+stderr_text = os.environ.get("MOCK_STDERR", "")
+if stderr_text:
+    sys.stderr.write(stderr_text)
+
+mode = os.environ.get("MOCK_MODE", "stdout")
+payload = os.environ.get("MOCK_PAYLOAD", "")
+stdout_banner = os.environ.get("MOCK_STDOUT_BANNER", "")
+exit_code = int(os.environ.get("MOCK_EXIT", "0"))
+
+if mode == "codex":
+    out_file = None
+    for i, a in enumerate(argv):
+        if a == "-o" and i + 1 < len(argv):
+            out_file = argv[i + 1]
+    if out_file is not None and os.environ.get("MOCK_WRITE_OUT", "1") == "1":
+        with open(out_file, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+    if stdout_banner:
+        sys.stdout.write(stdout_banner)
+else:
+    sys.stdout.write(payload)
+
+sys.exit(exit_code)
+""",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            return script
+
+        codex_log = tmp_path / "codex.json"
+        agy_log = tmp_path / "agy.json"
+        claude_log = tmp_path / "claude.json"
+        custom_log = tmp_path / "custom.json"
+        mock_codex = make_mock_cli("codex", codex_log)
+        mock_agy = make_mock_cli("agy", agy_log)
+        mock_claude = make_mock_cli("claude", claude_log)
+        mock_custom = make_mock_cli("custom", custom_log)
+
+        cli_env = {
+            "RCRS_APKG_CODEX_BIN": str(mock_codex),
+            "RCRS_APKG_AGY_BIN": str(mock_agy),
+            "RCRS_APKG_CLAUDE_BIN": str(mock_claude),
+            "RCRS_APKG_CUSTOM_CMD": str(mock_custom),
+        }
+
+        strict_payload = {
+            "schema_version": 1,
+            "title": "Strict Ask Result",
+            "summary": "Two concise findings.",
+            "kind": "review",
+            "cwd": None,
+            "created_at": None,
+            "source": None,
+            "script": None,
+            "items": [
+                {
+                    "id": "1",
+                    "label": "Move target",
+                    "group": "high",
+                    "detail": None,
+                    "path": "src/a.rc",
+                    "line": 12,
+                    "end_line": None,
+                    "action": {
+                        "op": "move",
+                        "from": "old.rc",
+                        "to": "new.rc",
+                        "argv": None,
+                    },
+                    "tags": None,
+                },
+                {
+                    "id": "2",
+                    "label": "All-null action",
+                    "group": None,
+                    "detail": "Keep this detail.",
+                    "path": None,
+                    "line": None,
+                    "end_line": None,
+                    "action": {
+                        "op": None,
+                        "from": None,
+                        "to": None,
+                        "argv": None,
+                    },
+                    "tags": ["check"],
+                },
+                {
+                    "id": "3",
+                    "label": "Null action field",
+                    "group": None,
+                    "detail": None,
+                    "path": None,
+                    "line": None,
+                    "end_line": None,
+                    "action": None,
+                    "tags": None,
+                },
+            ],
+        }
+        strict_json = json.dumps(strict_payload)
+
+        # 0. Sourcing ask.rc without core.rc fails cleanly when calling apkg:ask
+        proc = run_rcrs(
+            shell,
+            f". {rc_quote(str(ASK_RC))}\napkg:ask codex 'hi'\n",
+            cwd=ws_dir,
+            env=dict(base_env, **cli_env),
+        )
+        assert_fail(proc, "ask.rc requires core.rc")
+        assert_true("core.rc" in proc.stderr, f"expected core.rc diagnostic, got: {proc.stderr!r}")
+
+        # 1. codex strict default flags, noisy stderr + stdout banner, null stripping, source/cwd stamping, --slug
+        codex_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask codex --model o3-mini --slug 'custom-slug' 'review changes' |> :get summary |> :to json",
+            extra_env=dict(
+                cli_env,
+                MOCK_MODE="codex",
+                MOCK_PAYLOAD=strict_json,
+                MOCK_STDERR="WARNING: noisy stderr line\n",
+                MOCK_STDOUT_BANNER="codex banner stdout noise\n",
+            ),
+        )
+        assert_ok(proc, "codex strict default with noisy stderr")
+        assert_eq(json.loads(proc.stdout), "Two concise findings.", "codex |> :get summary")
+        assert_true("Strict Ask Result" in proc.stderr, "codex prints summary to stderr")
+        assert_true("Two concise findings." in proc.stderr, "codex prints summary body to stderr")
+
+        rec = json.loads(codex_log.read_text(encoding="utf-8"))
+        argv = rec["argv"]
+        assert_eq(argv[0], "exec", "codex subcommand")
+        assert_eq(argv[-1], "-", "codex reads prompt from stdin with -")
+        out_idx = argv.index("-o")
+        expected_codex_prefix = [
+            "exec",
+            "--sandbox", "read-only",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--disable", "apps",
+            "--disable", "plugins",
+            "--disable", "hooks",
+            "--disable", "multi_agent_v2",
+            "--web-search", "disabled",
+            "-c", 'approval_policy="never"',
+            "-c", "mcp_servers={}",
+            "-m", "o3-mini",
+            "--output-schema", str(STRICT_SCHEMA_PATH.resolve()),
+            "-o", argv[out_idx + 1],
+            "--color", "never",
+            "-",
+        ]
+        assert_eq(argv, expected_codex_prefix, "codex exact strict argv")
+        assert_eq(rec["stdin"], "review changes", "codex prompt stdin")
+
+        bundles, temps = list_store_entries()
+        assert_eq(len(bundles), 1, "one bundle saved")
+        assert_eq(temps, set(), "no leftover .ask-* temp files after codex")
+        saved_name = next(iter(bundles))
+        assert_true(saved_name.endswith("-custom-slug.apkg.json"), f"slug applied: {saved_name}")
+        saved = json.loads((store_dir / saved_name).read_text(encoding="utf-8"))
+        assert_eq(saved["source"], "codex", "codex source stamped")
+        assert_eq(Path(saved["cwd"]).resolve(), ws_real, "codex cwd stamped")
+        assert_true("script" not in saved, "null root script stripped")
+        assert_true("created_at" in saved and saved["created_at"], "save populated created_at")
+        it0, it1, it2 = saved["items"]
+        assert_true("detail" not in it0 and "end_line" not in it0 and "tags" not in it0, "null item fields stripped on item 1")
+        assert_eq(it0["action"], {"op": "move", "from": "old.rc", "to": "new.rc"}, "null action.argv stripped")
+        assert_true("action" not in it1, "all-null action dict omitted")
+        assert_eq(it1["tags"], ["check"], "non-null tags preserved")
+        assert_true("action" not in it2, "null action omitted")
+
+        # 2. codex --inherit-config drops restrictions, keeps read-only/ephemeral/schema
+        codex_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask --inherit-config -q codex 'review' |> :to json",
+            extra_env=dict(cli_env, MOCK_MODE="codex", MOCK_PAYLOAD=strict_json),
+        )
+        assert_ok(proc, "codex --inherit-config -q")
+        assert_eq(proc.stderr, "", "-q suppresses summary stderr")
+        argv = json.loads(codex_log.read_text(encoding="utf-8"))["argv"]
+        for forbidden in ("--ignore-user-config", "--ignore-rules", "--disable", "--web-search", "-c"):
+            assert_true(forbidden not in argv, f"codex --inherit-config must drop {forbidden}: {argv}")
+        for required in ("exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--output-schema", "--color", "never", "-"):
+            assert_true(required in argv, f"codex --inherit-config must keep {required}: {argv}")
+        _, temps = list_store_entries()
+        assert_eq(temps, set(), "no leftover temp files after codex inherit-config")
+
+        # 3. codex --no-tools fails closed without invoking mock codex
+        codex_log.unlink(missing_ok=True)
+        bundles_before, _ = list_store_entries()
+        proc = run_ask(
+            "apkg:ask codex --no-tools 'review'",
+            extra_env=dict(cli_env, MOCK_MODE="codex", MOCK_PAYLOAD=strict_json),
+        )
+        assert_fail(proc, "codex --no-tools fails closed")
+        assert_true("--no-tools" in proc.stderr, f"codex --no-tools diagnostic: {proc.stderr!r}")
+        assert_true(not codex_log.exists(), "codex must never be invoked with --no-tools")
+        bundles_after, temps = list_store_entries()
+        assert_eq(bundles_after, bundles_before, "codex --no-tools saves nothing")
+        assert_eq(temps, set(), "codex --no-tools leaves no temp files")
+
+        # 4. agy strict default flags + wrapped JSON envelopes + --inherit-config + --no-tools fail-closed
+        agy_structured_env = json.dumps({
+            "structured_output": {
+                "schema_version": 1,
+                "title": "Agy Structured",
+                "summary": "From structured_output.",
+                "kind": "explore",
+                "cwd": "/explicit/cwd",
+                "source": "custom-agent",
+                "items": [{"id": "a1", "label": "One", "detail": None}],
+            },
+            "result": "prose text that should not win over structured_output",
+        })
+        agy_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask agy --model gemini-2.5 --quiet 'explore repo' |> :to json",
+            extra_env=dict(
+                cli_env,
+                MOCK_MODE="stdout",
+                MOCK_PAYLOAD=agy_structured_env,
+                MOCK_STDERR="agy stderr notice\n",
+            ),
+        )
+        assert_ok(proc, "agy strict default with structured_output envelope")
+        out_b = json.loads(proc.stdout)
+        assert_eq(out_b["title"], "Agy Structured", "structured_output unwrapped")
+        assert_eq(out_b["cwd"], "/explicit/cwd", "explicit non-null cwd preserved")
+        assert_eq(out_b["source"], "custom-agent", "explicit non-null source preserved")
+        assert_true("detail" not in out_b["items"][0], "agy null item field stripped")
+        assert_true("Agy Structured" not in proc.stderr, "--quiet suppresses summary stderr")
+        agy_rec = json.loads(agy_log.read_text(encoding="utf-8"))
+        assert_eq(
+            agy_rec["argv"],
+            [
+                "--print",
+                "--sandbox",
+                "--mode", "plan",
+                "--disable-slash-commands",
+                "--output-format", "json",
+                "--json-schema", str(SCHEMA_PATH.resolve()),
+                "--model", "gemini-2.5",
+            ],
+            "agy exact strict argv",
+        )
+        assert_eq(agy_rec["stdin"], "explore repo", "agy prompt stdin")
+
+        # agy --inherit-config keeps --sandbox and --mode plan, drops --disable-slash-commands
+        agy_result_str_env = json.dumps({
+            "structured_output": None,
+            "result": json.dumps({
+                "schema_version": 1,
+                "title": "Agy Result String",
+                "summary": "Parsed from JSON string result.",
+                "kind": "options",
+                "items": [],
+            }),
+        })
+        agy_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask agy --inherit-config -q 'compare options' |> :to json",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=agy_result_str_env),
+        )
+        assert_ok(proc, "agy --inherit-config with stringified result envelope")
+        out_b = json.loads(proc.stdout)
+        assert_eq(out_b["title"], "Agy Result String", "stringified result unwrapped")
+        assert_eq(out_b["source"], "agy", "agy source stamped")
+        agy_argv = json.loads(agy_log.read_text(encoding="utf-8"))["argv"]
+        assert_true("--disable-slash-commands" not in agy_argv, "agy --inherit-config drops --disable-slash-commands")
+        for req in ("--print", "--sandbox", "--mode", "plan", "--output-format", "json", "--json-schema"):
+            assert_true(req in agy_argv, f"agy --inherit-config keeps {req}")
+
+        # agy --no-tools fails closed without invoking agy
+        agy_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask agy --no-tools 'explore'",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=strict_json),
+        )
+        assert_fail(proc, "agy --no-tools fails closed")
+        assert_true("--no-tools" in proc.stderr, f"agy --no-tools diagnostic: {proc.stderr!r}")
+        assert_true(not agy_log.exists(), "agy must never be invoked with --no-tools")
+
+        # 5. claude strict default, --no-tools (--tools ''), --inherit-config, response wrapper
+        resp_env = json.dumps({
+            "response": json.dumps({
+                "schema_version": 1,
+                "title": "Claude Response Env",
+                "summary": "From response JSON string.",
+                "kind": "files",
+                "items": [{"id": "c1", "label": "File"}],
+            })
+        })
+        claude_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask claude --model sonnet -q 'list files' |> :to json",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=resp_env),
+        )
+        assert_ok(proc, "claude strict default with response envelope")
+        assert_eq(json.loads(proc.stdout)["title"], "Claude Response Env", "response string unwrapped")
+        assert_eq(json.loads(proc.stdout)["source"], "claude", "claude source stamped")
+        c_argv = json.loads(claude_log.read_text(encoding="utf-8"))["argv"]
+        assert_eq(
+            c_argv,
+            [
+                "--bare",
+                "--print",
+                "--permission-mode", "plan",
+                "--disallowedTools", "mcp__*,WebFetch,WebSearch",
+                "--no-session-persistence",
+                "--output-format", "json",
+                "--json-schema", str(SCHEMA_PATH.resolve()),
+                "--model", "sonnet",
+            ],
+            "claude exact strict argv",
+        )
+
+        # claude --no-tools adds --tools ''
+        claude_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask claude --no-tools -q 'summarize only' |> :get title |> :to json",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=strict_json),
+        )
+        assert_ok(proc, "claude --no-tools")
+        assert_eq(json.loads(proc.stdout), "Strict Ask Result", "claude --no-tools yielded bundle")
+        c_argv = json.loads(claude_log.read_text(encoding="utf-8"))["argv"]
+        assert_true("--tools" in c_argv, f"claude --no-tools must include --tools: {c_argv}")
+        assert_eq(c_argv[c_argv.index("--tools") + 1], "", "claude --tools value must be empty string")
+
+        # claude --inherit-config drops --bare and --disallowedTools, keeps --permission-mode plan
+        claude_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask claude --inherit-config -q 'check' |> :get source |> :to json",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=strict_json),
+        )
+        assert_ok(proc, "claude --inherit-config")
+        assert_eq(json.loads(proc.stdout), "claude", "claude source stamped")
+        c_argv = json.loads(claude_log.read_text(encoding="utf-8"))["argv"]
+        assert_true("--bare" not in c_argv, "claude --inherit-config drops --bare")
+        assert_true("--disallowedTools" not in c_argv, "claude --inherit-config drops --disallowedTools")
+        assert_eq(c_argv[c_argv.index("--permission-mode") + 1], "plan", "claude keeps --permission-mode plan")
+
+        # 6. custom provider: safe quote-aware command parsing (no eval), --no-tools fail-closed, missing env
+        custom_log.unlink(missing_ok=True)
+        custom_cmd = f"'{mock_custom}' --tag 'two words' \"$(touch {sentinel})\""
+        proc = run_ask(
+            "apkg:ask custom -q -- '-leading dash prompt' |> :get source |> :to json",
+            extra_env=dict(cli_env, RCRS_APKG_CUSTOM_CMD=custom_cmd, MOCK_MODE="stdout", MOCK_PAYLOAD=strict_json),
+        )
+        assert_ok(proc, "custom provider safe argv parsing + -- prompt")
+        assert_eq(json.loads(proc.stdout), "custom", "custom source stamped")
+        assert_true(not sentinel.exists(), "custom command must never eval command substitution")
+        cust_rec = json.loads(custom_log.read_text(encoding="utf-8"))
+        assert_eq(cust_rec["argv"], ["--tag", "two words", f"$(touch {sentinel})"], "custom parsed argv verbatim")
+        assert_eq(cust_rec["stdin"], "-leading dash prompt", "leading-dash prompt passed cleanly after --")
+
+        custom_log.unlink(missing_ok=True)
+        proc = run_ask(
+            "apkg:ask custom --no-tools 'hi'",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=strict_json),
+        )
+        assert_fail(proc, "custom --no-tools fails closed")
+        assert_true(not custom_log.exists(), "custom must never be invoked with --no-tools")
+
+        proc = run_ask(
+            "apkg:ask custom 'hi'",
+            extra_env=dict(cli_env, RCRS_APKG_CUSTOM_CMD=""),
+        )
+        assert_fail(proc, "custom without RCRS_APKG_CUSTOM_CMD fails closed")
+
+        proc = run_ask(
+            "apkg:ask custom 'hi'",
+            extra_env=dict(cli_env, RCRS_APKG_CUSTOM_CMD="'unclosed"),
+        )
+        assert_fail(proc, "custom with unclosed quote fails closed")
+
+        proc = run_ask(
+            "apkg:ask custom --model foo 'hi'",
+            extra_env=dict(cli_env, MOCK_MODE="stdout", MOCK_PAYLOAD=strict_json),
+        )
+        assert_fail(proc, "custom rejects --model")
+
+        # 7. Mid-pipeline Bundle -> Bundle + bare vector auto-wrap + apkg:last update
+        incoming_bundle = {
+            "schema_version": 1,
+            "title": "Incoming Bundle",
+            "summary": "Initial context.",
+            "kind": "review",
+            "cwd": str(ws_real),
+            "items": [{"id": "in-1", "label": "UniqueIncomingToken123"}],
+        }
+        in_file = tmp_path / "incoming.json"
+        in_file.write_text(json.dumps(incoming_bundle), encoding="utf-8")
+        codex_log.unlink(missing_ok=True)
+        proc = run_ask(
+            f"""
+apkg:load {rc_quote(str(in_file))} |> apkg:ask codex 'refine' |> :get summary |> :to json
+:get title $'apkg:last' |> :to json
+""",
+            extra_env=dict(cli_env, MOCK_MODE="codex", MOCK_PAYLOAD=strict_json),
+        )
+        assert_ok(proc, "mid-pipeline apkg:load |> apkg:ask codex |> :get summary")
+        lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+        assert_eq(lines[0], "Two concise findings.", "mid-pipeline yielded summary")
+        assert_eq(lines[1], "Strict Ask Result", "apkg:last updated to new bundle")
+        codex_stdin = json.loads(codex_log.read_text(encoding="utf-8"))["stdin"]
+        assert_true("refine" in codex_stdin, "prompt included in mid-pipeline stdin")
+        assert_true("UniqueIncomingToken123" in codex_stdin, "incoming bundle JSON included in stdin")
+        assert_true("Incoming Bundle" in codex_stdin, "incoming bundle title included in stdin")
+
+        # 8. --stdin includes stdin bytes in prompt context
+        claude_log.unlink(missing_ok=True)
+        stdin_sample = f"line one 'quoted'\n$(touch {sentinel})\n"
+        # Pipe stdin directly via subprocess input for apkg:ask --stdin
+        stdin_script = (
+            f". {rc_quote(str(CORE_RC))}\n"
+            f". {rc_quote(str(ASK_RC))}\n"
+            "apkg:ask claude --stdin -q 'analyze stdin' |> :get summary |> :to json\n"
+        )
+        merged_stdin_env = os.environ.copy()
+        merged_stdin_env.update(base_env)
+        merged_stdin_env.update(cli_env)
+        merged_stdin_env.update({"MOCK_MODE": "stdout", "MOCK_PAYLOAD": strict_json})
+        proc = subprocess.run(
+            [shell, "--clean", "-c", stdin_script],
+            input=stdin_sample,
+            text=True,
+            capture_output=True,
+            cwd=str(ws_dir),
+            env=merged_stdin_env,
+            timeout=20,
+        )
+        assert_ok(proc, "apkg:ask --stdin")
+        assert_eq(json.loads(proc.stdout), "Two concise findings.", "--stdin yielded summary")
+        assert_true(not sentinel.exists(), "--stdin must not execute metacharacters")
+        c_stdin = json.loads(claude_log.read_text(encoding="utf-8"))["stdin"]
+        assert_true("analyze stdin" in c_stdin, "--stdin kept prompt")
+        assert_true("line one 'quoted'" in c_stdin, "--stdin kept literal quotes")
+        assert_true(f"$(touch {sentinel})" in c_stdin, "--stdin kept literal metacharacters")
+
+        # 9. Review Focus #3: failure cases leave prior apkg:last intact, save no .apkg.json, leak no .ask-* temp files
+        prior_title = "Prior Good Bundle"
+        prior_bundle = {
+            "schema_version": 1,
+            "title": prior_title,
+            "summary": "Must survive failed ask.",
+            "kind": "review",
+            "cwd": str(ws_real),
+            "items": [],
+        }
+        prior_file = tmp_path / "prior.json"
+        prior_file.write_text(json.dumps(prior_bundle), encoding="utf-8")
+
+        failure_cases = [
+            ("invalid_json", "codex", {"MOCK_MODE": "codex", "MOCK_PAYLOAD": "{not json", "MOCK_EXIT": "0"}),
+            ("invalid_wrapped_json", "claude", {"MOCK_MODE": "stdout", "MOCK_PAYLOAD": json.dumps({"result": "{bad"}), "MOCK_EXIT": "0"}),
+            ("missing_summary", "codex", {"MOCK_MODE": "codex", "MOCK_PAYLOAD": json.dumps({"schema_version": 1, "title": "T", "kind": "review", "items": []}), "MOCK_EXIT": "0"}),
+            ("missing_items", "agy", {"MOCK_MODE": "stdout", "MOCK_PAYLOAD": json.dumps({"schema_version": 1, "title": "T", "summary": "S", "kind": "review"}), "MOCK_EXIT": "0"}),
+            ("null_required_title", "codex", {"MOCK_MODE": "codex", "MOCK_PAYLOAD": json.dumps({"schema_version": 1, "title": None, "summary": "S", "kind": "review", "items": []}), "MOCK_EXIT": "0"}),
+            ("is_error_envelope", "claude", {"MOCK_MODE": "stdout", "MOCK_PAYLOAD": json.dumps({"is_error": True, "result": strict_json}), "MOCK_EXIT": "0"}),
+            ("nonzero_exit_with_valid_json", "codex", {"MOCK_MODE": "codex", "MOCK_PAYLOAD": strict_json, "MOCK_EXIT": "2", "MOCK_STDERR": "boom\n"}),
+            ("nonzero_exit_stdout_valid_json", "claude", {"MOCK_MODE": "stdout", "MOCK_PAYLOAD": strict_json, "MOCK_EXIT": "1", "MOCK_STDERR": "boom\n"}),
+            ("empty_output", "agy", {"MOCK_MODE": "stdout", "MOCK_PAYLOAD": "", "MOCK_EXIT": "0"}),
+            ("codex_missing_outfile", "codex", {"MOCK_MODE": "codex", "MOCK_WRITE_OUT": "0", "MOCK_EXIT": "0"}),
+        ]
+
+        for label, provider, case_env in failure_cases:
+            bundles_before, _ = list_store_entries()
+            proc = run_ask(
+                f"""
+apkg:load {rc_quote(str(prior_file))} >[1]/dev/null
+apkg:ask {provider} 'should fail' >[2]/dev/null
+rc=$status
+if (~ $rc '') {{
+    echo 'UNEXPECTED_SUCCESS'
+    exit 99
+}}
+:get title $'apkg:last' |> :to json
+""",
+                extra_env=dict(cli_env, **case_env),
+            )
+            assert_ok(proc, f"failure guard harness for {label}")
+            assert_eq(json.loads(proc.stdout), prior_title, f"{label}: apkg:last untouched")
+            bundles_after, temps = list_store_entries()
+            assert_eq(bundles_after, bundles_before, f"{label}: no new .apkg.json saved")
+            assert_eq(temps, set(), f"{label}: no leftover .ask-* temp files")
+
+        # 10. Malformed incoming bundle fails before invoking provider
+        codex_log.unlink(missing_ok=True)
+        bad_in = tmp_path / "bad-in.json"
+        bad_in.write_text(json.dumps({"schema_version": 1, "title": "Bad"}), encoding="utf-8")
+        proc = run_ask(
+            f":read json {rc_quote(str(bad_in))} |> apkg:ask codex 'refine'",
+            extra_env=dict(cli_env, MOCK_MODE="codex", MOCK_PAYLOAD=strict_json),
+        )
+        assert_fail(proc, "malformed incoming bundle rejected")
+        assert_true(not codex_log.exists(), "provider not invoked on malformed incoming bundle")
+
+        # 11. Invalid provider / option / missing flag value fail cleanly
+        for bad_call in (
+            "apkg:ask",
+            "apkg:ask unknown 'hi'",
+            "apkg:ask codex",
+            "apkg:ask codex --bogus 'hi'",
+            "apkg:ask codex --model",
+            "apkg:ask codex --slug",
+        ):
+            proc = run_ask(bad_call, extra_env=dict(cli_env, MOCK_MODE="codex", MOCK_PAYLOAD=strict_json))
+            assert_fail(proc, f"bad call rejected: {bad_call}")
+
+
 TESTS = {
     "core": test_core,
     "preview": test_preview,
     "browse": test_browse,
     "endpoints": test_endpoints,
+    "ask": test_ask,
 }
 
 

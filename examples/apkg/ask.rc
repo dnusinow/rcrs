@@ -1,0 +1,660 @@
+# Outer control room agent CLI adapters for apkg.
+# Expects examples/apkg/core.rc to be sourced before calling apkg:ask.
+
+namespace apkg {
+    fn _ask_safe_path {
+        _p=$1 {
+            if (~ $_p -*) {
+                yield './'^$_p
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _ask_is_blank {
+        _raw=$1 {
+            if (~ $_raw '') {
+                return 0
+            }
+            if (~ $_raw *^$nul^*) {
+                return 1
+            }
+            env 'APKG_S='^$_raw awk 'BEGIN {
+                exit ENVIRON["APKG_S"] ~ /^[ \t\r\n]*$/ ? 0 : 1
+            }'
+        }
+    }
+
+    fn _ask_exit_code {
+        _rc=$1 {
+            if (~ $_rc '') {
+                return 0
+            }
+            if (env 'APKG_RC='^$_rc awk 'BEGIN { exit ENVIRON["APKG_RC"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                return $_rc
+            }
+            return 1
+        }
+    }
+
+    fn _ask_pwd {
+        _out=() {
+            _out=``''{
+                pwd -P | awk '{
+                    if (NR > 1) printf "\n"
+                    printf "%s", $0
+                }'
+            }
+            if (! ~ $bqstatus '' || ! ~ $#_out 1 || ~ $_out '') {
+                echo 'apkg: failed to determine current working directory' >[1=2]
+                return 1
+            }
+            yield $_out
+        }
+    }
+
+    fn _ask_parse_cmd {
+        _raw=$1 _sraw='' _toks=() _vec={{}} _t='' {
+            if (~ $_raw *^$nul^*) {
+                echo 'apkg: refusing command containing NUL byte' >[1=2]
+                return 1
+            }
+            if (_ask_is_blank $_raw) {
+                return 1
+            }
+            _sraw={_ask_safe_path $_raw}
+            if (test -f $_sraw && test -x $_sraw) {
+                yield {{ $_raw }}
+            }
+            _toks=``($nul){
+                env 'APKG_CMD='^$_raw awk '
+                    BEGIN {
+                        s = ENVIRON["APKG_CMD"]
+                        len = length(s)
+                        i = 1
+                        emitted = 0
+                        while (i <= len) {
+                            while (i <= len && substr(s, i, 1) ~ /[ \t\r\n]/) i++
+                            if (i > len) break
+                            tok = ""
+                            quote = ""
+                            while (i <= len) {
+                                c = substr(s, i, 1)
+                                if (quote == "\047") {
+                                    if (c == "\047") {
+                                        quote = ""
+                                    } else {
+                                        tok = tok c
+                                    }
+                                    i++
+                                } else if (quote == "\"") {
+                                    if (c == "\"") {
+                                        quote = ""
+                                        i++
+                                    } else if (c == "\\") {
+                                        if (i == len) exit 2
+                                        nxt = substr(s, i + 1, 1)
+                                        if (nxt == "\"" || nxt == "\\" || nxt == "$" || nxt == "`") {
+                                            tok = tok nxt
+                                        } else {
+                                            tok = tok "\\" nxt
+                                        }
+                                        i += 2
+                                    } else {
+                                        tok = tok c
+                                        i++
+                                    }
+                                } else {
+                                    if (c ~ /[ \t\r\n]/) break
+                                    if (c == "\047" || c == "\"") {
+                                        quote = c
+                                        i++
+                                    } else if (c == "\\") {
+                                        if (i == len) exit 2
+                                        tok = tok substr(s, i + 1, 1)
+                                        i += 2
+                                    } else {
+                                        tok = tok c
+                                        i++
+                                    }
+                                }
+                            }
+                            if (quote != "") exit 2
+                            if (emitted > 0) printf "%c", 0
+                            printf "%s", tok
+                            emitted++
+                        }
+                        if (emitted == 0) exit 1
+                    }
+                '
+            }
+            if (! ~ $bqstatus '' || ~ $#_toks 0) {
+                echo 'apkg: failed to parse command specification: '^$_raw >[1=2]
+                return 1
+            }
+            for (_t in $_toks) {
+                _vec={:conj $_t $_vec}
+            }
+            yield $_vec
+        }
+    }
+
+    fn _ask_mktemp {
+        _dir=$1 _tag=$2 _mp=() _msp='' {
+            _mp=``($nl){mktemp -- $_dir^'/.ask-'^$_tag^'-'^$pid^'-XXXXXX'}
+            if (! ~ $bqstatus '' || ! ~ $#_mp 1 || ~ $_mp '') {
+                echo 'apkg: failed to create private temporary file in '^$_dir >[1=2]
+                return 1
+            }
+            _msp={_ask_safe_path $_mp}
+            if (! test -f $_msp) {
+                rm -f -- $_mp >[2]/dev/null
+                echo 'apkg: temporary file missing after mktemp: '^$_mp >[1=2]
+                return 1
+            }
+            yield $_mp
+        }
+    }
+
+    fn _ask_cleanup {
+        _cp=() {
+            for (_cp in $*) {
+                if (! ~ $_cp '') {
+                    rm -f -- $_cp >[2]/dev/null
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _ask_is_bundle_like {
+        _d=$1 {
+            if (! ~ **{:dict? $_d} true) {
+                return 1
+            }
+            if (~ **{:has? schema_version $_d} true && ~ **{:has? summary $_d} true && ~ **{:has? items $_d} true) {
+                return 0
+            }
+            return 1
+        }
+    }
+
+    fn _ask_unwrap_envelope {
+        _cur=$1 _hop='0' _found=no _k='' _cand=() _parsed=() _err_v=() _true=() {
+            _true={:to-boolean true}
+            while (~ $_hop '0' '1' '2' '3') {
+                if (! ~ **{:dict? $_cur} true) {
+                    echo 'apkg: provider output must be a JSON object' >[1=2]
+                    return 1
+                }
+                if (_ask_is_bundle_like $_cur) {
+                    yield $_cur
+                }
+                if (~ **{:has? is_error $_cur} true) {
+                    _err_v={:get is_error $_cur}
+                    if (~ **{:boolean? $_err_v} true && ~ **{:eq? $_err_v $_true} true) {
+                        echo 'apkg: provider returned an error envelope' >[1=2]
+                        return 1
+                    }
+                }
+                _found=no
+                for (_k in structured_output result response) {
+                    if (~ **{:has? $_k $_cur} true) {
+                        _cand={:get $_k $_cur}
+                        if (~ **{:null? $_cand} true) {
+                            continue
+                        }
+                        if (~ **{:dict? $_cand} true) {
+                            _cur=$_cand
+                            _found=yes
+                            break
+                        }
+                        if (~ **{:string? $_cand} true) {
+                            _parsed={:parse json $_cand >[2]/dev/null}
+                            if (! ~ $status '' || ~ $#_parsed 0) {
+                                echo 'apkg: failed to parse JSON inside provider envelope field "'^$_k^'"' >[1=2]
+                                return 1
+                            }
+                            _cur=$_parsed
+                            _found=yes
+                            break
+                        }
+                    }
+                }
+                if (~ $_found no) {
+                    echo 'apkg: provider output missing required bundle fields or recognized envelope' >[1=2]
+                    return 1
+                }
+                _hop={_inc_str $_hop}
+            }
+            echo 'apkg: provider output exceeded envelope nesting limit' >[1=2]
+            return 1
+        }
+    }
+
+    fn _ask_strip_action_nulls {
+        _act=$1 _k='' _v=() {
+            for (_k in *{:keys $_act}) {
+                _v={:get $_k $_act}
+                if (~ **{:null? $_v} true) {
+                    _act={:dissoc $_k $_act}
+                }
+            }
+            yield $_act
+        }
+    }
+
+    fn _ask_normalize_bundle {
+        _doc=$1 _provider=$2 _b=() _k='' _v=() _pwd='' _items=() _new_items={{}} _item=() _act=() {
+            if (! ~ **{:dict? $_doc} true) {
+                yield $_doc
+            }
+            _b=$_doc
+            for (_k in cwd created_at source script) {
+                if (~ **{:has? $_k $_b} true) {
+                    _v={:get $_k $_b}
+                    if (~ **{:null? $_v} true) {
+                        _b={:dissoc $_k $_b}
+                    }
+                }
+            }
+            if (! ~ **{:has? source $_b} true) {
+                _b={:assoc source $_provider $_b}
+            }
+            if (! ~ **{:has? cwd $_b} true) {
+                _pwd={_ask_pwd} || return 1
+                _b={:assoc cwd $_pwd $_b}
+            }
+            if (~ **{:has? items $_b} true) {
+                _items={:get items $_b}
+                if (~ **{:vector? $_items} true) {
+                    for (_item in *{$_items}) {
+                        if (~ **{:dict? $_item} true) {
+                            for (_k in group detail path line end_line action tags) {
+                                if (~ **{:has? $_k $_item} true) {
+                                    _v={:get $_k $_item}
+                                    if (~ **{:null? $_v} true) {
+                                        _item={:dissoc $_k $_item}
+                                    }
+                                }
+                            }
+                            if (~ **{:has? action $_item} true) {
+                                _act={:get action $_item}
+                                if (~ **{:dict? $_act} true) {
+                                    _act={_ask_strip_action_nulls $_act}
+                                    if (~ **{:empty? $_act} true) {
+                                        _item={:dissoc action $_item}
+                                    } else {
+                                        _item={:assoc action $_act $_item}
+                                    }
+                                }
+                            }
+                        }
+                        _new_items={:conj $_item $_new_items}
+                    }
+                    _b={:assoc items $_new_items $_b}
+                }
+            }
+            yield $_b
+        }
+    }
+
+    fn _ask_run_provider {
+        _provider=$1 _bin=$2 _argv_vec=$3 _prompt_file=$4 _out_file=$5 _argv=() _a=() _rc='' _s_out='' _raw_doc=() _unwrapped=() _norm=() _bundle=() {
+            for (_a in *{$_argv_vec}) {
+                _argv=($_argv $_a)
+            }
+            if (~ $_provider 'codex') {
+                $_bin $_argv < $_prompt_file > /dev/null
+                _rc=$status
+            } else {
+                $_bin $_argv < $_prompt_file > $_out_file
+                _rc=$status
+            }
+            _ask_exit_code $_rc || {
+                echo 'apkg: provider "'^$_provider^'" exited nonzero' >[1=2]
+                return 1
+            }
+            _s_out={_ask_safe_path $_out_file}
+            if (! test -s $_s_out) {
+                echo 'apkg: provider "'^$_provider^'" returned empty output' >[1=2]
+                return 1
+            }
+            _raw_doc={:read json $_s_out}
+            if (! ~ $status '' || ~ $#_raw_doc 0) {
+                echo 'apkg: provider "'^$_provider^'" returned invalid JSON' >[1=2]
+                return 1
+            }
+            _unwrapped={_ask_unwrap_envelope $_raw_doc} || return 1
+            _norm={_ask_normalize_bundle $_unwrapped $_provider} || return 1
+            _bundle={ensure-bundle $_norm} || return 1
+            yield $_bundle
+        }
+    }
+
+    fn ask {
+        if (! whatis 'apkg:ensure-bundle' >/dev/null >[2]/dev/null || ! whatis 'apkg:save' >/dev/null >[2]/dev/null || ! whatis 'apkg:summary' >/dev/null >[2]/dev/null || ! whatis 'apkg:store-dir' >/dev/null >[2]/dev/null || ! whatis 'apkg:_inc_str' >/dev/null >[2]/dev/null || ! ~ $#root 1 || ~ $root '') {
+            echo 'apkg: core.rc must be sourced before ask.rc' >[1=2]
+            return 1
+        }
+
+        _quiet=no _inherit=no _no_tools=no _use_stdin=no _has_model=no _model='' _has_slug=no _slug='' _expect='' _end_opts=no _pos=() _arg=() _provider='' _prompt='' _has_in=no _raw_in=() _in_bundle=() _in_json='' _schema='' _s_schema='' _bin='' _cmd_vec=() _cmd_tok=() _cmd_first=yes _argv_vec={{}} _dir='' _tmps=() _prompt_file='' _stdin_file='' _out_file='' _bundle=() _rc='' _saved=() {
+            for (_arg in $*) {
+                if (~ $_expect 'model') {
+                    if (! ~ **{:string? $_arg} true || ~ $_arg '') {
+                        echo 'apkg: --model expects a non-empty string' >[1=2]
+                        return 1
+                    }
+                    _has_model=yes
+                    _model=$_arg
+                    _expect=''
+                    continue
+                }
+                if (~ $_expect 'slug') {
+                    if (! ~ **{:string? $_arg} true || ~ $_arg '') {
+                        echo 'apkg: --slug expects a non-empty string' >[1=2]
+                        return 1
+                    }
+                    _has_slug=yes
+                    _slug=$_arg
+                    _expect=''
+                    continue
+                }
+                if (~ $_end_opts no && ~ **{:string? $_arg} true) {
+                    if (~ $_arg '--') {
+                        _end_opts=yes
+                        continue
+                    } else if (~ $_arg '-q' '--quiet') {
+                        _quiet=yes
+                        continue
+                    } else if (~ $_arg '--inherit-config') {
+                        _inherit=yes
+                        continue
+                    } else if (~ $_arg '--no-tools') {
+                        _no_tools=yes
+                        continue
+                    } else if (~ $_arg '--stdin') {
+                        _use_stdin=yes
+                        continue
+                    } else if (~ $_arg '--model') {
+                        _expect='model'
+                        continue
+                    } else if (~ $_arg '--slug') {
+                        _expect='slug'
+                        continue
+                    } else if (~ $_arg -*) {
+                        echo 'apkg: unknown ask option: '^$_arg >[1=2]
+                        echo 'usage: apkg:ask PROVIDER [OPTIONS] PROMPT [BUNDLE]' >[1=2]
+                        return 1
+                    }
+                }
+                _pos=($_pos $_arg)
+            }
+
+            if (! ~ $_expect '') {
+                echo 'apkg: missing value for --'^$_expect >[1=2]
+                return 1
+            }
+            if (~ $#_pos 0 1) {
+                echo 'usage: apkg:ask PROVIDER [OPTIONS] PROMPT [BUNDLE]' >[1=2]
+                return 1
+            }
+            if (! ~ $#_pos 2 3) {
+                echo 'usage: apkg:ask PROVIDER [OPTIONS] PROMPT [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _provider=$_pos(1)
+            _prompt=$_pos(2)
+            if (! ~ **{:string? $_provider} true || ! ~ $_provider codex agy claude custom) {
+                echo 'apkg: unknown provider (expected codex, agy, claude, or custom): '^$_provider >[1=2]
+                return 1
+            }
+            if (! ~ **{:string? $_prompt} true) {
+                echo 'apkg: prompt must be a string' >[1=2]
+                return 1
+            }
+            if (~ $#_pos 3) {
+                _has_in=yes
+                _raw_in=$_pos(3)
+            }
+            if (~ $_prompt '' && ~ $_use_stdin no && ~ $_has_in no) {
+                echo 'apkg: prompt cannot be empty without --stdin or incoming bundle' >[1=2]
+                return 1
+            }
+
+            # Fail closed before touching the store or invoking any binary.
+            if (~ $_no_tools yes) {
+                if (~ $_provider 'codex') {
+                    echo 'apkg: --no-tools cannot be enforced natively on codex (codex-cli 0.180.0 provides --disable shell_tool and feature toggles, not a blanket flag disabling all built-in tools)' >[1=2]
+                    return 1
+                }
+                if (~ $_provider 'agy') {
+                    echo 'apkg: --no-tools cannot be enforced natively on agy (no --tools or tool-disabling flag in agy 1.6.4)' >[1=2]
+                    return 1
+                }
+                if (~ $_provider 'custom') {
+                    echo 'apkg: --no-tools cannot be enforced on custom provider' >[1=2]
+                    return 1
+                }
+            }
+
+            if (~ $_provider 'codex') {
+                _schema=$root^'/bundle.strict.schema.json'
+                _s_schema={_ask_safe_path $_schema}
+                if (! test -f $_s_schema) {
+                    echo 'apkg: schema file not found: '^$_schema >[1=2]
+                    return 1
+                }
+                if (~ $#RCRS_APKG_CODEX_BIN 1 && ! _ask_is_blank $RCRS_APKG_CODEX_BIN) {
+                    _bin=$RCRS_APKG_CODEX_BIN
+                } else {
+                    _bin='codex'
+                }
+            } else if (~ $_provider 'agy') {
+                _schema=$root^'/bundle.schema.json'
+                _s_schema={_ask_safe_path $_schema}
+                if (! test -f $_s_schema) {
+                    echo 'apkg: schema file not found: '^$_schema >[1=2]
+                    return 1
+                }
+                if (~ $#RCRS_APKG_AGY_BIN 1 && ! _ask_is_blank $RCRS_APKG_AGY_BIN) {
+                    _bin=$RCRS_APKG_AGY_BIN
+                } else {
+                    _bin='agy'
+                }
+            } else if (~ $_provider 'claude') {
+                _schema=$root^'/bundle.schema.json'
+                _s_schema={_ask_safe_path $_schema}
+                if (! test -f $_s_schema) {
+                    echo 'apkg: schema file not found: '^$_schema >[1=2]
+                    return 1
+                }
+                if (~ $#RCRS_APKG_CLAUDE_BIN 1 && ! _ask_is_blank $RCRS_APKG_CLAUDE_BIN) {
+                    _bin=$RCRS_APKG_CLAUDE_BIN
+                } else {
+                    _bin='claude'
+                }
+            } else {
+                if (~ $_has_model yes) {
+                    echo 'apkg: --model is not supported for custom provider' >[1=2]
+                    return 1
+                }
+                if (! ~ $#RCRS_APKG_CUSTOM_CMD 1 || _ask_is_blank $RCRS_APKG_CUSTOM_CMD) {
+                    echo 'apkg: RCRS_APKG_CUSTOM_CMD is not set' >[1=2]
+                    return 1
+                }
+                _cmd_vec={_ask_parse_cmd $RCRS_APKG_CUSTOM_CMD} || return 1
+                _bin={:first $_cmd_vec}
+                if (~ $_bin '') {
+                    echo 'apkg: empty custom executable in RCRS_APKG_CUSTOM_CMD' >[1=2]
+                    return 1
+                }
+                for (_cmd_tok in *{$_cmd_vec}) {
+                    if (~ $_cmd_first yes) {
+                        _cmd_first=no
+                    } else {
+                        _argv_vec={:conj $_cmd_tok $_argv_vec}
+                    }
+                }
+            }
+
+            if (~ $_has_in yes) {
+                _in_bundle={ensure-bundle $_raw_in} || return 1
+                _in_json={:encode json $_in_bundle} || return 1
+            }
+
+            _dir={store-dir} || return 1
+            _prompt_file={_ask_mktemp $_dir 'prompt'} || return 1
+            _tmps=($_prompt_file)
+            _out_file={_ask_mktemp $_dir 'out'} || {
+                _ask_cleanup $_tmps
+                return 1
+            }
+            _tmps=($_tmps $_out_file)
+
+            if (~ $_use_stdin yes) {
+                _stdin_file={_ask_mktemp $_dir 'stdin'} || {
+                    _ask_cleanup $_tmps
+                    return 1
+                }
+                _tmps=($_tmps $_stdin_file)
+                cat > $_stdin_file || {
+                    _ask_cleanup $_tmps
+                    echo 'apkg: failed to read stdin for --stdin' >[1=2]
+                    return 1
+                }
+            }
+
+            printf '%s' $_prompt > $_prompt_file || {
+                _ask_cleanup $_tmps
+                echo 'apkg: failed to write prompt temp file' >[1=2]
+                return 1
+            }
+            if (~ $_use_stdin yes) {
+                printf '\n\n<stdin>\n' >> $_prompt_file || {
+                    _ask_cleanup $_tmps
+                    return 1
+                }
+                cat < $_stdin_file >> $_prompt_file || {
+                    _ask_cleanup $_tmps
+                    return 1
+                }
+                printf '\n</stdin>' >> $_prompt_file || {
+                    _ask_cleanup $_tmps
+                    return 1
+                }
+            }
+            if (~ $_has_in yes) {
+                printf '\n\n<input_bundle>\n%s\n</input_bundle>' $_in_json >> $_prompt_file || {
+                    _ask_cleanup $_tmps
+                    return 1
+                }
+            }
+
+            if (~ $_provider 'codex') {
+                if (~ $_inherit no) {
+                    _argv_vec={{
+                        'exec',
+                        '--sandbox', 'read-only',
+                        '--ephemeral',
+                        '--skip-git-repo-check',
+                        '--ignore-user-config',
+                        '--ignore-rules',
+                        '--disable', 'apps',
+                        '--disable', 'plugins',
+                        '--disable', 'hooks',
+                        '--disable', 'multi_agent_v2',
+                        '--web-search', 'disabled',
+                        '-c', 'approval_policy="never"',
+                        '-c', 'mcp_servers={}'
+                    }}
+                } else {
+                    _argv_vec={{
+                        'exec',
+                        '--sandbox', 'read-only',
+                        '--ephemeral',
+                        '--skip-git-repo-check'
+                    }}
+                }
+                if (~ $_has_model yes) {
+                    _argv_vec={:conj '-m' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+                for (_arg in '--output-schema' $_schema '-o' $_out_file '--color' 'never' '-') {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+            } else if (~ $_provider 'agy') {
+                if (~ $_inherit no) {
+                    _argv_vec={{
+                        '--print',
+                        '--sandbox',
+                        '--mode', 'plan',
+                        '--disable-slash-commands',
+                        '--output-format', 'json',
+                        '--json-schema', $_schema
+                    }}
+                } else {
+                    _argv_vec={{
+                        '--print',
+                        '--sandbox',
+                        '--mode', 'plan',
+                        '--output-format', 'json',
+                        '--json-schema', $_schema
+                    }}
+                }
+                if (~ $_has_model yes) {
+                    _argv_vec={:conj '--model' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+            } else if (~ $_provider 'claude') {
+                if (~ $_inherit no) {
+                    _argv_vec={{
+                        '--bare',
+                        '--print',
+                        '--permission-mode', 'plan',
+                        '--disallowedTools', 'mcp__*,WebFetch,WebSearch',
+                        '--no-session-persistence',
+                        '--output-format', 'json',
+                        '--json-schema', $_schema
+                    }}
+                } else {
+                    _argv_vec={{
+                        '--print',
+                        '--permission-mode', 'plan',
+                        '--no-session-persistence',
+                        '--output-format', 'json',
+                        '--json-schema', $_schema
+                    }}
+                }
+                if (~ $_no_tools yes) {
+                    _argv_vec={:conj '--tools' $_argv_vec}
+                    _argv_vec={:conj '' $_argv_vec}
+                }
+                if (~ $_has_model yes) {
+                    _argv_vec={:conj '--model' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+            }
+
+            _bundle={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file}
+            _rc=$status
+            _ask_cleanup $_tmps
+            if (! ~ $_rc '' || ~ $#_bundle 0) {
+                return 1
+            }
+
+            if (~ $_has_slug yes) {
+                _saved={save $_slug $_bundle} || return 1
+            } else {
+                _saved={save $_bundle} || return 1
+            }
+            last=$_saved
+            if (~ $_quiet no) {
+                summary $_saved >[1]/dev/null
+            }
+            yield $_saved
+        }
+    }
+}
