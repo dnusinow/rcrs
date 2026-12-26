@@ -805,61 +805,150 @@ fn library_module_graph_is_acyclic_and_respects_layer_boundaries() {
     );
 }
 
-fn syntax_boundary_violations(source: &str, allow_single_super: bool) -> Vec<(usize, String)> {
+fn syntax_boundary_violations(
+    source: &str,
+    allow_single_super: bool,
+    allowed_submods: &[(&str, Option<&str>)],
+) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = source.lines().collect();
     let raw = tokenize_rust(source);
     let (tokens, _) = strip_cfg_test_items(&raw);
     let mut violations = Vec::new();
     let mut i = 0;
 
     while i < tokens.len() {
-        let is_colon = matches!(
+        // Detect `#[path = "..."]` attributes and allow only explicitly listed submodule paths.
+        if tokens[i].kind == TokenKind::Punct('#')
+            && matches!(
+                tokens.get(i + 1).map(|t| &t.kind),
+                Some(TokenKind::Punct('['))
+            )
+            && matches!(
+                tokens.get(i + 2).map(|t| &t.kind),
+                Some(TokenKind::Ident(attr)) if attr == "path"
+            )
+        {
+            let attr_line = tokens[i].line;
+            let after_attr = skip_outer_attr(&tokens, i).unwrap_or(i + 1);
+            let allowed = matches!(
+                (
+                    tokens.get(after_attr).map(|t| &t.kind),
+                    tokens.get(after_attr + 1).map(|t| &t.kind),
+                    tokens.get(after_attr + 2).map(|t| &t.kind),
+                ),
+                (
+                    Some(TokenKind::Ident(kw)),
+                    Some(TokenKind::Ident(name)),
+                    Some(TokenKind::Punct(';')),
+                ) if kw == "mod"
+                    && allowed_submods.iter().any(|(allowed_name, expected_path)| {
+                        allowed_name == &name.as_str()
+                            && expected_path.is_some_and(|path| {
+                                lines
+                                    .get(attr_line.saturating_sub(1))
+                                    .is_some_and(|line| line.contains(&format!("\"{path}\"")))
+                            })
+                    })
+            );
+            if !allowed {
+                violations.push((attr_line, "#[path]".to_string()));
+            }
+            i = after_attr;
+            continue;
+        }
+
+        // Detect any non-test `mod <name>` outside the allowed submodule list.
+        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "mod")
+            && let Some(Token {
+                kind: TokenKind::Ident(name),
+                ..
+            }) = tokens.get(i + 1)
+        {
+            if !allowed_submods
+                .iter()
+                .any(|(allowed_name, _)| allowed_name == &name.as_str())
+            {
+                violations.push((tokens[i].line, format!("mod {name}")));
+            }
+            i += 2;
+            continue;
+        }
+
+        let prev_is_use =
+            i > 0 && matches!(&tokens[i - 1].kind, TokenKind::Ident(prev) if prev == "use");
+        let next_is_colon = matches!(
             tokens.get(i + 1).map(|t| &t.kind),
             Some(TokenKind::ColonColon)
         );
         match &tokens[i].kind {
-            TokenKind::Ident(s) if s == "crate" && is_colon => {
-                violations.push((tokens[i].line, "crate::".to_string()));
-                i += 2;
+            TokenKind::Ident(s) if s == "crate" && (next_is_colon || prev_is_use) => {
+                violations.push((tokens[i].line, "crate".to_string()));
+                i += if next_is_colon { 2 } else { 1 };
             }
-            TokenKind::Ident(s) if s == "super" && is_colon => {
+            TokenKind::Ident(s) if s == "super" && (next_is_colon || prev_is_use) => {
                 if !allow_single_super {
-                    violations.push((tokens[i].line, "super::".to_string()));
-                    i += 2;
-                } else if matches!(
-                    (
+                    violations.push((tokens[i].line, "super".to_string()));
+                    i += if next_is_colon { 2 } else { 1 };
+                    while matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::Ident(s)) if s == "super")
+                    {
+                        i += 1;
+                        if matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::ColonColon)) {
+                            i += 1;
+                        }
+                    }
+                } else if next_is_colon
+                    && matches!(
                         tokens.get(i + 2).map(|t| &t.kind),
-                        tokens.get(i + 3).map(|t| &t.kind),
-                    ),
-                    (Some(TokenKind::Ident(next)), Some(TokenKind::ColonColon)) if next == "super"
-                ) {
-                    violations.push((tokens[i].line, "super::super::".to_string()));
-                    i += 4;
-                } else if matches!(
-                    tokens.get(i + 2).map(|t| &t.kind),
-                    Some(TokenKind::Punct('{'))
-                ) {
+                        Some(TokenKind::Ident(next)) if next == "super"
+                    )
+                {
+                    violations.push((tokens[i].line, "super::super".to_string()));
+                    i += 3;
+                    while matches!(
+                        (
+                            tokens.get(i).map(|t| &t.kind),
+                            tokens.get(i + 1).map(|t| &t.kind),
+                        ),
+                        (Some(TokenKind::ColonColon), Some(TokenKind::Ident(next))) if next == "super"
+                    ) {
+                        i += 2;
+                    }
+                    if matches!(tokens.get(i).map(|t| &t.kind), Some(TokenKind::ColonColon)) {
+                        i += 1;
+                    }
+                } else if next_is_colon
+                    && matches!(
+                        tokens.get(i + 2).map(|t| &t.kind),
+                        Some(TokenKind::Punct('{'))
+                    )
+                {
                     let end = skip_brace_block(&tokens, i + 2);
                     let mut j = i + 3;
                     while j < end {
-                        let next_colon = matches!(
-                            tokens.get(j + 1).map(|t| &t.kind),
-                            Some(TokenKind::ColonColon)
-                        );
                         match &tokens[j].kind {
-                            TokenKind::Ident(inner) if inner == "crate" && next_colon => {
-                                violations.push((tokens[j].line, "crate::".to_string()));
-                                j += 2;
+                            TokenKind::Ident(inner) if inner == "crate" => {
+                                violations.push((tokens[j].line, "crate".to_string()));
+                                j += 1;
                             }
-                            TokenKind::Ident(inner) if inner == "super" && next_colon => {
-                                violations.push((tokens[j].line, "super::super::".to_string()));
-                                j += 2;
+                            TokenKind::Ident(inner) if inner == "super" => {
+                                violations.push((tokens[j].line, "super::super".to_string()));
+                                j += 1;
+                                while matches!(
+                                    (
+                                        tokens.get(j).map(|t| &t.kind),
+                                        tokens.get(j + 1).map(|t| &t.kind),
+                                    ),
+                                    (Some(TokenKind::ColonColon), Some(TokenKind::Ident(next))) if next == "super"
+                                ) {
+                                    j += 2;
+                                }
                             }
                             _ => j += 1,
                         }
                     }
                     i = end;
                 } else {
-                    i += 2;
+                    i += if next_is_colon { 2 } else { 1 };
                 }
             }
             _ => i += 1,
@@ -874,6 +963,8 @@ fn syntax_boundary_scanner_detects_forbidden_crate_and_outer_super_paths() {
     let sample = r##"
         // crate::data::Value
         const S: &str = "super::Error";
+        #[path = "syntax/layout.rs"]
+        mod layout;
         pub(crate) struct Word;
         pub(super) fn parse() {}
         use super::{Command, Dialect};
@@ -883,7 +974,7 @@ fn syntax_boundary_scanner_detects_forbidden_crate_and_outer_super_paths() {
             let _ = super::Error;
             let _ = super::super::format::function_body;
         }
-        use super::{Error, super::Other};
+        use super::{Error, super::Other, super::super::Deep};
 
         #[cfg(test)]
         mod tests {
@@ -892,38 +983,105 @@ fn syntax_boundary_scanner_detects_forbidden_crate_and_outer_super_paths() {
         }
     "##;
 
-    let strict = syntax_boundary_violations(sample, false);
+    let strict = syntax_boundary_violations(sample, false, &[("layout", Some("syntax/layout.rs"))]);
     assert_eq!(
         strict
             .iter()
             .map(|(_, kind)| kind.as_str())
             .collect::<Vec<_>>(),
         vec![
-            "super::", "crate::", "crate::", "super::", "super::", "super::", "super::", "super::",
+            "super", "crate", "crate", "super", "super", "super", "super", "super",
         ]
     );
 
-    let submodule = syntax_boundary_violations(sample, true);
+    let submodule =
+        syntax_boundary_violations(sample, true, &[("layout", Some("syntax/layout.rs"))]);
     assert_eq!(
         submodule
             .iter()
             .map(|(_, kind)| kind.as_str())
             .collect::<Vec<_>>(),
-        vec!["crate::", "crate::", "super::super::", "super::super::"]
+        vec![
+            "crate",
+            "crate",
+            "super::super",
+            "super::super",
+            "super::super"
+        ]
+    );
+
+    let bypasses = r##"
+        use super::super as core_mod;
+        use super::{self, super as core_mod2};
+        use crate as root_mod;
+        use super as parent_mod;
+        #[path = "../format.rs"]
+        mod sneaky;
+        #[path = "../format.rs"]
+        mod layout;
+        mod inline_sneaky {}
+    "##;
+    let strict_bypasses =
+        syntax_boundary_violations(bypasses, false, &[("layout", Some("syntax/layout.rs"))]);
+    assert_eq!(
+        strict_bypasses
+            .iter()
+            .map(|(_, kind)| kind.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "super",
+            "super",
+            "crate",
+            "super",
+            "#[path]",
+            "mod sneaky",
+            "#[path]",
+            "mod inline_sneaky",
+        ]
+    );
+    let sub_bypasses = syntax_boundary_violations(bypasses, true, &[]);
+    assert_eq!(
+        sub_bypasses
+            .iter()
+            .map(|(_, kind)| kind.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "super::super",
+            "super::super",
+            "crate",
+            "#[path]",
+            "mod sneaky",
+            "#[path]",
+            "mod layout",
+            "mod inline_sneaky",
+        ]
     );
 }
 
 #[test]
 fn syntax_module_has_no_internal_crate_dependencies() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for (rel, allow_single_super) in [
-        ("src/core/syntax.rs", false),
-        ("src/core/syntax/layout.rs", true),
+    let syntax_dir = manifest_dir.join("src/core/syntax");
+    let mut subfiles = Vec::new();
+    walk_rs_files(&syntax_dir, &mut subfiles);
+    assert_eq!(
+        subfiles,
+        vec![syntax_dir.join("layout.rs")],
+        "unexpected files under src/core/syntax/; update syntax_module_has_no_internal_crate_dependencies to audit them"
+    );
+
+    for (rel, allow_single_super, allowed_submods) in [
+        (
+            "src/core/syntax.rs",
+            false,
+            &[("layout", Some("syntax/layout.rs"))][..],
+        ),
+        ("src/core/syntax/layout.rs", true, &[][..]),
     ] {
         let path = manifest_dir.join(rel);
         let source = fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-        let violations = syntax_boundary_violations(&source, allow_single_super);
+        let violations = syntax_boundary_violations(&source, allow_single_super, allowed_submods);
         assert!(
             violations.is_empty(),
             "{rel} must not depend on internal crate or outer parent modules outside #[cfg(test)], found: {violations:?}"
