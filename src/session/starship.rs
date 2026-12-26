@@ -4,6 +4,7 @@ use rcrs::editor::PromptNode;
 use rcrs::themes::{EditorMode, PromptResult, external_prompt_nodes};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::process::Command;
 
 pub(super) struct Render {
@@ -32,6 +33,23 @@ impl Render {
                 _ => None,
             })
             .collect();
+        // A parent shell's PWD may still name the directory where rcrs started.
+        // Keep a logical (symlinked) spelling only while it resolves to our cwd.
+        let pwd = shell.variable(b"PWD");
+        let logical_path = match pwd.as_deref() {
+            Some([word]) => {
+                let path = Path::new(word);
+                if path == context.cwd
+                    || (path.is_absolute()
+                        && path.canonicalize().as_ref().ok() == Some(&context.cwd))
+                {
+                    path
+                } else {
+                    &context.cwd
+                }
+            }
+            _ => &context.cwd,
+        };
         let captures = [None, Some("--right"), Some("--continuation")].map(|slot| {
             let mut command = Command::new(&binary);
             command
@@ -45,6 +63,13 @@ impl Render {
                 .args(["--jobs", &context.jobs.to_string()])
                 .args(["--terminal-width", &input.viewport.0.to_string()])
                 .args(["--keymap", keymap]);
+            if !context.cwd.as_os_str().is_empty() {
+                command
+                    .arg("--path")
+                    .arg(&context.cwd)
+                    .arg("--logical-path")
+                    .arg(logical_path);
+            }
             // This subprocess renders rcrs's prompt. Give it the selected
             // color policy without changing the environment of shell commands.
             if input.appearance.no_color {
