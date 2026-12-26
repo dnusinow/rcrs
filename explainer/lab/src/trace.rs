@@ -122,7 +122,7 @@ fn write_word(output: &mut String, source: &[u8], word: &Word, depth: usize) {
     let kind = match &word.kind {
         WordKind::Literal(..) => "Literal",
         WordKind::Home(..) => "Home",
-        WordKind::Data(..) => "Data",
+        WordKind::Scalar(..) => "Data",
         WordKind::Lambda(..) => "Lambda",
         WordKind::Unpack(..) => "Unpack",
         WordKind::Vector(..) => "Vector",

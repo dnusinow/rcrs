@@ -2,14 +2,9 @@ use std::cell::RefCell;
 
 use serde_json::{Value, json};
 
-// Preserve typed-scalar recognition in the shared parser without bringing
-// the evaluator's data representation into the syntax-only lab.
+// The native CLI uses this special lexer path when loading an on-disk
+// preferences profile. The browser only analyzes ordinary shell source.
 mod data {
-    #[derive(Clone, Debug)]
-    pub struct Value;
-
-    // The native CLI uses this special lexer path when loading an on-disk
-    // preferences profile. The browser only analyzes ordinary shell source.
     pub fn native_dictionary_prefix(_bytes: &[u8]) -> Result<(Vec<()>, usize), String> {
         Err("configuration profiles are unavailable in the browser lab".into())
     }
@@ -18,19 +13,6 @@ mod data {
         _bytes: &[u8],
     ) -> Result<(Vec<()>, usize, bool), String> {
         Err("configuration profiles are unavailable in the browser lab".into())
-    }
-
-    pub fn typed_scalar(token: &str) -> Option<Value> {
-        match token {
-            "null" | "true" | "false" => Some(Value),
-            _ if matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
-                && !token.bytes().any(|byte| byte.is_ascii_whitespace())
-                && serde_json::from_str::<serde_json::Number>(token).is_ok() =>
-            {
-                Some(Value)
-            }
-            _ => None,
-        }
     }
 }
 

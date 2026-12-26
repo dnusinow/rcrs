@@ -143,7 +143,7 @@ fn word(a: &Word, b: &Word) -> bool {
     match &a.kind {
         Literal(x, quoted) => matches!(b, Literal(y, q) if x == y && quoted == q),
         Home(x) => matches!(b, Home(y) if x == y),
-        Data(x) => matches!(b, Data(y) if x == y),
+        Scalar(x) => matches!(b, Scalar(y) if x == y),
         Lambda(x) => matches!(b, Lambda(y) if command(x, y)),
         Unpack(mode, x) => matches!(b, Unpack(m, y) if mode == m && unpack(x, y)),
         List(x) => matches!(b, List(y) if words(x, y)),

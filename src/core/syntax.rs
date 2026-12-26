@@ -6,7 +6,6 @@ use layout::{Capture, HereDocument, PartKind, SimplePart, Stage, Statement};
 #[allow(unused_imports)]
 pub(super) use layout::{FormatParse, Group, GroupKind, SliceKind, SourceSlice, parse_for_format};
 
-use crate::data::Value;
 use std::{collections::HashSet, fmt, ops::Range};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -735,6 +734,78 @@ fn word_delimiter(ch: u8) -> bool {
     b" \t\r\n;{}()&|^=<>`$'".contains(&ch)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scalar {
+    Null,
+    Bool(bool),
+    Number(String),
+}
+
+impl Scalar {
+    pub fn as_rcrs_literal(&self) -> &str {
+        match self {
+            Self::Null => "null",
+            Self::Bool(true) => "true",
+            Self::Bool(false) => "false",
+            Self::Number(number) => number.as_str(),
+        }
+    }
+}
+
+/// Recognize the typed scalar spellings shared by executable structured
+/// literals and passive native documents. Other tokens remain strings.
+pub fn parse_scalar(token: &str) -> Option<Scalar> {
+    match token {
+        "null" => Some(Scalar::Null),
+        "true" => Some(Scalar::Bool(true)),
+        "false" => Some(Scalar::Bool(false)),
+        _ if is_json_number(token) => Some(Scalar::Number(token.to_owned())),
+        _ => None,
+    }
+}
+
+fn is_json_number(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    let mut i = 0;
+    if bytes.get(i) == Some(&b'-') {
+        i += 1;
+    }
+    match bytes.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => {
+            i += 1;
+            while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+                i += 1;
+            }
+        }
+        _ => return false,
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+        if i == frac_start {
+            return false;
+        }
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(bytes.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let exp_start = i;
+        while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+        if i == exp_start {
+            return false;
+        }
+    }
+    i == bytes.len()
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Word {
     pub span: Range<usize>,
@@ -745,7 +816,7 @@ pub(crate) struct Word {
 pub(crate) enum WordKind {
     Literal(Vec<u8>, bool),
     Home(Vec<u8>),
-    Data(Value),
+    Scalar(Scalar),
     Lambda(Box<Command>),
     Unpack(UnpackMode, UnpackOperand),
     List(Vec<Word>),
@@ -2383,9 +2454,9 @@ fn ends_in_substitute(word: &Word) -> bool {
 fn typed_scalar(mut word: Word) -> Word {
     if let WordKind::Literal(bytes, false) = &word.kind
         && let Ok(text) = std::str::from_utf8(bytes)
-        && let Some(value) = crate::data::typed_scalar(text)
+        && let Some(scalar) = parse_scalar(text)
     {
-        word.kind = WordKind::Data(value);
+        word.kind = WordKind::Scalar(scalar);
     }
     word
 }

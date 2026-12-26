@@ -139,3 +139,35 @@ fn nested_value_headed_unpack_calls_parse_without_reparsing_their_prefix() {
         check_with_data(source.as_bytes(), dialect, true).unwrap();
     }
 }
+
+#[test]
+fn rakitzis_redirected_structured_command_executes_non_scalar_arguments() {
+    use std::process::Command;
+
+    let path = std::env::temp_dir().join(format!(
+        "rcrs-rakitzis-redirect-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("RCRS_DIALECT", "rakitzis")
+        .args([
+            "--clean",
+            "-c",
+            ":to json {{a: 1, b: {{2, 3}}}} > $1; cat $1",
+            "rcrs",
+        ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "status={:?} stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "{\"a\":1,\"b\":[2,3]}\n");
+}

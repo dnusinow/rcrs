@@ -1,5 +1,5 @@
 use super::process::{self, Outcome};
-use super::syntax::{self, Command, Op, Redirect, RedirectKind, Word, WordKind};
+use super::syntax::{self, Command, Op, Redirect, RedirectKind, Scalar, Word, WordKind};
 use super::{Dialect, Error, RuntimeFailure};
 mod directories;
 mod inheritance;
@@ -1465,15 +1465,27 @@ impl Shell {
         command: &Command,
         apply_output: bool,
     ) -> Result<(), Error> {
+        self.eval_redirected_child_with(apply_output, |shell, output| {
+            shell.eval_child_command(command, output)
+        })
+    }
+
+    fn eval_redirected_child_with(
+        &mut self,
+        apply_output: bool,
+        run: impl FnOnce(&mut Self, Option<&ByteOutputBoundary>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if self.jobs.is_some() {
-            self.run_job_output(command, false, apply_output)
+            self.run_job_output_with(false, apply_output, run)
         } else if apply_output {
-            let child =
-                self.fork_eval_output(command, |_| Ok(Some(ByteOutputBoundary::Redirect)))?;
+            let child = self.fork_run_output(|_| Ok(Some(ByteOutputBoundary::Redirect)), run)?;
             self.update_status(vec![process::wait(child, false)?.unwrap()]);
             Ok(())
         } else {
-            self.wait_for_fork(command)
+            let child = self.fork_run_output(|_| Ok(None), run)?;
+            let outcome = process::wait(child, false)?.unwrap();
+            self.update_status(vec![outcome]);
+            Ok(())
         }
     }
 
@@ -1492,17 +1504,19 @@ impl Shell {
             if matches!(args.as_slice(), [Argument::Word(command)] if command == "exec") {
                 saved.commit();
             } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
-                let words = args
-                    .into_iter()
-                    .map(|argument| Word {
-                        span: 0..0,
-                        kind: match argument {
-                            Argument::Word(word) => WordKind::Literal(word.into_vec(), true),
-                            Argument::Value(value) => WordKind::Data(value),
-                        },
-                    })
-                    .collect();
-                self.eval_redirected_child(&Command::Simple(words, Vec::new()), output.is_some())?;
+                self.eval_redirected_child_with(output.is_some(), |shell, output| {
+                    let result = shell.execute_data(&args, output.is_none());
+                    let result = shell.finish_runtime_failure(result);
+                    let result = result.and_then(|()| {
+                        if let Some(output) = output {
+                            let result = shell.apply_byte_result(output);
+                            shell.finish_runtime_failure(result)?;
+                        }
+                        shell.errexit();
+                        Ok(())
+                    });
+                    shell.finish_expansion(result)
+                })?;
             } else {
                 let result = self.execute_data(&args, tail && output.is_none());
                 self.finish_runtime_failure(result)?;
@@ -1521,14 +1535,15 @@ impl Shell {
             saved.commit();
             Ok(())
         } else if !redirects.is_empty() && self.redirect_runs_in_child(bind_result) {
-            let words = args
-                .into_iter()
-                .map(|word| Word {
-                    span: 0..0,
-                    kind: WordKind::Literal(word, true),
-                })
-                .collect();
-            self.eval_redirected_child(&Command::Simple(words, Vec::new()), false)
+            self.eval_redirected_child_with(false, |shell, _| {
+                let result = shell.execute(&args, true);
+                let result = shell.finish_runtime_failure(result);
+                let result = shell.finish_expansion(result);
+                if result.is_ok() {
+                    shell.errexit();
+                }
+                result
+            })
         } else {
             self.execute(&args, tail)
         };
@@ -1776,7 +1791,7 @@ impl Shell {
                 vec![Field::typed(structured::list_value(arguments))]
             }
             WordKind::Dict(pairs) => vec![Field::typed(self.dictionary(pairs)?)],
-            WordKind::Data(value) => vec![Field::typed(value.clone())],
+            WordKind::Scalar(scalar) => vec![Field::typed(scalar_to_value(scalar))],
             WordKind::Lambda(body) => vec![Field::typed(self.lambda(body))],
             WordKind::Unpack(mode, operand) => self.unpack(*mode, operand)?,
             WordKind::Concat(left, right) => {
@@ -2121,13 +2136,6 @@ impl Shell {
         Ok(result)
     }
 
-    fn wait_for_fork(&mut self, body: &Command) -> Result<(), Error> {
-        let pid = self.fork_eval(body, || Ok(()))?;
-        let outcome = process::wait(pid, false)?.unwrap();
-        self.update_status(vec![outcome]);
-        Ok(())
-    }
-
     fn run_job(&mut self, body: &Command, background: bool) -> Result<(), Error> {
         self.run_job_output(body, background, false)
     }
@@ -2138,15 +2146,29 @@ impl Shell {
         background: bool,
         apply_output: bool,
     ) -> Result<(), Error> {
+        self.run_job_output_with(background, apply_output, |shell, output| {
+            shell.eval_child_command(body, output)
+        })
+    }
+
+    fn run_job_output_with(
+        &mut self,
+        background: bool,
+        apply_output: bool,
+        run: impl FnOnce(&mut Self, Option<&ByteOutputBoundary>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let jobs = self.jobs.as_ref().unwrap();
         let mut launch = match &self.foreground_pipeline {
             Some(pipeline) if !background => pipeline.prepare_stage(jobs)?,
             _ => jobs.prepare_launch()?,
         };
-        let child = self.fork_eval_output(body, |_| {
-            launch.in_child()?;
-            Ok(apply_output.then_some(ByteOutputBoundary::Redirect))
-        })?;
+        let child = self.fork_run_output(
+            |_| {
+                launch.in_child()?;
+                Ok(apply_output.then_some(ByteOutputBoundary::Redirect))
+            },
+            run,
+        )?;
         launch.add_child(child)?;
         if let Some(pipeline) = self.foreground_pipeline.as_mut().filter(|_| !background) {
             match pipeline.wait_stage(launch)? {
@@ -2191,10 +2213,33 @@ impl Shell {
         })
     }
 
+    fn eval_child_command(
+        &mut self,
+        body: &Command,
+        output: Option<&ByteOutputBoundary>,
+    ) -> Result<(), Error> {
+        match body {
+            Command::Simple(words, redirects) => {
+                let result = self.eval_simple(words, redirects, true, false, output);
+                let result = self.finish_runtime_failure(result);
+                self.finish_expansion(result)
+            }
+            _ => self.eval_output(body, false, output),
+        }
+    }
+
     fn fork_eval_output(
         &mut self,
         body: &Command,
         setup: impl FnOnce(&mut Self) -> Result<Option<ByteOutputBoundary>, Error>,
+    ) -> Result<i32, Error> {
+        self.fork_run_output(setup, |shell, output| shell.eval_child_command(body, output))
+    }
+
+    fn fork_run_output(
+        &mut self,
+        setup: impl FnOnce(&mut Self) -> Result<Option<ByteOutputBoundary>, Error>,
+        run: impl FnOnce(&mut Self, Option<&ByteOutputBoundary>) -> Result<(), Error>,
     ) -> Result<i32, Error> {
         io::stdout().flush()?;
         io::stderr().flush()?;
@@ -2208,15 +2253,7 @@ impl Shell {
                 self.function_depth = 0;
                 self.loop_depth = 0;
                 self.flow = Flow::Normal;
-                let evaluation = setup(self).and_then(|output| match body {
-                    Command::Simple(words, redirects) => {
-                        let result =
-                            self.eval_simple(words, redirects, true, false, output.as_ref());
-                        let result = self.finish_runtime_failure(result);
-                        self.finish_expansion(result)
-                    }
-                    _ => self.eval_output(body, false, output.as_ref()),
-                });
+                let evaluation = setup(self).and_then(|output| run(self, output.as_ref()));
                 let code = match evaluation {
                     Ok(()) => self.status(),
                     Err(error) => {
@@ -3544,6 +3581,14 @@ fn known_signal_name(signal: i32) -> Option<&'static str> {
 
 fn signal_name(signal: i32) -> String {
     known_signal_name(signal).map_or_else(|| format!("sig{signal}"), str::to_owned)
+}
+
+fn scalar_to_value(scalar: &Scalar) -> Value {
+    match scalar {
+        Scalar::Null => Value::Null,
+        Scalar::Bool(value) => Value::Bool(*value),
+        Scalar::Number(number) => Value::Number(number.clone()),
+    }
 }
 
 fn matches_pattern(text: &[u8], pattern: &Field) -> bool {

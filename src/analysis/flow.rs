@@ -298,7 +298,7 @@ impl Index {
                     self.words(group.words(), flow);
                 }
             }
-            WordKind::Literal(..) | WordKind::Home(..) | WordKind::Data(_) => {}
+            WordKind::Literal(..) | WordKind::Home(..) | WordKind::Scalar(_) => {}
         }
     }
 }

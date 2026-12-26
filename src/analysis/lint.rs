@@ -1,7 +1,9 @@
 //! Advisory findings from parsed native source. No evaluation or I/O.
 use super::{Diagnostic, Input, flow::literal};
-use crate::core::syntax::{Command, Op, Redirect, RedirectKind, UnpackOperand, Word, WordKind};
-use crate::data::{Value, operations};
+use crate::core::syntax::{
+    Command, Op, Redirect, RedirectKind, Scalar, UnpackOperand, Word, WordKind,
+};
+use crate::data::operations;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,9 +88,8 @@ impl Facts {
     fn word_kind(&self, word: &Word) -> Option<Kind> {
         match &word.kind {
             WordKind::Dict(_) | WordKind::Vector(_) => Some(Kind::Value),
-            WordKind::Data(Value::Bool(_)) => Some(Kind::Boolean),
-            WordKind::Data(Value::Function(_) | Value::Namespace(_)) => None,
-            WordKind::Data(_) => Some(Kind::Value),
+            WordKind::Scalar(Scalar::Bool(_)) => Some(Kind::Boolean),
+            WordKind::Scalar(Scalar::Null | Scalar::Number(_)) => Some(Kind::Value),
             WordKind::Variable(Op::Var, name, None) => self.variables.get(literal(name)?).copied(),
             WordKind::ResultGroup(body) => self.result_kind(body),
             _ => None,

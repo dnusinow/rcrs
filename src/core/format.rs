@@ -68,11 +68,7 @@ impl Formatter {
                 self.append(b"~");
                 self.append(suffix);
             }
-            WordKind::Data(value) => self.append(
-                crate::data::encode("rcrs", value)
-                    .expect("parsed data literal can be printed in native syntax")
-                    .as_bytes(),
-            ),
+            WordKind::Scalar(scalar) => self.append(scalar.as_rcrs_literal().as_bytes()),
             WordKind::Lambda(command) => {
                 self.append(b"lam");
                 self.group(command);

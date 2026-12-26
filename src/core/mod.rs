@@ -146,4 +146,21 @@ mod tests {
             "line 1: syntax error near )"
         );
     }
+
+    #[test]
+    fn parse_scalar_matches_data_typed_scalar() {
+        use crate::data::Value;
+        for token in [
+            "null", "true", "false", "0", "-0", "42", "-123", "0.5", "-0.25", "1e10", "1E+10",
+            "1.5e-3", "1e400", "1e-400", "01", "-01", "+1", ".5", "1.", "1e", "1e+", "-", " 1",
+            "1 ", "NaN", "inf", "true1", "",
+        ] {
+            let parsed = syntax::parse_scalar(token).map(|scalar| match scalar {
+                syntax::Scalar::Null => Value::Null,
+                syntax::Scalar::Bool(b) => Value::Bool(b),
+                syntax::Scalar::Number(n) => Value::Number(n),
+            });
+            assert_eq!(parsed, crate::data::typed_scalar(token), "token: {token:?}");
+        }
+    }
 }
