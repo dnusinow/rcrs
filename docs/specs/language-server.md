@@ -110,9 +110,15 @@ help.
   definition, document symbols, and catalog lookup first. Use `rcrs` as
   the document language identifier. Add completion and completion resolve
   after the shared context returns stable replacement ranges.
+- Advertise `documentFormattingProvider` and implement
+  `textDocument/formatting` for open buffers. Use the shared source
+  formatter with the server's active syntax settings and canonical
+  indentation. Return UTF-16 edits relative to the supplied buffer,
+  or an empty array if it is already formatted or cannot be parsed.
 - Use UTF-16 positions for the initial LSP adapter. Translate them to
   zero-based, half-open byte ranges at the library boundary. Test conversions
-  around non-BMP characters, combining characters, and CRLF. Reject source
+  around non-BMP characters, combining characters, and CR, LF, and CRLF
+  line endings. Reject source
   that cannot be represented as LSP text instead of returning misleading
   positions. The parser and `--check` continue accepting Unix source bytes.
 - Use the selected dialect and native or classic mode throughout a request.

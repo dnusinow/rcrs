@@ -1,0 +1,1 @@
+:read json jobs.json |> :filter lam{ :get enabled $1 } |> :map lam{ :select-keys {{team,name,status}} $1 } |> :to json

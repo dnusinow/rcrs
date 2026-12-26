@@ -4,7 +4,7 @@ mod transport;
 mod workspace;
 
 use rcrs::analysis::{self, Analysis, Options};
-use rcrs::core::Dialect;
+use rcrs::core::{Dialect, source_format::format_source};
 use rcrs::help_catalog::{self, Category, Entry};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -308,6 +308,7 @@ impl Server {
                         "hoverProvider":true,
                         "definitionProvider":true,
                         "documentSymbolProvider":true,
+                        "documentFormattingProvider":true,
                         "completionProvider":{"resolveProvider":true},
                         "experimental":{"rcrsHelp":1}
                     }
@@ -327,6 +328,7 @@ impl Server {
             "rcrs/help" => self.help(params),
             "completionItem/resolve" => self.resolve(params),
             "textDocument/documentSymbol" => self.symbols(params),
+            "textDocument/formatting" => self.format_document(params),
             "textDocument/completion" => self.complete(params),
             "textDocument/hover" | "textDocument/definition" => self.inspect(method, params),
             _ => Err((-32601, "method not found")),
@@ -425,6 +427,25 @@ impl Server {
             _ => return Err(INVALID_PARAMS),
         };
         Ok(Value::Array(entries.iter().map(record).collect()))
+    }
+
+    fn format_document(&self, params: &Value) -> RequestResult {
+        let uri = uri_from(params).ok_or(INVALID_PARAMS)?;
+        let Some(document) = self.open.get(uri) else {
+            return Ok(json!([]));
+        };
+        let Ok(formatted) = format_source(
+            document.text.as_bytes(),
+            self.options.dialect,
+            !self.options.rc_compat,
+        ) else {
+            return Ok(json!([]));
+        };
+        let edits = document
+            .lines
+            .format_edits(&document.text, formatted.edits)
+            .map_err(|_| (-32603, "formatter returned invalid UTF-8"))?;
+        Ok(json!(edits))
     }
 
     fn symbols(&self, params: &Value) -> RequestResult {

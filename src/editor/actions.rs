@@ -279,6 +279,7 @@ pub(super) fn apply_editor_action(
             state.delete_path_component(context);
         }
         InsertLiteralSpace => state.insert(" "),
+        FormatDraft => state.format_draft(hooks),
         Undo => state.undo(),
         TransposeChars => state.transpose_chars(),
         TransposeArguments => {
