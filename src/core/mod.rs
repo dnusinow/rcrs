@@ -2,6 +2,7 @@ mod environment;
 mod eval;
 mod format;
 pub(crate) mod process;
+pub mod source_format;
 pub mod syntax;
 
 pub use eval::{Argument, PinnedFunction, Shell};
