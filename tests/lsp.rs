@@ -25,6 +25,10 @@ impl Client {
         };
         let initialize = client.request("initialize", params);
         assert_eq!(initialize["capabilities"]["experimental"]["rcrsHelp"], 1);
+        assert_eq!(
+            initialize["capabilities"]["documentFormattingProvider"],
+            true
+        );
         client.notify("initialized", json!({}));
         client
     }
@@ -103,6 +107,110 @@ impl Drop for Client {
 
 fn at(uri: &str, line: u32, character: u32) -> Value {
     json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}})
+}
+
+fn byte_offset(text: &str, position: &Value) -> usize {
+    let line = position["line"].as_u64().unwrap() as usize;
+    let column = position["character"].as_u64().unwrap() as usize;
+    let start = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(byte, _)| byte + 1))
+        .nth(line)
+        .unwrap();
+    let content = text[start..].split('\n').next().unwrap();
+    let content = content.strip_suffix('\r').unwrap_or(content);
+    let mut utf16 = 0;
+    for (offset, ch) in content.char_indices() {
+        if utf16 == column {
+            return start + offset;
+        }
+        utf16 += ch.len_utf16();
+    }
+    assert_eq!(utf16, column);
+    start + content.len()
+}
+
+fn apply_text_edits(source: &str, result: &Value) -> String {
+    let edits = result.as_array().unwrap();
+    let mut actual = source.to_owned();
+    let mut next_start = source.len();
+    for edit in edits.iter().rev() {
+        let start = byte_offset(source, &edit["range"]["start"]);
+        let end = byte_offset(source, &edit["range"]["end"]);
+        assert!(end <= next_start);
+        actual.replace_range(start..end, edit["newText"].as_str().unwrap());
+        next_start = start;
+    }
+    actual
+}
+
+#[test]
+fn formats_unsaved_buffers_with_utf16_edits() {
+    use rcrs::core::{Dialect, source_format::format_source};
+
+    let mut client = Client::spawn(json!({"capabilities":{}}));
+    let uri = "file:///unsaved.rc";
+    let params = json!({"textDocument":{"uri":uri},"options":{"tabSize":8,"insertSpaces":false}});
+    let mut version = 1;
+    for source in [
+        "echo '😀'   first\r\nfn f { echo  ok }\r\n",
+        "echo '😀'   first\r\nfn f { echo  ok }\n",
+    ] {
+        if version == 1 {
+            client.open(uri, source);
+        } else {
+            client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        }
+        assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+        let result = client.request("textDocument/formatting", params.clone());
+        assert!(!result.as_array().unwrap().is_empty());
+        let actual = apply_text_edits(source, &result);
+        let expected = format_source(source.as_bytes(), Dialect::Plan9Port, true).unwrap();
+        assert_eq!(actual.as_bytes(), expected.bytes);
+        assert!(actual.contains("    echo ok"));
+
+        version += 1;
+        client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":actual}]}));
+        assert_eq!(client.diagnostics()["diagnostics"], json!([]));
+        assert_eq!(
+            client.request("textDocument/formatting", params.clone()),
+            json!([])
+        );
+        version += 1;
+    }
+
+    client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":"fn f {\r\n    echo '😀'\r\n"}]}));
+    assert!(
+        !client.diagnostics()["diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(client.request("textDocument/formatting", params), json!([]));
+    client.stop();
+}
+
+#[test]
+fn formatting_follows_live_syntax_settings() {
+    let mut client = Client::spawn(json!({"capabilities":{}}));
+    let uri = "file:///syntax-settings.rc";
+    let source = "echo hi |>  :to json\n";
+    let params = json!({"textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":true}});
+    client.open(uri, source);
+    client.diagnostics();
+    let native = client.request("textDocument/formatting", params.clone());
+    assert_eq!(apply_text_edits(source, &native), "echo hi |> :to json\n");
+
+    client.notify(
+        "workspace/didChangeConfiguration",
+        json!({"settings":{"rcrs":{"rc_compat":true}}}),
+    );
+    client.diagnostics();
+    let classic = client.request("textDocument/formatting", params);
+    assert_eq!(
+        apply_text_edits(source, &classic),
+        "echo hi | >  :to json\n"
+    );
+    client.stop();
 }
 
 #[test]
