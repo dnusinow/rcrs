@@ -74,6 +74,7 @@ fn command_and_block_layout_fixtures() {
         fixture!("mixed"),
         fixture!("protected"),
         fixture!("profile"),
+        fixture!("pipeline"),
     ] {
         let formatted = format_source(source, Dialect::Plan9Port, true)
             .unwrap_or_else(|error| panic!("{name}: {}", error.message));
@@ -162,4 +163,185 @@ fn assert_stable_layout(source: &[u8], expected: &[u8]) {
     assert_eq!(formatted.bytes, expected);
     let second = format_source(expected, Dialect::Plan9Port, true).unwrap();
     assert!(second.edits.is_empty());
+}
+
+#[test]
+fn wraps_at_display_columns() {
+    for (word, columns) in [("x", 1), ("界", 2), ("e\u{301}", 1)] {
+        let word = format!("{}{}", "x".repeat(83 - columns), word);
+        let compact = format!("echo {word} | echo done\n");
+        assert_stable_layout(compact.as_bytes(), compact.as_bytes());
+        let long = format!("echo {word}x | echo done\n");
+        let wrapped = format!("echo {word}x |\n    echo done\n");
+        assert_stable_layout(long.as_bytes(), wrapped.as_bytes());
+    }
+}
+
+#[test]
+fn lays_out_vertical_collections_and_mixed_pipes() {
+    assert_stable_layout(
+        b":get x {{\n x : {{one,two}},y: false,\n}} |> cat >output | cat\n",
+        b":get x {{\n    x: {{one, two}},\n    y: false,\n}} |> cat >output | cat\n",
+    );
+    assert_stable_layout(
+        b":get x |>\ncat >output | cat\n",
+        b":get x |>\n    cat >output |\n    cat\n",
+    );
+    assert_stable_layout(b"echo (one two three)\n", b"echo (one two three)\n");
+}
+
+#[test]
+fn bundled_native_scripts_reach_a_fixed_point() {
+    use std::{fs, path::Path};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = vec![root.join("examples/rcrc")];
+    for folder in [
+        "src/completion/catalog",
+        "examples/menus",
+        "examples/themes",
+        "plugins/rcrs/skills/writing-rcrs/examples",
+    ] {
+        paths.extend(
+            fs::read_dir(root.join(folder))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "rc")),
+        );
+    }
+    paths.sort();
+    let mut errors = Vec::new();
+    for path in paths {
+        let source = fs::read(&path).unwrap();
+        for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+            let result = format_source(&source, dialect, true)
+                .and_then(|first| format_source(&first.bytes, dialect, true));
+            let name = path.strip_prefix(root).unwrap().display();
+            match result {
+                Ok(second) if second.edits.is_empty() => {}
+                Ok(_) => errors.push(format!("{name} ({dialect:?} native): unstable layout")),
+                Err(error) => errors.push(format!(
+                    "{name} ({dialect:?} native) at {:?}: {}",
+                    error.span, error.message
+                )),
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn trusted_formats_preserve_argv_stdout_status_and_redirects() {
+    use std::{fs, process::Command};
+
+    let root = std::env::temp_dir().join(format!("rcrs-formatter-effects-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let native = b"fn show { /usr/bin/printf '<%s>\\n' 'a b' '' '*' }; show | /bin/cat; /usr/bin/printf '%s' 'file contents' >artifact; exit 7\n";
+        let classic = b"fn show { /usr/bin/printf '<%s>\\n' 'a b' '' '*' }; show |\n /bin/cat; /usr/bin/printf '%s' 'file contents' >artifact; exit 7\n";
+        for (name, dialect, structured, source) in [
+            (
+                "native-plan9port",
+                Dialect::Plan9Port,
+                true,
+                native.as_slice(),
+            ),
+            (
+                "native-rakitzis",
+                Dialect::Rakitzis,
+                true,
+                native.as_slice(),
+            ),
+            (
+                "classic-plan9port",
+                Dialect::Plan9Port,
+                false,
+                classic.as_slice(),
+            ),
+            (
+                "classic-rakitzis",
+                Dialect::Rakitzis,
+                false,
+                classic.as_slice(),
+            ),
+        ] {
+            let formatted = format_source(source, dialect, structured).unwrap();
+            assert!(!formatted.edits.is_empty(), "{name}");
+            assert!(
+                format_source(&formatted.bytes, dialect, structured)
+                    .unwrap()
+                    .edits
+                    .is_empty(),
+                "{name}"
+            );
+
+            for (suffix, script) in [("before", source), ("after", &formatted.bytes)] {
+                let cwd = root.join(format!("{name}-{suffix}"));
+                fs::create_dir(&cwd).unwrap();
+                fs::write(cwd.join("script"), script).unwrap();
+                let dialect_name = match dialect {
+                    Dialect::Plan9Port => "plan9port",
+                    Dialect::Rakitzis => "rakitzis",
+                };
+                let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+                command
+                    .current_dir(&cwd)
+                    .env("HOME", &cwd)
+                    .env("XDG_CONFIG_HOME", &cwd)
+                    .args(["--dialect", dialect_name]);
+                if !structured {
+                    command.arg("--rc-compat");
+                }
+                let output = command.arg("script").output().unwrap();
+                assert_eq!(output.status.code(), Some(7), "{name}: {output:?}");
+                assert_eq!(output.stdout, b"<a b>\n<>\n<*>\n", "{name}");
+                assert!(output.stderr.is_empty(), "{name}: {output:?}");
+                assert_eq!(
+                    fs::read(cwd.join("artifact")).unwrap(),
+                    b"file contents",
+                    "{name}"
+                );
+            }
+        }
+    });
+    fs::remove_dir_all(root).unwrap();
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn wraps_nested_callbacks_and_keeps_comments_at_their_stages() {
+    assert_stable_layout(
+        b"run |> # trailing\n# stage comment\nnext |> finish\n",
+        b"run |> # trailing\n    # stage comment\n    next |>\n    finish\n",
+    );
+    let word = "x".repeat(90);
+    let source = format!("call lam{{:get x {{{{a:{{{{one,two}}}},b:'{word}',}}}}}}\n");
+    let expected = format!(
+        "call lam{{\n    :get x {{{{\n        a: {{{{one, two}}}},\n        b: '{word}',\n    }}}}\n}}\n"
+    );
+    assert_stable_layout(source.as_bytes(), expected.as_bytes());
+}
+
+#[test]
+fn preserves_pending_here_documents_when_a_chain_would_wrap() {
+    let word = "x".repeat(100);
+    let source = format!("cat <<'ONE' <<TWO | echo   {word}\r\na\nONE\nb\nTWO\necho   end\n");
+    let expected = format!("cat <<'ONE' <<TWO | echo {word}\r\na\nONE\nb\nTWO\necho end\n");
+    assert_stable_layout(source.as_bytes(), expected.as_bytes());
+}
+
+#[test]
+fn counts_invalid_bytes_as_single_display_columns() {
+    let mut word = vec![b'x'; 82];
+    word.push(0xff);
+    let [compact, long, wrapped] = [
+        b" | echo done\n".as_slice(),
+        b"x | echo done\n",
+        b"x |\n    echo done\n",
+    ]
+    .map(|tail| [b"echo ", word.as_slice(), tail].concat());
+    assert_stable_layout(&compact, &compact);
+    assert_stable_layout(&long, &wrapped);
 }
