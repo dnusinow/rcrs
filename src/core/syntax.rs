@@ -1,3 +1,11 @@
+#[path = "syntax/layout.rs"]
+mod layout;
+
+// Used by the source formatter; ordinary parsing skips layout capture.
+use layout::{Capture, HereDocument, SimplePart, SourceSlice, Stage, Statement};
+#[allow(unused_imports)]
+pub(super) use layout::{FormatParse, GroupKind, PartKind, SliceKind, parse_for_format};
+
 use super::{Dialect, Error};
 use crate::data::Value;
 use std::{collections::HashSet, ops::Range};
@@ -106,6 +114,7 @@ pub fn lex_with_data(
         &HashSet::new(),
         &HashSet::new(),
         0,
+        None,
     )?;
     Ok(tokens)
 }
@@ -129,6 +138,7 @@ fn lex_into(
     ordinary_braces: &HashSet<usize>,
     path_parens: &HashSet<usize>,
     source_offset: usize,
+    mut capture: Option<&mut Capture>,
 ) -> Result<(), Error> {
     let mut here: Vec<usize> = Vec::new();
     let mut i = 0;
@@ -256,11 +266,28 @@ fn lex_into(
                 if i == source.len() {
                     return Err(Error::incomplete(i, "escaped newline requires more input"));
                 }
+                if let Some(capture) = &mut capture {
+                    capture.trivia.push(SourceSlice {
+                        span: start..i,
+                        kind: SliceKind::Continuation,
+                    });
+                }
                 continue;
             }
             b'#' => {
                 while i < source.len() && source[i] != b'\n' {
                     i += 1;
+                }
+                if let Some(capture) = &mut capture {
+                    let end = if source.get(i) == Some(&b'\n') && source[i - 1] == b'\r' {
+                        i - 1
+                    } else {
+                        i
+                    };
+                    capture.trivia.push(SourceSlice {
+                        span: start..end,
+                        kind: SliceKind::Comment,
+                    });
                 }
                 continue;
             }
@@ -283,6 +310,16 @@ fn lex_into(
                             break line_start;
                         }
                     };
+                    if let Some(capture) = &mut capture {
+                        capture.here_documents.push(HereDocument {
+                            redirect: tokens[redirect].span.clone(),
+                            delimiter: tokens[redirect + 1].span.clone(),
+                            newline: (start - usize::from(start > 0 && source[start - 1] == b'\r'))
+                                ..newline,
+                            body: body_start..body_end,
+                            terminator: body_end..i,
+                        });
+                    }
                     if let TokenKind::Redirect(redirect) = &mut tokens[redirect].kind {
                         redirect.here = Some((source[body_start..body_end].to_vec(), marker.1));
                     }
@@ -747,11 +784,15 @@ fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDe
         return Err(error);
     }
     let tree = parsed.tree?;
-    let mut blocks = parsed.profile_blocks;
+    validate_profile_blocks(&tree, &parsed.profile_blocks)?;
+    Ok(parsed.profile_blocks.into_iter().next())
+}
+
+fn validate_profile_blocks(tree: &Command, blocks: &[ProfileDeclaration]) -> Result<(), Error> {
     let Command::List(commands) = tree else {
         unreachable!()
     };
-    for (command, dictionary) in &blocks {
+    for (command, dictionary) in blocks {
         let standalone = commands.iter().any(|node| match node {
             Command::Simple(words, redirects) if redirects.is_empty() => {
                 matches!(words.as_slice(), [first, second, argument]
@@ -775,7 +816,7 @@ fn validate_profile_declaration(parsed: ParsedSource) -> Result<Option<ProfileDe
             "duplicate config preferences declaration",
         ));
     }
-    Ok(blocks.pop())
+    Ok(())
 }
 
 /// Find the last argument's original spelling without evaluating a history entry.
@@ -974,6 +1015,7 @@ pub(crate) fn tokens_for_analysis(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceMode {
     Strict,
+    Format,
     Profile,
     LegacyProfile,
     Tokens,
@@ -986,6 +1028,7 @@ struct ParsedSource {
     tree: Result<Command, Error>,
     parser_errors: Vec<Error>,
     profile_blocks: Vec<ProfileDeclaration>,
+    capture: Option<Capture>,
 }
 
 fn parse_source(
@@ -998,6 +1041,7 @@ fn parse_source(
     let mut path_parens = HashSet::new();
     loop {
         let mut profile_blocks = Vec::new();
+        let mut capture = (mode == SourceMode::Format).then(Capture::default);
         let (tokens, lex_errors) = if mode == SourceMode::Analysis {
             analysis_lex(
                 source,
@@ -1014,11 +1058,15 @@ fn parse_source(
                 structured_data,
                 mode == SourceMode::LegacyProfile,
                 &mut tokens,
-                matches!(mode, SourceMode::Profile | SourceMode::LegacyProfile)
-                    .then_some(&mut profile_blocks),
+                matches!(
+                    mode,
+                    SourceMode::Format | SourceMode::Profile | SourceMode::LegacyProfile
+                )
+                .then_some(&mut profile_blocks),
                 &ordinary_braces,
                 &path_parens,
                 0,
+                capture.as_mut(),
             );
             (tokens, result.err().into_iter().collect())
         };
@@ -1039,6 +1087,7 @@ fn parse_source(
             path_parens: &path_parens,
             discovered_paths: HashSet::new(),
             else_boundary: false,
+            capture: capture.as_mut(),
         };
         let tree = parser.list(None);
         if let Some(start) = parser.discovered_group {
@@ -1058,6 +1107,7 @@ fn parse_source(
             tree,
             parser_errors,
             profile_blocks,
+            capture,
         };
     }
 }
@@ -1084,6 +1134,7 @@ fn analysis_lex(
             ordinary_braces,
             path_parens,
             offset,
+            None,
         );
         if let Err(error) = &mut result
             && error.message == "heredoc incomplete"
@@ -1139,6 +1190,7 @@ struct Parser<'a> {
     path_parens: &'a HashSet<usize>,
     discovered_paths: HashSet<usize>,
     else_boundary: bool,
+    capture: Option<&'a mut Capture>,
 }
 
 impl Parser<'_> {
@@ -1297,6 +1349,27 @@ impl Parser<'_> {
         self.without_else_boundary(|parser| parser.list_inner(close))
     }
 
+    fn grouped_list(&mut self, close: Op, kind: GroupKind) -> Result<Command, Error> {
+        let open = self.index - 1;
+        let body = self.list(Some(close))?;
+        self.record_group(kind, open, 1);
+        Ok(body)
+    }
+
+    fn record_group(&mut self, kind: GroupKind, open: usize, delimiter_count: usize) {
+        if let Some(capture) = &mut self.capture {
+            let close = self.index - delimiter_count;
+            if close > open {
+                capture.groups.push(layout::Group {
+                    kind,
+                    open: self.tokens[open].span.start
+                        ..self.tokens[open + delimiter_count - 1].span.end,
+                    close: self.tokens[close].span.start..self.tokens[self.index - 1].span.end,
+                });
+            }
+        }
+    }
+
     fn list_inner(&mut self, close: Option<Op>) -> Result<Command, Error> {
         let mut commands = Vec::new();
         loop {
@@ -1327,6 +1400,19 @@ impl Parser<'_> {
                     continue;
                 }
             };
+            if let Some(capture) = &mut self.capture {
+                let separator = self.tokens.get(self.index).and_then(|token| {
+                    matches!(
+                        token.kind,
+                        TokenKind::Op(Op::Semi | Op::Newline | Op::Background)
+                    )
+                    .then(|| token.span.clone())
+                });
+                capture.statements.push(Statement {
+                    span: self.tokens[start].span.start..self.tokens[self.index - 1].span.end,
+                    separator,
+                });
+            }
             if self.take(Op::Background) {
                 command = Command::Background(Box::new(command));
             } else if !self.take(Op::Semi) && !self.take(Op::Newline) {
@@ -1374,11 +1460,12 @@ impl Parser<'_> {
     }
 
     fn command_inner(&mut self, min: u8) -> Result<Command, Error> {
+        let start = self.index;
         let left = self.prefix()?;
-        self.command_tail(left, min)
+        self.command_tail(left, min, start)
     }
 
-    fn command_tail(&mut self, mut left: Command, min: u8) -> Result<Command, Error> {
+    fn command_tail(&mut self, mut left: Command, min: u8, start: usize) -> Result<Command, Error> {
         let mut operators = 0;
         loop {
             let (priority, operator) = match self.peek() {
@@ -1394,9 +1481,11 @@ impl Parser<'_> {
             if operators > 128 {
                 return Err(self.error("syntax operator chain limit exceeded"));
             }
+            let operator_index = self.index;
             let operator_span = self.span();
             self.index += 1;
             self.newline();
+            let right_start = self.span().start;
             let right = if operator == TokenKind::DataPipe {
                 // A leading redirect on a data stage belongs to that stage.
                 // Parse it before the ordinary prefix grammar can capture the chain.
@@ -1405,6 +1494,15 @@ impl Parser<'_> {
             } else {
                 self.command(priority + 1)?
             };
+            if matches!(operator, TokenKind::Pipe(..) | TokenKind::DataPipe)
+                && let Some(capture) = &mut self.capture
+            {
+                capture.stages.push(Stage {
+                    left: self.tokens[start].span.start..self.tokens[operator_index - 1].span.end,
+                    operator: operator_span.clone(),
+                    right: right_start..self.tokens[self.index - 1].span.end,
+                });
+            }
             left = match operator {
                 TokenKind::Op(Op::And) => Command::And(Box::new(left), Box::new(right)),
                 TokenKind::Op(Op::Or) => Command::Or(Box::new(left), Box::new(right)),
@@ -1433,7 +1531,7 @@ impl Parser<'_> {
 
     fn prefix(&mut self) -> Result<Command, Error> {
         if self.take(Op::LeftBrace) {
-            let body = self.list(Some(Op::RightBrace))?;
+            let body = self.grouped_list(Op::RightBrace, GroupKind::Block)?;
             let redirects = self.redirects()?;
             return Ok(if redirects.is_empty() {
                 body
@@ -1495,6 +1593,7 @@ impl Parser<'_> {
         }
         if self.reserved(b"for") {
             self.expect(Op::LeftParen, "expected for header")?;
+            let open = self.index - 1;
             let name = self.word()?;
             let values = if self.reserved(b"in") {
                 Some(self.without_else_boundary(Self::words)?)
@@ -1502,6 +1601,7 @@ impl Parser<'_> {
                 None
             };
             self.expect(Op::RightParen, "expected ) after for header")?;
+            self.record_group(GroupKind::ForHeader, open, 1);
             self.newline();
             return Ok(Command::For(name, values, Box::new(self.command(0)?)));
         }
@@ -1509,7 +1609,8 @@ impl Parser<'_> {
             let word = self.word()?;
             self.newline();
             self.expect(Op::LeftBrace, "expected switch body")?;
-            let Command::List(commands) = self.list(Some(Op::RightBrace))? else {
+            let Command::List(commands) = self.grouped_list(Op::RightBrace, GroupKind::Switch)?
+            else {
                 unreachable!()
             };
             return Ok(Command::Switch(word, commands));
@@ -1536,7 +1637,9 @@ impl Parser<'_> {
                 ));
             }
             let body = if self.take(Op::LeftBrace) {
-                Some(Box::new(self.list(Some(Op::RightBrace))?))
+                Some(Box::new(
+                    self.grouped_list(Op::RightBrace, GroupKind::Function)?,
+                ))
             } else {
                 None
             };
@@ -1570,9 +1673,13 @@ impl Parser<'_> {
             && !self.at_end()
         {
             let before = self.index;
+            let checkpoint = self.capture.as_ref().map(|capture| capture.checkpoint());
             let name = self.word()?;
             if self.take(Op::LeftBrace) {
-                let body = Command::Namespace(name, Box::new(self.list(Some(Op::RightBrace))?));
+                let body = Command::Namespace(
+                    name,
+                    Box::new(self.grouped_list(Op::RightBrace, GroupKind::Block)?),
+                );
                 let redirects = self.redirects()?;
                 return Ok(if redirects.is_empty() {
                     body
@@ -1581,6 +1688,9 @@ impl Parser<'_> {
                 });
             }
             self.index = before;
+            if let (Some(capture), Some(checkpoint)) = (&mut self.capture, checkpoint) {
+                capture.rewind(checkpoint);
+            }
         }
         self.simple_prefix(first)
     }
@@ -1597,9 +1707,14 @@ impl Parser<'_> {
         }
         let mut words = vec![first];
         let mut redirects = Vec::new();
+        let mut redirect_spans = self.capture.as_ref().map(|_| Vec::new());
         while !self.at_end() {
+            let start = self.index;
             if let Some(redirection) = self.redirect()? {
                 redirects.push(redirection);
+                if let Some(spans) = &mut redirect_spans {
+                    spans.push(self.tokens[start].span.start..self.tokens[self.index - 1].span.end);
+                }
             } else if self.peek() == Some(&TokenKind::Op(Op::Eq))
                 && self.dialect == Dialect::Rakitzis
             {
@@ -1622,6 +1737,21 @@ impl Parser<'_> {
                 break;
             }
         }
+        if let (Some(capture), Some(spans)) = (&mut self.capture, redirect_spans) {
+            let mut parts: Vec<_> = words
+                .iter()
+                .map(|word| SimplePart {
+                    span: word.span.clone(),
+                    kind: PartKind::Word,
+                })
+                .chain(spans.into_iter().map(|span| SimplePart {
+                    span,
+                    kind: PartKind::Redirect,
+                }))
+                .collect();
+            parts.sort_unstable_by_key(|part| part.span.start);
+            capture.simple_commands.push(parts);
+        }
         Ok(Command::Simple(words, redirects))
     }
 
@@ -1633,7 +1763,7 @@ impl Parser<'_> {
         {
             let start = self.span().start;
             self.take(Op::LeftBrace);
-            let command = self.list(Some(Op::RightBrace))?;
+            let command = self.grouped_list(Op::RightBrace, GroupKind::Result)?;
             Ok(Word {
                 span: start..self.tokens[self.index - 1].span.end,
                 kind: WordKind::ResultGroup(Box::new(command)),
@@ -1750,6 +1880,7 @@ impl Parser<'_> {
                             | TokenKind::Word(_, true)
                     )
                 ) {
+                let start = parser.index;
                 let word = parser.word()?;
                 let after_word = parser.index;
                 parser.newline();
@@ -1765,7 +1896,7 @@ impl Parser<'_> {
                 }
                 parser.bounded_depth(|parser| {
                     let left = parser.simple_prefix(word)?;
-                    parser.command_tail(left, 3)
+                    parser.command_tail(left, 3, start)
                 })?
             } else {
                 parser.command(3)?
@@ -1804,7 +1935,7 @@ impl Parser<'_> {
 
     fn condition(&mut self) -> Result<Command, Error> {
         self.expect(Op::LeftParen, "expected condition in parentheses")?;
-        self.list(Some(Op::RightParen))
+        self.grouped_list(Op::RightParen, GroupKind::Condition)
     }
 
     fn redirects(&mut self) -> Result<Vec<(Redirect, Option<Word>)>, Error> {
@@ -1832,12 +1963,18 @@ impl Parser<'_> {
         if self.process_substitution() {
             return Ok(None);
         }
+        let start = self.index;
         self.index += 1;
         let word = if matches!(redirect.kind, RedirectKind::Dup | RedirectKind::Close) {
             None
         } else {
             Some(self.word()?)
         };
+        if let Some(capture) = &mut self.capture {
+            capture
+                .redirects
+                .push(self.tokens[start].span.start..self.tokens[self.index - 1].span.end);
+        }
         Ok(Some((redirect, word)))
     }
 
@@ -1969,6 +2106,7 @@ impl Parser<'_> {
     }
 
     fn atom_inner(&mut self, value_position: bool) -> Result<Word, Error> {
+        let open = self.index;
         let start = self.span().start;
         let Some(token) = self.tokens.get(self.index).cloned() else {
             return Err(self.error("expected word"));
@@ -1980,17 +2118,22 @@ impl Parser<'_> {
         let kind = match token.kind {
             TokenKind::Word(..) if lambda => {
                 self.expect(Op::LeftBrace, "expected lambda body")?;
-                WordKind::Lambda(Box::new(self.list(Some(Op::RightBrace))?))
+                WordKind::Lambda(Box::new(
+                    self.grouped_list(Op::RightBrace, GroupKind::Lambda)?,
+                ))
             }
             TokenKind::Op(Op::LeftBrace) if collection => {
                 self.index += 1;
-                self.collection()?
+                let kind = self.collection()?;
+                self.record_group(GroupKind::Collection, open, 2);
+                kind
             }
             TokenKind::Unpack(mode) if value_position => {
                 self.expect(Op::LeftBrace, "expected unpack operand")?;
                 let operand = self.unpack_operand()?;
                 self.newline();
                 self.expect(Op::RightBrace, "expected } after unpack operand")?;
+                self.record_group(GroupKind::Unpack, open + 1, 1);
                 WordKind::Unpack(mode, operand)
             }
             TokenKind::Word(text, quoted) => WordKind::Literal(text, quoted),
@@ -2006,6 +2149,7 @@ impl Parser<'_> {
                     }
                     items.push(self.word()?);
                 }
+                self.record_group(GroupKind::WordList, open, 1);
                 WordKind::List(items)
             }
             TokenKind::Op(op @ (Op::Var | Op::Count | Op::Join)) => {
@@ -2015,13 +2159,24 @@ impl Parser<'_> {
                 let mut end = name.span.end;
                 while self.span().start == end && self.peek() == Some(&TokenKind::Op(Op::LeftParen))
                 {
+                    let open = self.index;
                     let start = self.span().start;
                     self.index += 1;
                     if native && !self.path_parens.contains(&start) && self.subscript_has_comma() {
                         self.discovered_paths.insert(start);
                     }
-                    subscripts.push(self.without_else_boundary(|parser| parser.subscript(native))?);
+                    let subscript =
+                        self.without_else_boundary(|parser| parser.subscript(native))?;
                     self.expect(Op::RightParen, "expected ) after subscript")?;
+                    self.record_group(
+                        match &subscript {
+                            Subscript::Path(_) => GroupKind::PathSubscript,
+                            Subscript::Positions(_) => GroupKind::Subscript,
+                        },
+                        open,
+                        1,
+                    );
+                    subscripts.push(subscript);
                     end = self.tokens[self.index - 1].span.end;
                     if !native {
                         break;
@@ -2043,7 +2198,7 @@ impl Parser<'_> {
                     self.discover_ordinary_group(true);
                 }
                 let body = if self.take(Op::LeftBrace) {
-                    self.list(Some(Op::RightBrace))?
+                    self.grouped_list(Op::RightBrace, GroupKind::Substitution)?
                 } else if !self.structured_data && self.dialect == Dialect::Rakitzis {
                     Command::Simple(vec![self.atom(true)?], Vec::new())
                 } else {
@@ -2055,7 +2210,7 @@ impl Parser<'_> {
                 self.expect(Op::LeftBrace, "expected process substitution body")?;
                 WordKind::ProcessSubstitute(
                     redirect.kind,
-                    Box::new(self.list(Some(Op::RightBrace))?),
+                    Box::new(self.grouped_list(Op::RightBrace, GroupKind::ProcessSubstitution)?),
                 )
             }
             _ => return Err(Error::new(token.span, "expected word")),
