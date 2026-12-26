@@ -437,7 +437,8 @@ compatibility flags before `--format`, as in
 
 Write mode accepts explicit paths to regular files with one hard link.
 It rejects symbolic links. Each changed file is replaced atomically and
-retains its permission bits. Files that are already formatted keep their
+retains its permission bits. If the filesystem cannot preserve those bits,
+the write fails. Files that are already formatted keep their
 modification times. A batch can succeed for some files and fail for
 others. The writer checks for intervening changes before replacement,
 with a race window between the check and rename.

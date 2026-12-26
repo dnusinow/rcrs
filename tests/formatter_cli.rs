@@ -224,6 +224,7 @@ fn write_preserves_modes_and_skips_already_formatted_files() {
         0o751
     );
     assert_eq!(clean.metadata().unwrap().modified().unwrap(), before);
+    assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 2);
 }
 
 #[test]

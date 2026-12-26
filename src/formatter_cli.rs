@@ -1,12 +1,13 @@
 use rcrs::core::Dialect;
 use rcrs::core::source_format::{Formatted, format_source};
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, Metadata, OpenOptions};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -178,43 +179,121 @@ fn target_changed() -> io::Error {
     io::Error::other("file changed during formatting")
 }
 
+struct StagingDirectory {
+    path: PathBuf,
+    dir: File,
+}
+
+impl StagingDirectory {
+    fn new(parent: &Path) -> io::Result<Self> {
+        let template = parent.join(".rcrs-format-XXXXXXXX");
+        let mut name = CString::new(template.as_os_str().as_bytes())
+            .map_err(io::Error::other)?
+            .into_bytes_with_nul();
+        // mkdtemp chooses and creates a private directory in one operation.
+        let created = unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) };
+        if created.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        name.pop();
+        let path = PathBuf::from(OsString::from_vec(name));
+        let dir = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(&path)
+        {
+            Ok(dir) => dir,
+            Err(error) => {
+                let _ = fs::remove_dir(&path);
+                return Err(error);
+            }
+        };
+        let staging = Self { path, dir };
+        let metadata = staging.dir.metadata()?;
+        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
+            return Err(io::Error::other("staging directory is not private"));
+        }
+        Ok(staging)
+    }
+
+    fn create_file(&self) -> io::Result<File> {
+        // Address the file through the directory descriptor, even if the
+        // directory name is moved or replaced by another user of the parent.
+        let fd = unsafe {
+            libc::openat(
+                self.dir.as_raw_fd(),
+                c"source".as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // openat returned a new descriptor that this File now owns.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    fn publish(&self, destination: &Path) -> io::Result<()> {
+        let destination =
+            CString::new(destination.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        let status = unsafe {
+            libc::renameat(
+                self.dir.as_raw_fd(),
+                c"source".as_ptr(),
+                libc::AT_FDCWD,
+                destination.as_ptr(),
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StagingDirectory {
+    fn drop(&mut self) {
+        let metadata = self.dir.metadata();
+        let owned = metadata.as_ref().is_ok_and(|entry| {
+            entry.uid() == unsafe { libc::geteuid() } && entry.mode() & 0o077 == 0
+        });
+        if !owned {
+            return;
+        }
+        // Best-effort cleanup only, and never remove a substituted directory
+        // tree. The staged file is unlinked through its original directory.
+        unsafe { libc::unlinkat(self.dir.as_raw_fd(), c"source".as_ptr(), 0) };
+        if let (Ok(dir), Ok(entry)) = (metadata, fs::symlink_metadata(&self.path))
+            && dir.dev() == entry.dev()
+            && dir.ino() == entry.ino()
+        {
+            let _ = fs::remove_dir(&self.path);
+        }
+    }
+}
+
 fn replace_source(path: &Path, before: &Metadata, source: &[u8], updated: &[u8]) -> io::Result<()> {
     let parent = path.parent().expect("a regular file has a parent");
-    let mut attempt = 0;
-    let (temporary, mut file) = loop {
-        let temporary = parent.join(format!(".rcrs-format-{}-{attempt}", std::process::id()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)
-        {
-            Ok(file) => break (temporary, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
-            Err(error) => return Err(error),
-        }
-    };
-
-    let result = (|| {
-        file.write_all(updated)?;
-        file.set_permissions(before.permissions())?;
-        file.sync_all()?;
-        drop(file);
-
-        check_target(before, &fs::symlink_metadata(path)?)?;
-        let (current_bytes, current_metadata) = read_write_target(path)?;
-        if current_bytes != source {
-            return Err(target_changed());
-        }
-        check_target(before, &current_metadata)?;
-        // Unix rename is atomic, but another writer can still change the
-        // destination between the final check and replacement.
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+    let staging = StagingDirectory::new(parent)?;
+    let mut file = staging.create_file()?;
+    file.write_all(updated)?;
+    file.set_permissions(before.permissions())?;
+    if file.metadata()?.mode() & 0o7777 != before.mode() & 0o7777 {
+        return Err(io::Error::other("could not preserve file permission bits"));
     }
-    result
+    file.sync_all()?;
+    drop(file);
+
+    check_target(before, &fs::symlink_metadata(path)?)?;
+    let (current_bytes, current_metadata) = read_write_target(path)?;
+    if current_bytes != source {
+        return Err(target_changed());
+    }
+    check_target(before, &current_metadata)?;
+    // Unix rename is atomic, but another writer can still change the
+    // destination between the final check and replacement.
+    staging.publish(path)
 }
 
 struct Change {
@@ -375,6 +454,34 @@ fn write_lines(out: &mut impl Write, prefix: u8, lines: &[&[u8]]) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_publication_uses_original_directory_after_name_is_replaced() {
+        let parent =
+            std::env::temp_dir().join(format!("rcrs-format-staging-{}", std::process::id()));
+        fs::create_dir(&parent).unwrap();
+        let staging = StagingDirectory::new(&parent).unwrap();
+        assert_eq!(staging.dir.metadata().unwrap().mode() & 0o077, 0);
+        staging
+            .create_file()
+            .unwrap()
+            .write_all(b"verified")
+            .unwrap();
+
+        let moved = parent.join("moved");
+        fs::rename(&staging.path, &moved).unwrap();
+        fs::create_dir(&staging.path).unwrap();
+        let substitute = staging.path.join("source");
+        fs::write(&substitute, b"substitute").unwrap();
+
+        let target = parent.join("target");
+        staging.publish(&target).unwrap();
+        drop(staging);
+        assert_eq!(fs::read(target).unwrap(), b"verified");
+        assert_eq!(fs::read(substitute).unwrap(), b"substitute");
+        assert_eq!(fs::read_dir(moved).unwrap().count(), 0);
+        fs::remove_dir_all(parent).unwrap();
+    }
 
     #[test]
     fn changed_destinations_survive_and_discard_staged_output() {
