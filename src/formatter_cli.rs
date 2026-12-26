@@ -192,7 +192,7 @@ fn unified_diff(
     let changes = line_changes(&old, &new, formatted);
     for header in [b"--- ", b"+++ "] {
         out.write_all(header)?;
-        out.write_all(path)?;
+        write_diff_path(out, path)?;
         out.write_all(b"\n")?;
     }
     let mut remaining = changes.as_slice();
@@ -226,6 +226,29 @@ fn unified_diff(
         write_lines(out, b' ', &old[cursor..old_range.end])?;
     }
     Ok(())
+}
+
+// Use C-style patch pathname quoting for paths that cannot be written bare.
+fn write_diff_path(out: &mut impl Write, path: &[u8]) -> io::Result<()> {
+    if path
+        .iter()
+        .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
+    {
+        return out.write_all(path);
+    }
+    out.write_all(b"\"")?;
+    for &byte in path {
+        match byte {
+            b'"' => out.write_all(b"\\\"")?,
+            b'\\' => out.write_all(b"\\\\")?,
+            b'\t' => out.write_all(b"\\t")?,
+            b'\n' => out.write_all(b"\\n")?,
+            b'\r' => out.write_all(b"\\r")?,
+            b' '..=b'~' => out.write_all(&[byte])?,
+            _ => write!(out, "\\{byte:03o}")?,
+        }
+    }
+    out.write_all(b"\"")
 }
 
 fn hunk_range(range: &Range<usize>) -> String {

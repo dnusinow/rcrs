@@ -140,6 +140,23 @@ fn diff_reports_unterminated_and_non_utf8_lines() {
 }
 
 #[test]
+fn diff_quotes_whitespace_and_control_bytes_in_path_headers() {
+    let workspace = Workspace::new();
+    let path = "a file\n+++ pretend\r\t\"\\λ";
+    workspace.file(path, b"echo   dirty\n");
+    let output = workspace.run(&["--format", "--diff", path], b"", 1);
+    assert_eq!(
+        output.stdout,
+        concat!(
+            "--- \"a file\\n+++ pretend\\r\\t\\\"\\\\\\316\\273\"\n",
+            "+++ \"a file\\n+++ pretend\\r\\t\\\"\\\\\\316\\273\"\n",
+            "@@ -1 +1 @@\n-echo   dirty\n+echo dirty\n",
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
 fn reports_usage_errors_and_preserves_legacy_entry_points() {
     let workspace = Workspace::new();
     workspace.file("fmt", b"echo   executed\n");
