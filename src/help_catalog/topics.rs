@@ -232,8 +232,8 @@ pub(super) const SETTINGS: &[Topic] = &[
     ),
     setting(
         "RCRS_TERMINAL_INTEGRATION",
-        "Report prompt boundaries and working directories to Ghostty.",
-        "Automatic Ghostty detection.",
+        "Report prompt boundaries and working directories to the terminal.",
+        "Automatic detection of known terminals.",
         "0 to disable integration at launch. Use config set system.terminal-integration to change the live policy.",
         "launch",
     ),

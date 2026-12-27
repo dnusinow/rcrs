@@ -187,8 +187,8 @@
 # Persist history when a state directory is available. Use 0 for memory only.
 # RCRS_HISTORY_PERSIST=1
 
-# Report prompt boundaries and working directories in a detected Ghostty
-# terminal. The default is automatic detection. Set to 0 to disable it.
+# Report prompt boundaries and working directories to supported
+# terminals. The default is automatic detection. Set to 0 to disable it.
 # RCRS_TERMINAL_INTEGRATION=''
 
 # A nonempty value disables color. By default color support is detected

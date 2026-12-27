@@ -1570,13 +1570,42 @@ fn with_keys_prompt_environment(
 }
 
 #[test]
+fn recognized_terminals_emit_osc_reports_in_auto_mode() {
+    for (program, directory_marker) in [
+        ("vscode", "\x1b]633;P;Cwd="),
+        ("zellij", "\x1b]7;file://"),
+    ] {
+        with_keys_prompt_environment(
+            false,
+            |command| {
+                command
+                    .env("TERM", "xterm-256color")
+                    .env("TERM_PROGRAM", program)
+                    .env_remove("RCRS_TERMINAL_INTEGRATION");
+            },
+            |tty, received| {
+                tty.write_all(b"true\r").unwrap();
+                let command = read_until(tty, received, "\x1b]133;D;0;");
+                assert!(String::from_utf8_lossy(&command).contains("\x1b]133;C;\x07"));
+                let bytes = read_until(tty, received, "keys> ");
+                let output = String::from_utf8_lossy(&bytes);
+                assert!(output.contains(directory_marker));
+                assert!(output.contains("\x1b]133;A;"));
+            },
+            "",
+        );
+    }
+}
+
+#[test]
 fn preferences_change_color_and_terminal_integration_at_live_boundaries() {
     with_keys_prompt_environment(
         false,
         |command| {
             command
                 .env("TERM", "xterm-256color")
-                .env("TERM_PROGRAM", "ghostty")
+                .env_remove("TERM_PROGRAM")
+                .env_remove("RCRS_TERMINAL_INTEGRATION")
                 .env_remove("COLORTERM");
         },
         |tty, received| {

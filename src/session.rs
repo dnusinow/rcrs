@@ -24,7 +24,7 @@ use self::menu_host::MenuHost;
 use self::preferences::{PreferenceEffects, PreferenceError, Preferences};
 use self::prompt_host::PromptHost;
 use self::prompt_program::{Appearance, Evaluation, Input as PromptInput};
-use self::terminal_integration::TerminalIntegration;
+use self::terminal_integration::{OscSupport, TerminalIntegration};
 use self::terminal_policy::{ResolvedColors, TerminalCapabilities};
 pub(crate) use keymap::{KeymapConfig, chord_timeout as editor_chord_timeout};
 use rcrs::completion::Registry;
@@ -128,7 +128,7 @@ impl Session {
         Appearance::new(shell, colors.capability, colors.no_color)
     }
 
-    fn integration_enabled(&self) -> bool {
+    fn osc_support(&self) -> OscSupport {
         let preferences = self.preferences.borrow();
         self.capabilities.integration(
             preferences
@@ -334,7 +334,7 @@ impl Session {
             path: None,
             capacity: 0,
         });
-        let terminal = TerminalIntegration::new(false);
+        let terminal = TerminalIntegration::new(OscSupport::default());
         let status = shell.status();
         let words = shell.variable(b"status").unwrap_or_default();
         let mut hooks = EditSession::new(self, shell, &mut history, &terminal, status, words);
@@ -391,15 +391,16 @@ impl Session {
             // Fix the integration policy for this prompt and its subsequent
             // command. A change mid-draft or mid-command applies to the next
             // prompt, keeping command start/end markers paired.
-            let terminal = TerminalIntegration::new(self.integration_enabled());
-            let semantic_prompt = terminal.enabled() && io::stderr().is_terminal();
+            let support = self.osc_support();
+            let terminal = TerminalIntegration::new(support);
+            let semantic_prompt = support.semantic_prompt && io::stderr().is_terminal();
             let outcome = {
                 let mut hooks =
                     EditSession::new(self, shell, &mut history, &terminal, status, status_words);
-                if semantic_prompt {
+                if support.any() && io::stderr().is_terminal() {
                     terminal.prompt(&mut io::stderr().lock(), &hooks.context.cwd)?;
-                    hooks.semantic_prompt = true;
                 }
+                hooks.semantic_prompt = semantic_prompt;
                 let outcome = editor.read(&mut hooks)?;
                 status = hooks.context.status;
                 outcome
@@ -648,11 +649,8 @@ impl<'a> EditSession<'a> {
             self.context.status,
             self.session.previous_duration.get(),
         );
-        if self.semantic_prompt {
-            self.terminal
-                .report_directory(&mut io::stderr().lock(), &self.context.cwd)?;
-        }
-        Ok(())
+        self.terminal
+            .report_directory(&mut io::stderr().lock(), &self.context.cwd)
     }
 
     fn reconfigure_preferences(&mut self, effects: PreferenceEffects) {
@@ -871,13 +869,12 @@ impl BindingHooks for EditSession<'_> {
         self.context = context;
         self.status_words = self.shell.variable(b"status").unwrap_or_default();
         self.appearance = self.session.appearance(self.shell);
-        if self.semantic_prompt {
-            let mut output = io::stderr().lock();
-            self.terminal.command_end(&mut output, status)?;
-            if !self.shell.exited() {
-                self.terminal.prompt(&mut output, &self.context.cwd)?;
-            }
+        let mut output = io::stderr().lock();
+        self.terminal.command_end(&mut output, status)?;
+        if !self.shell.exited() {
+            self.terminal.prompt(&mut output, &self.context.cwd)?;
         }
+        drop(output);
         Ok(BindingRun {
             actions,
             exited: self.shell.exited(),

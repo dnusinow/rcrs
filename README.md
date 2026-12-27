@@ -189,7 +189,7 @@ config set system.terminal-integration off
 ```
 
 Terminal integration accepts `auto`, `on`, and `off`. It applies at the next
-fresh primary prompt and is available on detected Ghostty terminals.
+fresh primary prompt and is available on supported terminals.
 
 Open `config browse environment` to discover and edit the shell's environment
 variables. Press `n` to add a variable. Ordinary values use literal word
