@@ -196,6 +196,10 @@ pub trait SessionHooks {
         None
     }
 
+    fn history_fzf(&mut self, _query: &str) -> io::Result<Option<String>> {
+        Ok(None)
+    }
+
     fn edit_buffer(&mut self, _source: &str, _cursor: usize) -> io::Result<Option<String>> {
         Ok(None)
     }
