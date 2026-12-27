@@ -328,6 +328,9 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
                 .set_terminal(Some(libc::STDIN_FILENO))
                 .map_err(|error| (1, error.to_string()))?;
         }
+        shell
+            .set_interactive(true)
+            .map_err(|error| (1, error.to_string()))?;
         let session = session::Session::new(&mut shell, editing);
         if editing && !opts.clean && !opts.flags.contains(&b'p') {
             session.startup(&mut shell);
@@ -344,7 +347,10 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
                 .map_err(|error| (1, format!("{}: {error}", path.to_string_lossy())))?;
             session.read(&mut shell, BufReader::new(file))
         } else {
-            session.read(&mut shell, BufReader::with_capacity(1, ScriptStdin))
+            session.read(
+                &mut shell,
+                BufReader::with_capacity(1, ScriptStdin { interruptible: true }),
+            )
         };
         let status = result.map_err(|error| (1, error.to_string()))?;
         if status != shell.status() {
@@ -464,7 +470,12 @@ fn shell_error(shell: &Shell, error: core::Error, interactive: bool) -> (u8, Str
 }
 
 fn run_stdin(shell: &mut Shell, verbose: bool) -> Result<i32, (u8, String)> {
-    let mut input = BufReader::with_capacity(1, ScriptStdin);
+    let mut input = BufReader::with_capacity(
+        1,
+        ScriptStdin {
+            interruptible: false,
+        },
+    );
     let mut source = Vec::new();
     let mut status = shell.status();
     loop {
@@ -493,11 +504,16 @@ fn run_stdin(shell: &mut Shell, verbose: bool) -> Result<i32, (u8, String)> {
     }
 }
 
-struct ScriptStdin;
+struct ScriptStdin {
+    interruptible: bool,
+}
 
 impl Read for ScriptStdin {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
+            if self.interruptible {
+                rcrs::jobs::wait_for_interruptible_input(libc::STDIN_FILENO)?;
+            }
             let read =
                 unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
             if read >= 0 {
@@ -505,8 +521,20 @@ impl Read for ScriptStdin {
             }
             let error = io::Error::last_os_error();
             match error.kind() {
-                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::Interrupted => {
+                    if self.interruptible
+                        && (rcrs::jobs::peek_interactive_interrupt()
+                            || rcrs::jobs::has_pending_traps())
+                    {
+                        return Err(error);
+                    }
+                    continue;
+                }
                 io::ErrorKind::WouldBlock => {
+                    if self.interruptible {
+                        rcrs::jobs::wait_for_interruptible_input(libc::STDIN_FILENO)?;
+                        continue;
+                    }
                     let mut fd = libc::pollfd {
                         fd: libc::STDIN_FILENO,
                         events: libc::POLLIN,

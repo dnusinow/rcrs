@@ -125,10 +125,10 @@ impl Capture {
         let pid = match unsafe { rcrs::unix::fork_single_threaded() }? {
             rcrs::unix::ForkResult::Child => rcrs::unix::run_in_child(|| {
                 drop(read);
+                shell.detach_interactive();
                 if configure_child(&write, framed).is_err() {
                     return 1;
                 }
-                shell.detach_interactive();
                 shell.restore_status(status, status_words.to_vec());
                 evaluate(shell, write)
             }),

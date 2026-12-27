@@ -475,6 +475,7 @@ impl Jobs {
             // The evaluator has unwound, but forked stages can resume via fg.
             let _ = job.signal(libc::SIGSTOP);
         }
+        let _wait = WaitScope::install()?;
         let mut stopping = signal.is_some();
         while let Some(member) = job.members.iter().find(|member| member.outcome.is_none()) {
             match pipeline_interrupt() {
@@ -746,6 +747,7 @@ impl ForegroundPipeline {
     }
 
     pub fn wait_stage(&mut self, mut launch: Launch) -> io::Result<Option<WaitOutcome>> {
+        let _wait = WaitScope::install()?;
         let job = self.job.as_mut().unwrap();
         job.members
             .append(&mut launch.release(String::new()).members);

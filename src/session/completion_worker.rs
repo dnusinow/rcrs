@@ -48,6 +48,7 @@ impl CompletionWorker {
         let pid = match unsafe { rcrs::unix::fork_single_threaded() }? {
             rcrs::unix::ForkResult::Child => rcrs::unix::run_in_child(|| {
                 drop(reader);
+                rcrs::jobs::reset_interrupt_in_child();
                 if rcrs::unix::set_process_group(0, 0).is_err() {
                     return 1;
                 }

@@ -509,7 +509,31 @@ impl Session {
             io::stderr().write_all(&prompt)?;
             io::stderr().flush()?;
             let mut line = Vec::new();
-            if input.read_until(b'\n', &mut line)? == 0 {
+            let count = match read_line_interruptible(&mut input, &mut line) {
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if rcrs::jobs::take_interactive_interrupt() {
+                        source.clear();
+                        let _ = io::stderr().write_all(b"\n");
+                        let _ = io::stderr().flush();
+                        continue;
+                    }
+                    if rcrs::jobs::has_pending_traps() {
+                        if let Err(error) = shell.dispatch_pending_traps() {
+                            eprintln!("rcrs: {error}");
+                        }
+                        if shell.exited() {
+                            return Ok(shell.status());
+                        }
+                        if source.is_empty() {
+                            continue;
+                        }
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
                 if !source.is_empty() {
                     eprintln!("rcrs: unexpected end of input");
                     return Ok(1);
@@ -551,6 +575,7 @@ impl Session {
     }
 
     fn evaluate(&self, shell: &mut Shell, source: &[u8], status: &mut i32) -> i32 {
+        shell.clear_interactive_interrupt();
         let start = Instant::now();
         let result = shell.run(source);
         self.previous_duration.set(Some(start.elapsed()));
@@ -568,6 +593,35 @@ impl Session {
                 1
             }
         }
+    }
+}
+
+fn read_line_interruptible(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
+    let mut total = 0;
+    loop {
+        let available = match input.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if rcrs::jobs::peek_interactive_interrupt() || rcrs::jobs::has_pending_traps() {
+                    return Err(error);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            return Ok(total);
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            line.extend_from_slice(&available[..=pos]);
+            let consumed = pos + 1;
+            input.consume(consumed);
+            return Ok(total + consumed);
+        }
+        line.extend_from_slice(available);
+        let consumed = available.len();
+        input.consume(consumed);
+        total += consumed;
     }
 }
 
