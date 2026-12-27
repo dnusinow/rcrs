@@ -2,30 +2,13 @@
 mod interrupt;
 
 pub use interrupt::{
-    InteractiveGuard, PipelineScope, SignalAction, WaitScope, clear_interactive_interrupt,
-    has_pending_traps, is_sigint_trapped, is_user_ignored, peek_interactive_interrupt,
-    peek_pending_trap, pipeline_interrupt, queue_trap_signal, reserve_interrupt_descriptors,
-    reset_interrupt_in_child, restore_user_signals, set_user_signal, should_interrupt_wait,
-    take_interactive_interrupt, take_pending_traps, wait_for_interrupt_event,
-    wait_for_interruptible_input,
+    InteractiveGuard, PipelineScope, SignalAction, WaitScope, child_preserve_ignore_mask,
+    clear_interactive_interrupt, has_pending_traps, is_sigint_trapped, is_user_ignored,
+    peek_interactive_interrupt, peek_pending_trap, pipeline_interrupt, queue_trap_signal,
+    reserve_interrupt_descriptors, reset_exec_signals_in_child, reset_interrupt_in_child,
+    restore_user_signals, set_user_signal, should_interrupt_wait, take_interactive_interrupt,
+    take_pending_traps, wait_for_interrupt_event, wait_for_interruptible_input,
 };
-
-// Temporary shims removed in Task 2 once `src/core` switches to the unified API.
-pub struct PipelineInterrupt(#[allow(dead_code)] PipelineScope);
-
-impl PipelineInterrupt {
-    pub fn install(_trap_int: bool) -> io::Result<Self> {
-        PipelineScope::install().map(Self)
-    }
-}
-
-pub fn wait_for_pipeline_input(fd: RawFd) -> io::Result<()> {
-    wait_for_interruptible_input(fd)
-}
-
-pub fn reset_pipeline_interrupt_in_child() {
-    reset_interrupt_in_child();
-}
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

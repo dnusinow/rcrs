@@ -48,6 +48,34 @@ pub(super) fn wait(pid: i32, nonblocking: bool) -> io::Result<Option<Outcome>> {
     }
 }
 
+pub(super) fn wait_interruptible(pid: i32) -> io::Result<Outcome> {
+    let _wait = crate::jobs::WaitScope::install()?;
+    loop {
+        match crate::unix::waitpid_once(pid, libc::WNOHANG) {
+            Ok(Some((_, status))) if libc::WIFEXITED(status) => {
+                return Ok(Outcome::Exit(libc::WEXITSTATUS(status)));
+            }
+            Ok(Some((_, status))) if libc::WIFSIGNALED(status) => {
+                return Ok(Outcome::Signal {
+                    signal: libc::WTERMSIG(status),
+                    pid: Some(pid),
+                    core_dump: libc::WCOREDUMP(status),
+                });
+            }
+            Ok(Some(_)) => continue,
+            Ok(None) => {
+                crate::jobs::wait_for_interrupt_event()?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if crate::jobs::should_interrupt_wait() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Children(std::collections::VecDeque<i32>);
 
@@ -60,6 +88,15 @@ impl Children {
         let mut outcomes = Vec::with_capacity(self.0.len());
         while let Some(&pid) = self.0.front() {
             outcomes.push(wait(pid, false)?.expect("blocking wait returns an outcome"));
+            self.0.pop_front();
+        }
+        Ok(outcomes)
+    }
+
+    pub fn wait_interruptible(&mut self) -> io::Result<Vec<Outcome>> {
+        let mut outcomes = Vec::with_capacity(self.0.len());
+        while let Some(&pid) = self.0.front() {
+            outcomes.push(wait_interruptible(pid)?);
             self.0.pop_front();
         }
         Ok(outcomes)
@@ -87,11 +124,16 @@ pub(crate) fn read_pipeline_input(
     let mut buffer = [0; 8192];
     while output.len() < limit {
         let count = buffer.len().min(limit - output.len());
-        crate::jobs::wait_for_pipeline_input(fd)?;
+        crate::jobs::wait_for_interruptible_input(fd)?;
         match reader.read(&mut buffer[..count]) {
             Ok(0) => return Ok(()),
             Ok(count) => output.extend_from_slice(&buffer[..count]),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if crate::jobs::should_interrupt_wait() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                continue;
+            }
             Err(error) => return Err(error),
         }
     }

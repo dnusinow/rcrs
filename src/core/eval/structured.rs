@@ -452,7 +452,7 @@ impl Shell {
             ));
         };
         let function = self.structured.as_ref().unwrap().function(*id)?;
-        self.set_signal_handler(&name, true)?;
+        self.set_signal_handler(&name, crate::jobs::SignalAction::Trap)?;
         self.invalid_functions.remove(&name);
         if let Some(builtin) = &function.builtin {
             self.define_library_callable(name, builtin.clone());
@@ -1176,7 +1176,7 @@ impl Shell {
         if self.result_consumers != 0 {
             return Ok(());
         }
-        while !self.check_pipeline_interrupt()
+        while !self.check_interrupt()
             && matches!(self.flow, super::Flow::Normal)
             && self.status_success()
         {

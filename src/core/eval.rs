@@ -23,7 +23,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use structured::Structured;
 pub use structured::{Argument, PinnedFunction};
 
-use crate::jobs::{self, ForegroundPipeline, Jobs, PipelineInterrupt, Started, WaitOutcome};
+use crate::jobs::{
+    self, ForegroundPipeline, InteractiveGuard, Jobs, PipelineScope, SignalAction, Started,
+    WaitOutcome,
+};
 
 type Bytes = Vec<u8>;
 type Values = Vec<Bytes>;
@@ -129,7 +132,10 @@ pub struct Shell {
     inherited_job_counts: (usize, usize),
     current_source: String,
     conditional: Option<bool>,
-    signal_handlers: HashMap<i32, libc::sighandler_t>,
+    interactive: bool,
+    interactive_guard: Option<InteractiveGuard>,
+    utility_depth: usize,
+    signal_functions: HashSet<i32>,
     structured: Option<Structured>,
     entry_depth: usize,
     standalone_command: bool,
@@ -288,7 +294,10 @@ impl Shell {
             inherited_job_counts: (0, 0),
             current_source: String::new(),
             conditional: None,
-            signal_handlers: HashMap::new(),
+            interactive: false,
+            interactive_guard: None,
+            utility_depth: 0,
+            signal_functions: HashSet::new(),
             structured: None,
             entry_depth: 0,
             standalone_command: false,
@@ -457,7 +466,33 @@ impl Shell {
 
     pub fn set_terminal(&mut self, tty: Option<i32>) -> io::Result<()> {
         self.jobs = Some(Jobs::new(tty)?);
+        if self.interactive {
+            let job_control = self.jobs.as_ref().is_some_and(Jobs::has_terminal);
+            self.interactive_guard = None;
+            self.interactive_guard = Some(InteractiveGuard::install(job_control)?);
+        }
         Ok(())
+    }
+
+    pub fn set_interactive(&mut self, enabled: bool) -> io::Result<()> {
+        if enabled {
+            let job_control = self.jobs.as_ref().is_some_and(Jobs::has_terminal);
+            self.interactive_guard = None;
+            self.interactive_guard = Some(InteractiveGuard::install(job_control)?);
+            self.interactive = true;
+        } else {
+            self.interactive = false;
+            self.interactive_guard = None;
+        }
+        Ok(())
+    }
+
+    pub fn clear_interactive_interrupt(&mut self) {
+        jobs::clear_interactive_interrupt();
+    }
+
+    pub fn dispatch_pending_traps(&mut self) -> Result<(), Error> {
+        self.dispatch_signal_traps()
     }
 
     pub fn detach_interactive(&mut self) {
@@ -469,6 +504,10 @@ impl Shell {
         if let Some(pipeline) = self.foreground_pipeline.take() {
             pipeline.disown_in_child();
         }
+        if let Some(mut guard) = self.interactive_guard.take() {
+            guard.disarm();
+        }
+        self.interactive = false;
         self.parent_pipeline_stage = false;
         self.result_consumers = 0;
         self.jobs = None;
@@ -478,7 +517,9 @@ impl Shell {
         self.in_child = true;
         self.directory_trail = None;
         self.children.clear();
+        self.signal_functions.clear();
         self.reset_subshell_data();
+        jobs::reset_interrupt_in_child();
     }
 
     /// Whether this evaluator is running in a forked child of the shell.
@@ -690,7 +731,9 @@ impl Shell {
     pub fn run_foreground_utility(&mut self, args: &[OsString]) -> Result<i32, Error> {
         let words = self.vars.get(b"status".as_slice()).cloned();
         self.test_depth += 1;
+        self.utility_depth += 1;
         let result = self.run_words(args);
+        self.utility_depth -= 1;
         self.test_depth -= 1;
         self.restore(b"status".to_vec(), words);
         result
@@ -1063,7 +1106,7 @@ impl Shell {
         self.take_data_result();
         self.last_substitution_failure = None;
         self.last_runtime_error = None;
-        if self.check_pipeline_interrupt() {
+        if self.check_interrupt() {
             return Ok(());
         }
         let resource_base = self.substitutions.len();
@@ -1082,9 +1125,15 @@ impl Shell {
                 (_, Some(output)) => self.apply_byte_result(output),
             });
         self.result_consumers -= usize::from(bind_result);
+        let interrupted = self.check_interrupt();
         for (pid, descriptor) in self.substitutions.drain(resource_base..) {
             drop(descriptor);
-            self.children.push((pid, None));
+            if interrupted {
+                let _ = crate::unix::kill_process(pid, libc::SIGKILL);
+                crate::unix::reap_blocking(pid);
+            } else {
+                self.children.push((pid, None));
+            }
         }
         let result = self.finish_runtime_failure(result);
         if bind_result {
@@ -1093,27 +1142,47 @@ impl Shell {
         self.finish_expansion(result)
     }
 
-    fn check_pipeline_interrupt(&mut self) -> bool {
+    pub(super) fn check_interrupt(&mut self) -> bool {
         if matches!(self.flow, Flow::Interrupted(_)) {
             return true;
         }
         if self.parent_pipeline_stage
             && let Some(signal) = jobs::pipeline_interrupt()
         {
-            self.interrupt_pipeline(signal);
+            self.trigger_interrupt(signal);
+            return true;
+        }
+        if self.interactive && jobs::take_interactive_interrupt() {
+            self.trigger_interrupt(libc::SIGINT);
             return true;
         }
         false
     }
 
-    fn interrupt_pipeline(&mut self, signal: i32) {
+    fn trigger_interrupt(&mut self, signal: i32) {
         self.flow = Flow::Interrupted(signal);
         self.update_status(vec![Outcome::signal(signal)]);
         self.take_data_result();
     }
 
+    pub(super) fn has_pending_trap(&self) -> bool {
+        jobs::has_pending_traps()
+    }
+
+    pub(super) fn handle_read_interrupt(&mut self) -> Result<bool, Error> {
+        if self.check_interrupt() {
+            return Ok(true);
+        }
+        if let Some(sig) = jobs::peek_pending_trap() {
+            self.update_status(vec![Outcome::signal(sig)]);
+            self.dispatch_signal_traps()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn finish_runtime_failure(&mut self, result: Result<(), Error>) -> Result<(), Error> {
-        if self.check_pipeline_interrupt() {
+        if self.check_interrupt() {
             return Ok(());
         }
         if let Err(error) = &result {
@@ -1276,6 +1345,13 @@ impl Shell {
                 self.loop_depth += 1;
                 let result = (|| {
                     for value in values {
+                        if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                            break;
+                        }
+                        self.dispatch_signal_traps()?;
+                        if self.end_iteration() {
+                            break;
+                        }
                         if self.structured_data() {
                             self.validate_status_slots(&name, std::slice::from_ref(&value))?;
                             self.assign_slots(name.clone(), vec![value]);
@@ -1283,6 +1359,7 @@ impl Shell {
                             self.assign(name.clone(), vec![value.bytes()?.to_vec()]);
                         }
                         self.eval(body)?;
+                        self.dispatch_signal_traps()?;
                         if self.end_iteration() {
                             break;
                         }
@@ -1296,11 +1373,23 @@ impl Shell {
                 self.loop_depth += 1;
                 let result = (|| {
                     loop {
+                        if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                            break;
+                        }
+                        self.dispatch_signal_traps()?;
+                        if self.end_iteration() {
+                            break;
+                        }
                         let truth = self.test(test)?;
+                        self.dispatch_signal_traps()?;
+                        if self.end_iteration() {
+                            break;
+                        }
                         if !truth || !matches!(self.flow, Flow::Normal) {
                             break;
                         }
                         self.eval(body)?;
+                        self.dispatch_signal_traps()?;
                         if self.end_iteration() {
                             break;
                         }
@@ -1312,11 +1401,20 @@ impl Shell {
             }
             Command::Switch(subject, commands) => {
                 let values = self.byte_fields(subject)?;
+                if self.check_interrupt() {
+                    return Ok(());
+                }
                 for (index, command) in commands.iter().enumerate() {
+                    if self.check_interrupt() {
+                        break;
+                    }
                     let Some(words) = case_patterns(command) else {
                         continue;
                     };
                     let patterns = self.word_fields(words)?;
+                    if self.check_interrupt() {
+                        break;
+                    }
                     if values.iter().any(|value| {
                         patterns
                             .iter()
@@ -1347,14 +1445,20 @@ impl Shell {
                 for name in names {
                     self.invalid_functions.remove(&name);
                     if let Some(body) = body {
-                        self.set_signal_handler(&name, true)?;
+                        let action = if matches!(body.as_ref(), Command::List(cmds) if cmds.is_empty())
+                        {
+                            SignalAction::Ignore
+                        } else {
+                            SignalAction::Trap
+                        };
+                        self.set_signal_handler(&name, action)?;
                         if self.structured_data() {
                             self.define_callable(name, (**body).clone());
                         } else {
                             self.functions.insert(name, (**body).clone());
                         }
                     } else {
-                        self.set_signal_handler(&name, false)?;
+                        self.set_signal_handler(&name, SignalAction::Default)?;
                         self.remove_callable(&name);
                         self.functions.remove(&name);
                     }
@@ -1422,8 +1526,7 @@ impl Shell {
                     self.run_job(body, false)?;
                 } else {
                     let child = self.fork_eval(body, || Ok(()))?;
-                    let outcome = process::wait(child, false)?.unwrap();
-                    self.update_status(vec![outcome]);
+                    self.wait_child_and_record(child)?;
                 }
                 self.errexit();
             }
@@ -1431,7 +1534,14 @@ impl Shell {
                 if self.jobs.is_some() {
                     self.run_job(body, true)?;
                 } else {
-                    let child = self.fork_eval(body, || Ok(()))?;
+                    let child = self.fork_eval(body, || {
+                        // POSIX XCU 2.11: non-job-control asynchronous commands ignore SIGINT/SIGQUIT.
+                        unsafe {
+                            libc::signal(libc::SIGINT, libc::SIG_IGN);
+                            libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+                        }
+                        Ok(())
+                    })?;
                     self.children.push((child, None));
                     self.assign(b"apid".to_vec(), vec![child.to_string().into_bytes()]);
                     let pids = self
@@ -1479,13 +1589,10 @@ impl Shell {
             self.run_job_output_with(false, apply_output, run)
         } else if apply_output {
             let child = self.fork_run_output(|_| Ok(Some(ByteOutputBoundary::Redirect)), run)?;
-            self.update_status(vec![process::wait(child, false)?.unwrap()]);
-            Ok(())
+            self.wait_child_and_record(child)
         } else {
             let child = self.fork_run_output(|_| Ok(None), run)?;
-            let outcome = process::wait(child, false)?.unwrap();
-            self.update_status(vec![outcome]);
-            Ok(())
+            self.wait_child_and_record(child)
         }
     }
 
@@ -1553,7 +1660,11 @@ impl Shell {
         Ok(())
     }
 
-    fn set_signal_handler(&mut self, name: &[u8], enabled: bool) -> Result<(), Error> {
+    pub(super) fn set_signal_handler(
+        &mut self,
+        name: &[u8],
+        action: SignalAction,
+    ) -> Result<(), Error> {
         let Some(signal) = [
             libc::SIGHUP,
             libc::SIGINT,
@@ -1567,38 +1678,49 @@ impl Shell {
         .find(|signal| signal_name(*signal).as_bytes() == name) else {
             return Ok(());
         };
-        if enabled {
-            if self.signal_handlers.contains_key(&signal) {
-                return Ok(());
+        jobs::set_user_signal(signal, action)?;
+        match action {
+            SignalAction::Default => {
+                self.signal_functions.remove(&signal);
             }
-            let previous =
-                unsafe { libc::signal(signal, queue_signal as *const () as libc::sighandler_t) };
-            if previous == libc::SIG_ERR {
-                return Err(io::Error::last_os_error().into());
+            SignalAction::Ignore | SignalAction::Trap => {
+                self.signal_functions.insert(signal);
             }
-            self.signal_handlers.insert(signal, previous);
-        } else if let Some(previous) = self.signal_handlers.remove(&signal) {
-            unsafe { libc::signal(signal, previous) };
         }
         Ok(())
     }
 
-    fn dispatch_signal_traps(&mut self) -> Result<(), Error> {
-        let signals = PENDING_SIGNALS.swap(0, Ordering::Relaxed);
-        let mut pending = signals;
+    pub(super) fn dispatch_signal_traps(&mut self) -> Result<(), Error> {
+        let mut pending = jobs::take_pending_traps();
+        if pending == 0 {
+            return Ok(());
+        }
+        let previous_status = self.binding(b"status");
+        let previous_data = self.take_data_result_with_display();
+        let previous_sub_failure = self.last_substitution_failure;
+        let previous_runtime_error = self.last_runtime_error.clone();
         while pending != 0 {
             let signal = pending.trailing_zeros();
             pending &= pending - 1;
             let name = signal_name(signal as i32);
             if self.has_function(name.as_bytes()) {
-                let previous = self.take_data_result_with_display();
                 let result = self.run_function(name.as_bytes(), &[]);
-                result?;
                 self.take_data_result();
-                if let Some((value, display)) = previous {
-                    self.set_data_result_with_display(value, display);
+                result?;
+                if !matches!(self.flow, Flow::Normal) {
+                    break;
                 }
             }
+        }
+        if !matches!(self.flow, Flow::Exit | Flow::Errexit) {
+            self.restore_binding(b"status".to_vec(), previous_status);
+            self.last_substitution_failure = previous_sub_failure;
+            self.last_runtime_error = previous_runtime_error;
+        }
+        if matches!(self.flow, Flow::Normal)
+            && let Some((value, display)) = previous_data
+        {
+            self.set_data_result_with_display(value, display);
         }
         Ok(())
     }
@@ -1619,7 +1741,7 @@ impl Shell {
     ) -> Result<(), Error> {
         for (index, command) in commands.iter().enumerate() {
             let output = output.filter(|_| index + 1 == commands.len());
-            if self.check_pipeline_interrupt() || !matches!(self.flow, Flow::Normal) {
+            if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
                 break;
             }
             // A skipped if-not branch is part of the preceding conditional.
@@ -1631,7 +1753,7 @@ impl Shell {
             match command {
                 Command::If(test, yes, no) => {
                     let truth = self.test(test)?;
-                    if !matches!(self.flow, Flow::Normal) {
+                    if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
                         break;
                     }
                     *conditional = no.is_none().then_some(truth);
@@ -1656,6 +1778,9 @@ impl Shell {
                 }
             }
             self.dispatch_signal_traps()?;
+            if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                break;
+            }
         }
         Ok(())
     }
@@ -1709,6 +1834,9 @@ impl Shell {
     fn fields(&mut self, words: &[Word]) -> Result<Vec<Field>, Error> {
         let mut fields = Vec::new();
         for word in words {
+            if self.check_interrupt() {
+                break;
+            }
             fields.extend(self.expand(word)?);
         }
         Ok(fields)
@@ -1717,6 +1845,9 @@ impl Shell {
     fn word_fields(&mut self, words: &[Word]) -> Result<Vec<Field>, Error> {
         let mut fields = Vec::new();
         for word in words {
+            if self.check_interrupt() {
+                break;
+            }
             fields.extend(self.byte_fields(word)?);
         }
         Ok(fields)
@@ -1867,6 +1998,9 @@ impl Shell {
                     None => self.lookup(b"ifs").unwrap_or_default().concat(),
                 };
                 let (mut output, status) = self.capture(body)?;
+                if matches!(self.flow, Flow::Interrupted(_)) || !matches!(self.flow, Flow::Normal) {
+                    return Ok(Vec::new());
+                }
                 let previous = self.vars.get(b"status".as_slice()).cloned();
                 self.update_status(vec![status]);
                 if let Some(status) = self.lookup(b"status") {
@@ -2146,6 +2280,81 @@ impl Shell {
         })
     }
 
+    fn handle_foreground_sigint(&mut self, outcomes: &[WaitOutcome]) {
+        if !(self.interactive || self.parent_pipeline_stage)
+            || !self.jobs.as_ref().is_some_and(Jobs::has_terminal)
+        {
+            return;
+        }
+        let saw_sigint = outcomes.iter().any(|outcome| {
+            matches!(
+                outcome,
+                WaitOutcome::Signaled {
+                    signal: libc::SIGINT,
+                    ..
+                }
+            )
+        });
+        if !saw_sigint {
+            return;
+        }
+        self.apply_interactive_sigint_outcome();
+    }
+
+    fn apply_interactive_sigint_outcome(&mut self) {
+        if jobs::is_user_ignored(libc::SIGINT) {
+            return;
+        }
+        if jobs::is_sigint_trapped() {
+            if self.utility_depth == 0 {
+                jobs::queue_trap_signal(libc::SIGINT);
+            }
+        } else {
+            self.trigger_interrupt(libc::SIGINT);
+        }
+    }
+
+    fn wait_child_and_record(&mut self, pid: i32) -> Result<(), Error> {
+        if !self.interactive && !self.parent_pipeline_stage {
+            let outcome = process::wait(pid, false)?.unwrap();
+            self.update_status(vec![outcome]);
+            return Ok(());
+        }
+        let mut children = process::Children::default();
+        children.add(pid);
+        let outcome = loop {
+            match children.wait_interruptible() {
+                Ok(mut outcomes) => break outcomes.remove(0),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if self.check_interrupt() {
+                        drop(children);
+                        return Ok(());
+                    }
+                    if self.has_pending_trap() {
+                        self.dispatch_signal_traps()?;
+                        if !matches!(self.flow, Flow::Normal) {
+                            drop(children);
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        self.update_status(vec![outcome]);
+        if matches!(
+            outcome,
+            Outcome::Signal {
+                signal: libc::SIGINT,
+                ..
+            }
+        ) {
+            self.apply_interactive_sigint_outcome();
+        }
+        Ok(())
+    }
+
     fn run_job_output_with(
         &mut self,
         background: bool,
@@ -2167,18 +2376,13 @@ impl Shell {
         launch.add_child(child)?;
         if let Some(pipeline) = self.foreground_pipeline.as_mut().filter(|_| !background) {
             match pipeline.wait_stage(launch)? {
-                Some(WaitOutcome::Stopped(signal)) => self.interrupt_pipeline(signal),
-                Some(WaitOutcome::Signaled {
-                    signal: libc::SIGINT,
-                    ..
-                }) if self.jobs.as_ref().is_some_and(Jobs::has_terminal)
-                    && !self.signal_handlers.contains_key(&libc::SIGINT) =>
-                {
-                    self.interrupt_pipeline(libc::SIGINT);
+                Some(WaitOutcome::Stopped(signal)) => self.trigger_interrupt(signal),
+                Some(outcome) => {
+                    self.update_status(job_outcomes(vec![outcome]));
+                    self.handle_foreground_sigint(&[outcome]);
                 }
-                Some(outcome) => self.update_status(job_outcomes(vec![outcome])),
                 None => {
-                    self.check_pipeline_interrupt();
+                    self.check_interrupt();
                 }
             }
             return Ok(());
@@ -2189,7 +2393,10 @@ impl Shell {
                 .unwrap()
                 .start(launch, self.current_source.clone(), background)?;
         match started {
-            Started::Foreground(statuses) => self.update_status(job_outcomes(statuses)),
+            Started::Foreground(statuses) => {
+                self.update_status(job_outcomes(statuses.clone()));
+                self.handle_foreground_sigint(&statuses);
+            }
             Started::Background { pid, .. } => {
                 self.assign(b"apid".to_vec(), vec![pid.to_string().into_bytes()]);
             }
@@ -2245,7 +2452,6 @@ impl Shell {
         // and the child exits immediately via `crate::unix::run_in_child`.
         match unsafe { crate::unix::fork_single_threaded() }? {
             crate::unix::ForkResult::Child => crate::unix::run_in_child(|| {
-                jobs::reset_pipeline_interrupt_in_child();
                 self.enter_subshell(true);
                 self.function_depth = 0;
                 self.loop_depth = 0;
@@ -2284,8 +2490,47 @@ impl Shell {
         let mut children = process::Children::default();
         children.add(child);
         let fd = read.as_raw_fd();
-        process::read_pipeline_input(File::from(read), fd, &mut output, usize::MAX)?;
-        let outcome = children.wait()?.remove(0);
+        let mut file = File::from(read);
+        loop {
+            match process::read_pipeline_input(&mut file, fd, &mut output, usize::MAX) {
+                Ok(()) => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if self.check_interrupt() {
+                        drop(children);
+                        return Ok((Vec::new(), Outcome::signal(libc::SIGINT)));
+                    }
+                    if self.has_pending_trap() {
+                        self.dispatch_signal_traps()?;
+                        if !matches!(self.flow, Flow::Normal) {
+                            drop(children);
+                            return Ok((Vec::new(), Outcome::Exit(self.status())));
+                        }
+                        continue;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let outcome = loop {
+            match children.wait_interruptible() {
+                Ok(mut outcomes) => break outcomes.remove(0),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if self.check_interrupt() {
+                        drop(children);
+                        return Ok((Vec::new(), Outcome::signal(libc::SIGINT)));
+                    }
+                    if self.has_pending_trap() {
+                        self.dispatch_signal_traps()?;
+                        if !matches!(self.flow, Flow::Normal) {
+                            drop(children);
+                            return Ok((Vec::new(), Outcome::Exit(self.status())));
+                        }
+                        continue;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         Ok((output, outcome))
     }
 
@@ -2325,9 +2570,7 @@ impl Shell {
             && !self.parent_pipeline_stage
             && self.jobs.as_ref().is_some_and(Jobs::has_terminal)
         {
-            Some(PipelineInterrupt::install(
-                self.signal_handlers.contains_key(&libc::SIGINT),
-            )?)
+            Some(PipelineScope::install()?)
         } else {
             None
         };
@@ -2409,7 +2652,7 @@ impl Shell {
             let surrounding = std::mem::replace(&mut self.foreground_pipeline, pipeline);
             let previous_stage = std::mem::replace(&mut self.parent_pipeline_stage, true);
             let evaluation = self.eval_mode(stages.last().unwrap(), bind_result);
-            self.check_pipeline_interrupt();
+            self.check_interrupt();
             self.parent_pipeline_stage = previous_stage;
             let pipeline = std::mem::replace(&mut self.foreground_pipeline, surrounding);
             drop(saved);
@@ -2433,13 +2676,15 @@ impl Shell {
                 children.wait()?
             };
             if let Some(signal) = jobs::pipeline_interrupt().or(signal) {
-                self.interrupt_pipeline(signal);
+                self.trigger_interrupt(signal);
+            } else if self.check_interrupt() {
+                // Interactive SIGINT arrived while finishing upstream stages.
             } else {
                 self.finish_local_pipeline(outcomes);
             }
         } else {
             drop(pipes);
-            let outcomes = if let Some(launch) = launch {
+            if let Some(launch) = launch {
                 let Started::Foreground(statuses) = self.jobs.as_mut().unwrap().start(
                     launch,
                     self.current_source.clone(),
@@ -2448,11 +2693,12 @@ impl Shell {
                 else {
                     unreachable!()
                 };
-                job_outcomes(statuses)
+                self.update_status(job_outcomes(statuses.clone()));
+                self.handle_foreground_sigint(&statuses);
             } else {
-                children.wait()?
-            };
-            self.update_status(outcomes);
+                let outcomes = children.wait()?;
+                self.update_status(outcomes);
+            }
         }
         Ok(())
     }
@@ -2649,8 +2895,8 @@ impl Shell {
                 for (name, body) in &self.functions {
                     if name == b"sigexit"
                         || self
-                            .signal_handlers
-                            .keys()
+                            .signal_functions
+                            .iter()
                             .any(|signal| signal_name(*signal).as_bytes() == name)
                     {
                         continue;
@@ -2669,12 +2915,22 @@ impl Shell {
             let result = if replace {
                 Err(child.exec())
             } else {
+                if self.interactive {
+                    let preserve_ignore = jobs::child_preserve_ignore_mask();
+                    // SAFETY: `reset_exec_signals_in_child` invokes only
+                    // async-signal-safe `libc::signal`.
+                    unsafe {
+                        child.pre_exec(move || {
+                            jobs::reset_exec_signals_in_child(preserve_ignore);
+                            Ok(())
+                        });
+                    }
+                }
                 child.spawn()
             };
             match result {
                 Ok(child) => {
-                    let outcome = process::wait(child.id() as i32, false)?.unwrap();
-                    self.update_status(vec![outcome]);
+                    self.wait_child_and_record(child.id() as i32)?;
                     return Ok(());
                 }
                 Err(error)
@@ -3135,7 +3391,8 @@ impl Shell {
             b"fg" if self.jobs.is_some() => {
                 let selection = job_selection(args)?;
                 let outcomes = self.jobs.as_mut().unwrap().foreground(selection)?;
-                self.update_status(job_outcomes(outcomes));
+                self.update_status(job_outcomes(outcomes.clone()));
+                self.handle_foreground_sigint(&outcomes);
             }
             b"bg" if self.jobs.is_some() => {
                 let selection = job_selection(args)?;
@@ -3145,16 +3402,40 @@ impl Shell {
             }
             b"wait" => {
                 if let Some(jobs) = self.jobs.as_mut() {
-                    let outcomes = if args.is_empty() {
-                        jobs.wait(None)?
+                    let result = if args.is_empty() {
+                        jobs.wait(None)
                     } else {
                         let mut outcomes = Vec::new();
+                        let mut err = None;
                         for pid in args {
-                            outcomes.extend(jobs.wait(Some(parse_number(pid)? as i32))?);
+                            match jobs.wait(Some(parse_number(pid)? as i32)) {
+                                Ok(more) => outcomes.extend(more),
+                                Err(error) => {
+                                    err = Some(error);
+                                    break;
+                                }
+                            }
                         }
-                        outcomes
+                        match err {
+                            Some(error) => Err(error),
+                            None => Ok(outcomes),
+                        }
                     };
-                    self.update_status(job_outcomes(outcomes));
+                    match result {
+                        Ok(outcomes) => self.update_status(job_outcomes(outcomes)),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            if self.check_interrupt() {
+                                return Ok(true);
+                            }
+                            if let Some(sig) = jobs::peek_pending_trap() {
+                                self.update_status(vec![Outcome::signal(sig)]);
+                                self.dispatch_signal_traps()?;
+                                return Ok(true);
+                            }
+                            return Err(error.into());
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                     return Ok(true);
                 }
                 let pids = if args.is_empty() {
@@ -3167,10 +3448,29 @@ impl Shell {
                 let mut statuses = Vec::new();
                 for pid in pids {
                     if let Some(index) = self.children.iter().position(|entry| entry.0 == pid) {
-                        let (_, previous) = self.children.remove(index);
-                        let outcome = match previous {
-                            Some(outcome) => outcome,
-                            None => process::wait(pid, false)?.unwrap(),
+                        let outcome = match self.children[index].1 {
+                            Some(outcome) => {
+                                self.children.remove(index);
+                                outcome
+                            }
+                            None => match process::wait_interruptible(pid) {
+                                Ok(outcome) => {
+                                    self.children.remove(index);
+                                    outcome
+                                }
+                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                                    if self.check_interrupt() {
+                                        return Ok(true);
+                                    }
+                                    if let Some(sig) = jobs::peek_pending_trap() {
+                                        self.update_status(vec![Outcome::signal(sig)]);
+                                        self.dispatch_signal_traps()?;
+                                        return Ok(true);
+                                    }
+                                    return Err(error.into());
+                                }
+                                Err(error) => return Err(error.into()),
+                            },
                         };
                         statuses.push(outcome);
                     } else {
@@ -3204,16 +3504,13 @@ fn only_assignments(command: &Command) -> bool {
     }
 }
 
-static PENDING_SIGNALS: AtomicUsize = AtomicUsize::new(0);
-
-extern "C" fn queue_signal(signal: i32) {
-    PENDING_SIGNALS.fetch_or(1 << signal, Ordering::Relaxed);
-}
-
 impl Drop for Shell {
     fn drop(&mut self) {
-        for (signal, previous) in self.signal_handlers.drain() {
-            unsafe { libc::signal(signal, previous) };
+        if !self.in_child {
+            self.interactive_guard.take();
+            if !self.signal_functions.is_empty() {
+                jobs::restore_user_signals();
+            }
         }
     }
 }

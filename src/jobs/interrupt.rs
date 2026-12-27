@@ -467,8 +467,29 @@ pub fn is_sigint_trapped() -> bool {
     SIGINT_TRAPPED.load(Ordering::Relaxed)
 }
 
-pub(super) fn child_preserve_ignore_mask() -> usize {
+pub fn child_preserve_ignore_mask() -> usize {
     USER_IGNORED.load(Ordering::Relaxed) | PRE_SHELL_IGNORED.load(Ordering::Relaxed)
+}
+
+/// Async-signal-safe signal reset for `CommandExt::pre_exec` when spawning an
+/// external command without `Launch::in_child` (e.g. non-editing interactive
+/// mode). Resets interactive default ignores and `SIGPIPE` to `SIG_DFL` while
+/// preserving user-ignored (`fn sig... {}`) and pre-shell `SIG_IGN` signals.
+pub fn reset_exec_signals_in_child(preserve_ignore: usize) {
+    for &signal in &[
+        libc::SIGINT,
+        libc::SIGQUIT,
+        libc::SIGTERM,
+        libc::SIGTSTP,
+        libc::SIGTTIN,
+        libc::SIGTTOU,
+        libc::SIGPIPE,
+    ] {
+        if signal != libc::SIGPIPE && (preserve_ignore & signal_bit(signal)) != 0 {
+            continue;
+        }
+        unsafe { libc::signal(signal, libc::SIG_DFL) };
+    }
 }
 
 pub fn take_interactive_interrupt() -> bool {
