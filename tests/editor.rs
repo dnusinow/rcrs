@@ -1571,10 +1571,8 @@ fn with_keys_prompt_environment(
 
 #[test]
 fn recognized_terminals_emit_osc_reports_in_auto_mode() {
-    for (program, directory_marker) in [
-        ("vscode", "\x1b]633;P;Cwd="),
-        ("zellij", "\x1b]7;file://"),
-    ] {
+    for (program, directory_marker) in [("vscode", "\x1b]633;P;Cwd="), ("zellij", "\x1b]7;file://")]
+    {
         with_keys_prompt_environment(
             false,
             |command| {

@@ -584,10 +584,7 @@ fn native_double_backquotes_are_rejected_with_migration_diagnostic() {
 
     // Review Focus #1: legacy profile migration still parses surrounding
     // pre-v2 native executable code containing double backquotes.
-    let dir = std::env::temp_dir().join(format!(
-        "rcrs-migrate-double-bq-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rcrs-migrate-double-bq-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let profile = dir.join("rc");

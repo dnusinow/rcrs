@@ -262,9 +262,7 @@ fn lex_into(
             });
             continue;
         }
-        let collection = collections
-            .last()
-            .filter(|level| level.nesting == nesting);
+        let collection = collections.last().filter(|level| level.nesting == nesting);
         let collection_punctuation = collection.is_some();
         let collection_colon =
             collection_punctuation && collection.is_some_and(|level| !level.path);
