@@ -489,13 +489,19 @@ resolved depth exposed separately in `config show appearance.color`.
 Changes redraw the existing draft using the selected color policy.
 
 `system.terminal-integration` selects `auto`, `off`, or `on`. Automatic mode
-uses Ghostty detection and honors the inherited `RCRS_TERMINAL_INTEGRATION=0`.
-On enables integration on detected supported terminals, while off disables
-it. Its resolved value is a boolean. A change takes effect at the next new
-primary prompt. A draft and its submitted command retain the integration
-policy of their original prompt, preserving the matching OSC prompt and
-command lifecycle markers. Both policies support shared saves and local
-overrides through the usual preferences service.
+selects working-directory reporting and OSC 133 prompt marking independently.
+VS Code uses its OSC 633 directory property. Other recognized terminals use
+OSC 7 for directory reporting. The profiles in `src/session/terminal_policy.rs`
+match `TERM` first and fall back to `TERM_PROGRAM`. Apple Terminal gets
+working-directory reports only. Automatic mode honors the inherited
+`RCRS_TERMINAL_INTEGRATION=0`.
+
+On sends OSC 7 and OSC 133 to an interactive terminal. Off disables both. In a
+Zellij pane with generic terminal identifiers, use `on` to enable reports.
+The resolved value is true when either report is enabled. Changes take effect
+at the next primary prompt so each command keeps the policy of its original
+prompt. Both policies support shared saves and local overrides through the
+usual preferences service.
 
 ```rc
 config set appearance.color truecolor

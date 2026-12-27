@@ -77,7 +77,7 @@ pub(super) const SETTINGS: &[Setting<'static>] = &[
         id: "system.terminal-integration",
         group: "system",
         label: "Terminal integration",
-        description: "Control prompt and working-directory reports in supported Ghostty terminals. Changes take effect at the next prompt boundary.",
+        description: "Control OSC prompt and working-directory reports. Auto enables each report according to the detected terminal profile. On enables both reports on an interactive terminal. Off disables both. Changes take effect at the next prompt boundary.",
         legacy: "RCRS_TERMINAL_INTEGRATION",
         variable: None,
         kind: Kind::Enum(INTEGRATION),

@@ -26,10 +26,11 @@ impl Preferences {
             ));
         }
         if preference.id == "system.terminal-integration" {
-            let enabled = self.capabilities.integration(self.integration_policy());
-            description.push_str(if !self.capabilities.supports_integration() {
-                " Ghostty integration was not detected in this terminal."
-            } else if enabled {
+            let enabled = self
+                .capabilities
+                .integration(self.integration_policy())
+                .any();
+            description.push_str(if enabled {
                 " Enabled at the next prompt."
             } else {
                 " Disabled at the next prompt."
@@ -145,7 +146,11 @@ impl Preferences {
         if setting.id == "system.terminal-integration" {
             fields.push((
                 "resolved".into(),
-                Value::Bool(self.capabilities.integration(self.integration_policy())),
+                Value::Bool(
+                    self.capabilities
+                        .integration(self.integration_policy())
+                        .any(),
+                ),
             ));
         }
         if matches!(setting.kind, Kind::DelimitedEnvironment) {
