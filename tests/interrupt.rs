@@ -83,6 +83,18 @@ fn consecutive_interrupts_restore_temporary_assignments_and_flow() {
 
     let mut shell = new_interactive_shell();
     shell.run(b"x=orig").unwrap();
+    let fd_directory = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    let open_fds = || {
+        std::fs::read_dir(fd_directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = open_fds();
 
     // First interrupt during a temporary assignment wrapping a blocking wait/command.
     let parent = unsafe { libc::getpid() };
@@ -126,6 +138,17 @@ fn consecutive_interrupts_restore_temporary_assignments_and_flow() {
     // Third command runs cleanly with Normal flow (and `true` resets $status to 0).
     assert_eq!(shell.run(b"after3=ok; true").unwrap(), 0);
     assert_eq!(shell.variable(b"after3").unwrap(), vec!["ok"]);
+    assert_eq!(
+        open_fds(),
+        before,
+        "interrupts must restore open descriptors"
+    );
+    assert_eq!(unsafe { libc::waitpid(-1, &mut st, libc::WNOHANG) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD),
+        "interrupts must leave no live or unreaped children"
+    );
 }
 
 #[test]
