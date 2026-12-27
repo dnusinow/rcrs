@@ -183,7 +183,9 @@ fn fn_sigint_empty_ignores_in_child_and_transitions_cleanly() {
             libc::_exit(0);
         }
     }
-    shell.run(b"fn sigint; while (true) true; after=yes").unwrap();
+    shell
+        .run(b"fn sigint; while (true) true; after=yes")
+        .unwrap();
     let mut st = 0;
     unsafe { libc::waitpid(poker, &mut st, 0) };
     assert!(shell.variable(b"after").unwrap_or_default().is_empty());
@@ -193,8 +195,41 @@ fn fn_sigint_empty_ignores_in_child_and_transitions_cleanly() {
     );
 }
 
-#[allow(dead_code)]
-fn _keep_io_import(_: io::Result<()>) {}
+fn wait_for_pid_gone(pid: libc::pid_t, timeout_secs: u64) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        if unsafe { libc::kill(pid, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "child PID {pid} did not terminate within {timeout_secs}s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn read_pid_file(path: &std::path::Path, timeout_secs: u64) -> libc::pid_t {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        if let Ok(content) = std::fs::read_to_string(path)
+            && let Ok(pid) = content.trim().parse::<libc::pid_t>()
+            && pid > 0
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "PID file {} never populated",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
 
 #[test]
 fn structured_callback_unwinds_cleanly_on_interrupt_without_missing_result_error() {
@@ -434,7 +469,12 @@ struct PtyShell {
 }
 
 impl PtyShell {
-    fn spawn(label: &str, args: &[&str], extra_env: &[(&str, &str)], cwd: Option<&std::path::Path>) -> Self {
+    fn spawn(
+        label: &str,
+        args: &[&str],
+        extra_env: &[(&str, &str)],
+        cwd: Option<&std::path::Path>,
+    ) -> Self {
         use std::os::fd::FromRawFd;
         use std::os::unix::process::CommandExt;
 
@@ -577,7 +617,6 @@ impl PtyShell {
         }
     }
 
-    #[allow(dead_code)]
     fn wait_for_foreground_change(&self, timeout_secs: u64) -> libc::pid_t {
         use std::os::fd::AsRawFd;
         use std::time::{Duration, Instant};
@@ -685,28 +724,29 @@ fn non_editing_interactive_session_survives_sigint_and_discards_incomplete_multi
     let mut stderr = child.stderr.take().unwrap();
     let mut err_buf = Vec::new();
 
-    let read_err_until = |stderr: &mut std::process::ChildStderr, buf: &mut Vec<u8>, needle: &[u8]| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !buf.windows(needle.len()).any(|w| w == needle) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {:?} on stderr; got: {:?}",
-                String::from_utf8_lossy(needle),
-                String::from_utf8_lossy(buf)
-            );
-            let mut pfd = libc::pollfd {
-                fd: stderr.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            if unsafe { libc::poll(&mut pfd, 1, 50) } > 0 {
-                let mut chunk = [0u8; 256];
-                let n = stderr.read(&mut chunk).unwrap();
-                assert!(n > 0, "stderr EOF while waiting for {needle:?}");
-                buf.extend_from_slice(&chunk[..n]);
+    let read_err_until =
+        |stderr: &mut std::process::ChildStderr, buf: &mut Vec<u8>, needle: &[u8]| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !buf.windows(needle.len()).any(|w| w == needle) {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {:?} on stderr; got: {:?}",
+                    String::from_utf8_lossy(needle),
+                    String::from_utf8_lossy(buf)
+                );
+                let mut pfd = libc::pollfd {
+                    fd: stderr.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                if unsafe { libc::poll(&mut pfd, 1, 50) } > 0 {
+                    let mut chunk = [0u8; 256];
+                    let n = stderr.read(&mut chunk).unwrap();
+                    assert!(n > 0, "stderr EOF while waiting for {needle:?}");
+                    buf.extend_from_slice(&chunk[..n]);
+                }
             }
-        }
-    };
+        };
 
     // Wait for initial prompt `% `, set distinctive primary/continuation prompts.
     read_err_until(&mut stderr, &mut err_buf, b"% ");
@@ -722,7 +762,10 @@ fn non_editing_interactive_session_survives_sigint_and_discards_incomplete_multi
     read_err_until(&mut stderr, &mut err_buf, b"P2> ");
     err_buf.clear();
 
-    assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
     read_err_until(&mut stderr, &mut err_buf, b"P1> ");
 
     // Next simple command must execute cleanly (the discarded `if (true) {` must not linger).
@@ -769,5 +812,528 @@ fn startup_profile_command_is_interruptible_without_killing_shell() {
     pty.send(b"echo ALIVE_AFTER_PROFILE\r");
     pty.expect("ALIVE_AFTER_PROFILE", 5);
     assert!(!after.exists(), "startup profile continued after Ctrl-C");
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_tight_while_loop() {
+    let mut pty = PtyShell::spawn("while-loop", &["-p", "-i"], &[], None);
+    pty.setup_prompt("LOOP> ");
+    let after = pty.dir().join("after");
+
+    let cmd = format!(
+        "echo LOOP_READY; while (true) true; echo ran > '{}'\r",
+        after.display()
+    );
+    pty.send(cmd.as_bytes());
+    pty.expect("\x1b[?2004lLOOP_READY", 5);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hLOOP> ", 5);
+    pty.clear();
+
+    assert!(!after.exists(), "command after while loop ran after Ctrl-C");
+    pty.send(b"echo 'ST='^$status; echo SURVIVED\r");
+    pty.expect("ST=signal: interrupt", 5);
+    pty.expect("SURVIVED", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_command_substitution() {
+    let mut pty = PtyShell::spawn("cmd-sub", &["-p", "-i"], &[], None);
+    pty.setup_prompt("SUB> ");
+    let after = pty.dir().join("after");
+    let pid_file = pty.dir().join("cap.pid");
+
+    let cmd = format!(
+        "x=`{{/bin/sh -c 'echo $$ > \"{}\"; echo CAP_READY >&2; exec /bin/sleep 10'}}; echo ran > '{}'\r",
+        pid_file.display(),
+        after.display()
+    );
+    pty.send(cmd.as_bytes());
+    pty.expect("\x1b[?2004lCAP_READY", 5);
+    let cap_pid = read_pid_file(&pid_file, 5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hSUB> ", 5);
+    pty.clear();
+
+    assert!(!after.exists(), "command after capture ran after Ctrl-C");
+    wait_for_pid_gone(cap_pid, 5);
+    pty.send(b"echo 'ST='^$status; echo SUB_SURVIVED\r");
+    pty.expect("ST=signal: interrupt", 5);
+    pty.expect("SUB_SURVIVED", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_function_wrapping_foreground_external() {
+    let mut pty = PtyShell::spawn("fn-wrap", &["-p", "-i"], &[], None);
+    pty.setup_prompt("FN> ");
+    let after = pty.dir().join("after");
+
+    let cmd = format!(
+        "fn testfn {{ /bin/sh -c 'echo FN_READY; exec /bin/sleep 10'; echo ran > '{}' }}; testfn\r",
+        after.display()
+    );
+    pty.send(cmd.as_bytes());
+    pty.expect("\x1b[?2004lFN_READY", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hFN> ", 5);
+    pty.clear();
+
+    assert!(!after.exists(), "subsequent statement inside function ran");
+    pty.send(b"echo FN_SURVIVED\r");
+    pty.expect("FN_SURVIVED", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_simple_foreground_external_and_rakitzis_status() {
+    // Plan9Port dialect
+    let mut pty = PtyShell::spawn("fg-p9", &["-p", "-i"], &[], None);
+    pty.setup_prompt("FG> ");
+    pty.send(b"/bin/sh -c 'echo FG_READY; exec /bin/sleep 10'\r");
+    pty.expect("\x1b[?2004lFG_READY", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hFG> ", 5);
+    pty.clear();
+    pty.send(b"echo 'ST='^$status; echo FG_OK\r");
+    pty.expect("ST=signal: interrupt", 5);
+    pty.expect("FG_OK", 5);
+    assert!(pty.exit_cleanly().success());
+
+    // Rakitzis dialect
+    let mut rak = PtyShell::spawn("fg-rak", &["--dialect=rakitzis", "-p", "-i"], &[], None);
+    rak.setup_prompt("RAK> ");
+    rak.send(b"while (true) true\r");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    rak.send(b"\x03");
+    rak.expect("\x1b[?2004hRAK> ", 5);
+    rak.clear();
+    rak.send(b"echo 'ST='^$status; echo RAK_OK\r");
+    rak.expect("ST=sigint", 5);
+    rak.expect("RAK_OK", 5);
+    assert!(rak.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_byte_pipelines_and_post_pipeline_loop() {
+    let mut pty = PtyShell::spawn("pipelines", &["-p", "-i"], &[], None);
+    pty.setup_prompt("PIPE> ");
+    let after1 = pty.dir().join("after1");
+    let after2 = pty.dir().join("after2");
+    let after3 = pty.dir().join("after3");
+    let prod_pid_file = pty.dir().join("prod.pid");
+
+    // Local tail foreground stage: `true | /bin/sleep 10`
+    let cmd1 = format!(
+        "true | /bin/sh -c 'echo P1_READY; exec /bin/sleep 10'; echo ran > '{}'\r",
+        after1.display()
+    );
+    pty.send(cmd1.as_bytes());
+    pty.expect("\x1b[?2004lP1_READY", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hPIPE> ", 5);
+    pty.clear();
+    assert!(!after1.exists());
+
+    // Upstream sleeper feeding cat: `/bin/sleep 10 | cat`
+    let cmd2 = format!(
+        "/bin/sh -c 'echo $$ > \"{}\"; echo P2_READY; exec /bin/sleep 10' | cat; echo ran > '{}'\r",
+        prod_pid_file.display(),
+        after2.display()
+    );
+    pty.send(cmd2.as_bytes());
+    pty.expect("\x1b[?2004lP2_READY", 5);
+    let prod_pid = read_pid_file(&prod_pid_file, 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hPIPE> ", 5);
+    pty.clear();
+    assert!(!after2.exists());
+    wait_for_pid_gone(prod_pid, 5);
+
+    // Post-pipeline shell loop: PipelineScope teardown must leave outer interactive SIGINT intact.
+    let cmd3 = format!(
+        "echo P3_READY; while (true) true; echo ran > '{}'\r",
+        after3.display()
+    );
+    pty.send(cmd3.as_bytes());
+    pty.expect("\x1b[?2004lP3_READY", 5);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hPIPE> ", 5);
+    pty.clear();
+    assert!(!after3.exists());
+
+    pty.send(b"echo PIPE_ALL_OK\r");
+    pty.expect("PIPE_ALL_OK", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_nested_interactive_shell() {
+    let mut pty = PtyShell::spawn("nested", &["-p", "-i"], &[], None);
+    pty.setup_prompt("OUTER> ");
+
+    pty.send(b"$0 -p -i\r");
+    pty.wait_for_foreground_change(5);
+    pty.expect("\x1b[?2004h", 10);
+    pty.clear();
+    pty.send(b"theme use rc; prompt=('INNER> ' '')\r");
+    pty.expect("\x1b[?2004hINNER> ", 10);
+    pty.clear();
+
+    // Ctrl-C inside inner shell must return to INNER> without killing outer shell.
+    pty.send(b"echo IN_LOOP; while (true) true\r");
+    pty.expect("\x1b[?2004lIN_LOOP", 5);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hINNER> ", 5);
+    pty.clear();
+
+    pty.send(b"echo INNER_OK\r");
+    pty.expect("INNER_OK", 5);
+    pty.expect("\x1b[?2004hINNER> ", 5);
+    pty.clear();
+
+    // Exit inner shell and confirm outer shell reclaims terminal and continues.
+    pty.send(b"exit 0\r");
+    pty.expect("\x1b[?2004hOUTER> ", 10);
+    pty.clear();
+    pty.send(b"echo OUTER_OK\r");
+    pty.expect("OUTER_OK", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_structured_callback_loop() {
+    let mut pty = PtyShell::spawn("callback-pty", &["-p", "-i"], &[], None);
+    pty.setup_prompt("CB> ");
+    let after = pty.dir().join("after");
+
+    let cmd = format!(
+        ":map lam{{ /bin/sh -c 'echo CB_READY; exec /bin/sleep 10'; yield $1 }} {{{{1, 2, 3}}}}; echo ran > '{}'\r",
+        after.display()
+    );
+    pty.send(cmd.as_bytes());
+    pty.expect("\x1b[?2004lCB_READY", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    let out = pty.expect("\x1b[?2004hCB> ", 5);
+    pty.clear();
+
+    assert!(
+        !out.contains("no structured value"),
+        "unexpected diagnostic in PTY transcript: {out:?}"
+    );
+    assert!(!after.exists(), "command after :map ran after Ctrl-C");
+    pty.send(b"echo CB_OK\r");
+    pty.expect("CB_OK", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_while_waiting_leaves_background_job_alive() {
+    let mut pty = PtyShell::spawn("wait-pty", &["-p", "-i"], &[], None);
+    pty.setup_prompt("WAIT> ");
+    let after = pty.dir().join("after");
+
+    let cmd = format!(
+        "/bin/sleep 30 & bgpid=$apid; echo WAITING; wait; echo ran > '{}'\r",
+        after.display()
+    );
+    pty.send(cmd.as_bytes());
+    pty.expect("\x1b[?2004lWAITING", 5);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hWAIT> ", 5);
+    pty.clear();
+
+    assert!(!after.exists(), "command after interrupted wait ran");
+    pty.send(b"jobs\r");
+    pty.expect("Running", 5);
+    pty.expect("\x1b[?2004hWAIT> ", 5);
+    pty.clear();
+
+    // Clean up background job before exiting.
+    pty.send(b"/bin/kill -9 $bgpid; wait $bgpid; echo WAIT_CLEAN\r");
+    pty.expect("WAIT_CLEAN", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_multiple_commands_on_one_line() {
+    let mut pty = PtyShell::spawn("multi-cmd", &["-p", "-i"], &[], None);
+    pty.setup_prompt("LINE> ");
+    let after = pty.dir().join("after");
+
+    let cmd = format!(
+        "/bin/sh -c 'echo L1_READY; exec /bin/sleep 10'; echo ran > '{}'\r",
+        after.display()
+    );
+    pty.send(cmd.as_bytes());
+    pty.expect("\x1b[?2004lL1_READY", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hLINE> ", 5);
+    pty.clear();
+
+    assert!(!after.exists(), "second command on line ran after Ctrl-C");
+    pty.send(b"echo LINE_OK\r");
+    pty.expect("LINE_OK", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_ctrl_c_temp_redirection_and_process_substitution_cleanup() {
+    let mut pty = PtyShell::spawn("redir-psub", &["-p", "-i"], &[], None);
+    pty.setup_prompt("RP> ");
+    let redirected = pty.dir().join("redirected");
+    let psub_pid_file = pty.dir().join("psub.pid");
+    let after = pty.dir().join("after");
+
+    // Temporary redirection restored on Ctrl-C.
+    let cmd1 = format!(
+        "{{ /bin/sh -c 'echo REDIR_READY >&2; exec /bin/sleep 10' }} > '{}'\r",
+        redirected.display()
+    );
+    pty.send(cmd1.as_bytes());
+    pty.expect("\x1b[?2004lREDIR_READY", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hRP> ", 5);
+    pty.clear();
+
+    pty.send(b"echo STDOUT_RESTORED\r");
+    pty.expect("STDOUT_RESTORED", 5);
+    pty.expect("\x1b[?2004hRP> ", 5);
+    pty.clear();
+    let redir_contents = std::fs::read_to_string(&redirected).unwrap_or_default();
+    assert!(
+        !redir_contents.contains("STDOUT_RESTORED"),
+        "stdout remained redirected after Ctrl-C"
+    );
+
+    // Process substitution sleeper terminated and reaped on Ctrl-C.
+    let cmd2 = format!(
+        "cat <{{/bin/sh -c 'echo $$ > \"{}\"; echo PSUB_READY >&2; exec /bin/sleep 10'}}; echo ran > '{}'\r",
+        psub_pid_file.display(),
+        after.display()
+    );
+    pty.send(cmd2.as_bytes());
+    pty.expect("\x1b[?2004lPSUB_READY", 5);
+    let psub_pid = read_pid_file(&psub_pid_file, 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hRP> ", 5);
+    pty.clear();
+
+    assert!(!after.exists(), "command after process substitution ran");
+    wait_for_pid_gone(psub_pid, 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_explicit_fn_sigint_option_2_and_empty_ignore_transitions() {
+    let mut pty = PtyShell::spawn("sigint-trap", &["-p", "-i"], &[], None);
+    pty.setup_prompt("TRAP> ");
+    let after = pty.dir().join("after");
+
+    // 1. Trap in tight loop: prints CAUGHT_LOOP, breaks, runs AFTER_LOOP.
+    pty.send(
+        b"fn sigint { echo CAUGHT_LOOP; break }; echo L_GO; while (true) true; echo AFTER_LOOP\r",
+    );
+    pty.expect("\x1b[?2004lL_GO", 5);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pty.send(b"\x03");
+    let out1 = pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+    assert!(out1.contains("CAUGHT_LOOP"), "out1={out1:?}");
+    assert!(out1.contains("AFTER_LOOP"), "out1={out1:?}");
+
+    // 2. Trap with foreground external child (Option 2): runs ONCE and continues,
+    //    preserving failure status in `if`.
+    pty.send(
+        b"fn sigint { echo CAUGHT_FG }; fn f { if ({ /bin/sh -c 'echo FG_GO; exec /bin/sleep 10' }) echo WRONG_IF; echo AFTER_FG }; f\r",
+    );
+    pty.expect("\x1b[?2004lFG_GO", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    let out2 = pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+    assert_eq!(
+        out2.matches("CAUGHT_FG").count(),
+        1,
+        "fn sigint should fire exactly once: {out2:?}"
+    );
+    assert!(
+        !out2.contains("WRONG_IF"),
+        "trap flipped if status: {out2:?}"
+    );
+    assert!(out2.contains("AFTER_FG"), "out2={out2:?}");
+
+    // 3. Trap with byte pipeline (PipelineRelay + WCE deduplication): fires ONCE.
+    pty.send(
+        b"fn sigint { echo CAUGHT_PIPE }; true | /bin/sh -c 'echo PIPE_GO; exec /bin/sleep 10'; echo AFTER_PIPE\r",
+    );
+    pty.expect("\x1b[?2004lPIPE_GO", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    let out3 = pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+    assert_eq!(
+        out3.matches("CAUGHT_PIPE").count(),
+        1,
+        "fn sigint in pipeline should fire exactly once: {out3:?}"
+    );
+    assert!(out3.contains("AFTER_PIPE"), "out3={out3:?}");
+
+    // 4. Trap interrupting `wait`: prints CAUGHT_WAIT, continues, background job alive.
+    pty.send(b"fn sigint { echo CAUGHT_WAIT }; /bin/sleep 30 & wpid=$apid; echo W_GO; wait; echo AFTER_WAIT\r");
+    pty.expect("\x1b[?2004lW_GO", 5);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    pty.send(b"\x03");
+    let out4 = pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+    assert!(out4.contains("CAUGHT_WAIT"), "out4={out4:?}");
+    assert!(out4.contains("AFTER_WAIT"), "out4={out4:?}");
+    pty.send(b"/bin/kill -9 $wpid; wait $wpid\r");
+    pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+
+    // 5. Empty fn sigint {} installs SIG_IGN inherited by foreground child;
+    //    then deleting fn sigint restores default interactive unwind.
+    pty.send(b"fn sigint {}; /bin/sh -c 'echo IGN_GO; /bin/sleep 0.3; echo IGN_SURVIVED'\r");
+    pty.expect("\x1b[?2004lIGN_GO", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    let out5 = pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+    assert!(
+        out5.contains("IGN_SURVIVED"),
+        "foreground child must inherit SIG_IGN from empty fn sigint {{}}: {out5:?}"
+    );
+
+    let cmd6 = format!(
+        "fn sigint; echo DEL_GO; while (true) true; echo ran > '{}'\r",
+        after.display()
+    );
+    pty.send(cmd6.as_bytes());
+    pty.expect("\x1b[?2004lDEL_GO", 5);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hTRAP> ", 5);
+    pty.clear();
+    assert!(!after.exists(), "deleting fn sigint must restore unwind");
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_posix_sigquit_and_sigterm_interactive_defaults() {
+    let mut pty = PtyShell::spawn("posix-ign", &["-p", "-i"], &[], None);
+    pty.setup_prompt("POS> ");
+
+    // 1. Ctrl-\ (SIGQUIT) during shell loop does NOT kill interactive shell; Ctrl-C still unwinds.
+    pty.send(b"echo Q_LOOP; while (true) true\r");
+    pty.expect("\x1b[?2004lQ_LOOP", 5);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pty.send(b"\x1c");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hPOS> ", 5);
+    pty.clear();
+
+    // 2. Ctrl-\ (SIGQUIT) during foreground external child terminates child (SIG_DFL restored).
+    pty.send(b"/bin/sh -c 'echo Q_CHILD; exec /bin/sleep 10'\r");
+    pty.expect("\x1b[?2004lQ_CHILD", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x1c");
+    pty.expect("\x1b[?2004hPOS> ", 5);
+    pty.clear();
+
+    // 3. SIGTERM to interactive shell is ignored by default, overridden by fn sigterm,
+    //    while foreground child still gets SIG_DFL for SIGTERM.
+    assert_eq!(unsafe { libc::kill(pty.pid(), libc::SIGTERM) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    pty.send(b"echo TERM_IGNORED_OK\r");
+    pty.expect("TERM_IGNORED_OK", 5);
+    pty.expect("\x1b[?2004hPOS> ", 5);
+    pty.clear();
+
+    pty.send(b"fn sigterm { echo TERM_CAUGHT }; /bin/kill -TERM $pid\r");
+    pty.expect("TERM_CAUGHT", 5);
+    pty.expect("\x1b[?2004hPOS> ", 5);
+    pty.clear();
+
+    pty.send(b"fn sigterm; /bin/sh -c 'echo TERM_CHILD; exec /bin/sleep 10'\r");
+    pty.expect("\x1b[?2004lTERM_CHILD", 5);
+    let child_pgid = pty.wait_for_foreground_change(5);
+    assert_eq!(unsafe { libc::kill(-child_pgid, libc::SIGTERM) }, 0);
+    pty.expect("\x1b[?2004hPOS> ", 5);
+    pty.clear();
+
+    pty.send(b"echo POSIX_ALL_OK\r");
+    pty.expect("POSIX_ALL_OK", 5);
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn pty_non_interactive_script_still_dies_on_sigint() {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args(["-c", "echo NI_READY; while (true) true"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut buf = [0u8; 9];
+    stdout.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"NI_READY\n");
+
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+        0
+    );
+    let status = child.wait().unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGINT),
+        "non-interactive script must still terminate from SIGINT: {status:?}"
+    );
+}
+
+#[test]
+fn pty_terminal_modes_and_pgrp_reclaimed_after_interrupt() {
+    use std::os::fd::AsRawFd;
+
+    let mut pty = PtyShell::spawn("tty-modes", &["-p", "-i"], &[], None);
+    pty.setup_prompt("TTY> ");
+    let shell_pid = pty.pid();
+
+    pty.send(b"/bin/sh -c 'stty -echo -icanon; echo RAW_CHILD; exec /bin/sleep 10'\r");
+    pty.expect("\x1b[?2004lRAW_CHILD", 5);
+    pty.wait_for_foreground_change(5);
+    pty.send(b"\x03");
+    pty.expect("\x1b[?2004hTTY> ", 5);
+    pty.clear();
+
+    let fg = unsafe { libc::tcgetpgrp(pty.master.as_raw_fd()) };
+    assert_eq!(fg, shell_pid, "foreground pgrp was not reclaimed by shell");
+
+    // Verify cooked modes (icanon & echo) are restored for the next command.
+    pty.send(
+        b"/bin/sh -c 'stty -a | grep -Eq \"(^|[[:space:]])icanon([[:space:];]|$)\" && stty -a | grep -Eq \"(^|[[:space:]])echo([[:space:];]|$)\" && echo MODES_OK'\r",
+    );
+    pty.expect("MODES_OK", 5);
     assert!(pty.exit_cleanly().success());
 }

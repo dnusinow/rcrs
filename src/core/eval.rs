@@ -1129,6 +1129,7 @@ impl Shell {
         for (pid, descriptor) in self.substitutions.drain(resource_base..) {
             drop(descriptor);
             if interrupted {
+                let _ = crate::unix::kill_process_group(pid, libc::SIGKILL);
                 let _ = crate::unix::kill_process(pid, libc::SIGKILL);
                 crate::unix::reap_blocking(pid);
             } else {
@@ -2050,8 +2051,10 @@ impl Shell {
                 let mut child_end = Some(child_end);
                 let child = self.fork_eval(body, || {
                     drop(parent_end.take());
+                    let _ = crate::unix::set_process_group(0, 0);
                     crate::unix::install_fd(child_end.take().unwrap(), fd)
                 })?;
+                let _ = crate::unix::set_process_group(child, child);
                 let parent_end = parent_end.take().unwrap();
                 drop(child_end);
                 crate::unix::make_inheritable(parent_end.as_raw_fd())?;

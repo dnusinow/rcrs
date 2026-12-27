@@ -540,5 +540,9 @@ fn jobs_wait_wakes_immediately_on_interactive_sigint_leaving_background_job_aliv
     assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     assert!(jobs::peek_interactive_interrupt());
     assert!(jobs::take_interactive_interrupt());
-    assert_eq!(jobs.active_count(), 1, "background job must remain in table");
+    assert_eq!(
+        jobs.active_count(),
+        1,
+        "background job must remain in table"
+    );
 }

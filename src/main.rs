@@ -349,7 +349,12 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         } else {
             session.read(
                 &mut shell,
-                BufReader::with_capacity(1, ScriptStdin { interruptible: true }),
+                BufReader::with_capacity(
+                    1,
+                    ScriptStdin {
+                        interruptible: true,
+                    },
+                ),
             )
         };
         let status = result.map_err(|error| (1, error.to_string()))?;

@@ -220,8 +220,7 @@ impl Coordinator {
             Ordering::Relaxed,
         );
         PIPELINE_DEPTH.store(self.pipeline_refs, Ordering::Relaxed);
-        let sigint_trapped =
-            self.user_signals.get(&libc::SIGINT) == Some(&SignalAction::Trap);
+        let sigint_trapped = self.user_signals.get(&libc::SIGINT) == Some(&SignalAction::Trap);
         SIGINT_TRAPPED.store(sigint_trapped, Ordering::Relaxed);
         let mut ignored = 0usize;
         for (&sig, &action) in &self.user_signals {
