@@ -546,29 +546,14 @@ pub fn reserve_interrupt_descriptors(fds: &[RawFd], minimum: RawFd) -> io::Resul
     Ok(())
 }
 
-pub fn wait_for_interruptible_input(fd: RawFd) -> io::Result<()> {
-    if WAKE_READ.load(Ordering::Relaxed) >= 0 {
-        while !poll_interrupt_event(fd)? {}
-    } else if should_interrupt_wait() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
-}
-
-pub fn wait_for_interrupt_event() -> io::Result<()> {
-    if should_interrupt_wait() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    let _ = poll_interrupt_event(-1)?;
-    if should_interrupt_wait() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
-}
-
-fn poll_interrupt_event(input: RawFd) -> io::Result<bool> {
+fn poll_interrupt_event(input: RawFd, wake_on_traps: bool) -> io::Result<bool> {
+    let should_abort = || {
+        pipeline_interrupt().is_some()
+            || peek_interactive_interrupt()
+            || (wake_on_traps && has_pending_traps())
+    };
     let wakeup = WAKE_READ.load(Ordering::Relaxed);
-    if should_interrupt_wait() {
+    if should_abort() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     if wakeup < 0 {
@@ -589,7 +574,7 @@ fn poll_interrupt_event(input: RawFd) -> io::Result<bool> {
     let count = if input >= 0 { 2 } else { 1 };
     match sys(unsafe { libc::poll(fds.as_mut_ptr(), count, -1) }) {
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-            if should_interrupt_wait() {
+            if should_abort() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             return Ok(false);
@@ -602,10 +587,30 @@ fn poll_interrupt_event(input: RawFd) -> io::Result<bool> {
         let mut buffer = [0_u8; 128];
         while unsafe { libc::read(wakeup, buffer.as_mut_ptr().cast(), buffer.len()) } > 0 {}
     }
-    if should_interrupt_wait() {
+    if should_abort() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     Ok(input < 0 || fds[1].revents != 0)
+}
+
+pub fn wait_for_interruptible_input(fd: RawFd) -> io::Result<()> {
+    if WAKE_READ.load(Ordering::Relaxed) >= 0 {
+        while !poll_interrupt_event(fd, true)? {}
+    } else if should_interrupt_wait() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+pub fn wait_for_interrupt_event() -> io::Result<()> {
+    if should_interrupt_wait() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let _ = poll_interrupt_event(-1, true)?;
+    if should_interrupt_wait() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
 }
 
 pub(super) fn wait_pipeline_member(pid: i32) -> io::Result<Option<(i32, i32)>> {
@@ -615,7 +620,7 @@ pub(super) fn wait_pipeline_member(pid: i32) -> io::Result<Option<(i32, i32)>> {
     if let Some(status) = crate::unix::waitpid_once(pid, libc::WUNTRACED | libc::WNOHANG)? {
         return Ok(Some(status));
     }
-    let _ = poll_interrupt_event(-1)?;
+    let _ = poll_interrupt_event(-1, false)?;
     Ok(None)
 }
 

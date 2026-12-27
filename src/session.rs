@@ -404,6 +404,7 @@ impl Session {
                 status = hooks.context.status;
                 outcome
             };
+            shell.clear_interactive_interrupt();
             match outcome {
                 Outcome::Submitted(source) => {
                     // Navigation inside the editor may have changed directories.

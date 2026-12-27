@@ -517,7 +517,6 @@ impl Shell {
         self.in_child = true;
         self.directory_trail = None;
         self.children.clear();
-        self.signal_functions.clear();
         self.reset_subshell_data();
         jobs::reset_interrupt_in_child();
     }
@@ -1265,6 +1264,9 @@ impl Shell {
                     return self.data_assignment(name, value, body.as_deref());
                 }
                 let values = self.arguments(std::slice::from_ref(value))?;
+                if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                    return Ok(());
+                }
                 if self.dialect == Dialect::Rakitzis && name == b"status" {
                     // Classic Rakitzis computes $status from its process status list.
                     // An assignment cannot shadow that special binding.
@@ -1308,6 +1310,10 @@ impl Shell {
             }
             Command::Redirect(body, redirects) => {
                 let saved = self.redirect(redirects)?;
+                if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                    drop(saved);
+                    return Ok(());
+                }
                 let output = self.redirected_output(redirects, output);
                 let result = if self.redirect_runs_in_child(bind_result) {
                     self.eval_redirected_child(body, output.is_some())
@@ -1479,7 +1485,13 @@ impl Shell {
             }
             Command::Match(subject, patterns) => {
                 let values = self.arguments(std::slice::from_ref(subject))?;
+                if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                    return Ok(());
+                }
                 let patterns = self.word_fields(patterns)?;
+                if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                    return Ok(());
+                }
                 let matched = if values.is_empty() {
                     patterns.is_empty()
                         || patterns.iter().any(|pattern| {
@@ -1607,7 +1619,14 @@ impl Shell {
     ) -> Result<(), Error> {
         if self.structured_data() {
             let args = self.typed_arguments(words)?;
+            if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                return Ok(());
+            }
             let mut saved = self.redirect(redirects)?;
+            if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                drop(saved);
+                return Ok(());
+            }
             let output = self.redirected_output(redirects, output);
             if matches!(args.as_slice(), [Argument::Word(command)] if command == "exec") {
                 saved.commit();
@@ -1638,7 +1657,14 @@ impl Shell {
             return Ok(());
         }
         let args = self.arguments(words)?;
+        if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+            return Ok(());
+        }
         let mut saved = self.redirect(redirects)?;
+        if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+            drop(saved);
+            return Ok(());
+        }
         let result = if args.as_slice() == [b"exec"] {
             saved.commit();
             Ok(())
@@ -2182,6 +2208,9 @@ impl Shell {
                     } else {
                         let values =
                             self.arguments(std::slice::from_ref(word.as_ref().unwrap()))?;
+                        if self.check_interrupt() || !matches!(self.flow, Flow::Normal) {
+                            return Ok(saved);
+                        }
                         let path = match values.as_slice() {
                             [path] if kind != RedirectKind::HereString && path.contains(&0) => {
                                 return Err(Error::runtime("NUL in redirection pathname"));
@@ -2314,6 +2343,39 @@ impl Shell {
             }
         } else {
             self.trigger_interrupt(libc::SIGINT);
+        }
+    }
+
+    fn wait_children_interruptible(
+        &mut self,
+        mut children: process::Children,
+    ) -> Result<Vec<Outcome>, Error> {
+        if !self.interactive && !self.parent_pipeline_stage {
+            return Ok(children.wait()?);
+        }
+        let mut outcomes = Vec::new();
+        loop {
+            match children.wait_interruptible() {
+                Ok(mut more) => {
+                    outcomes.append(&mut more);
+                    return Ok(outcomes);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if self.check_interrupt() {
+                        drop(children);
+                        return Ok(Vec::new());
+                    }
+                    if self.has_pending_trap() {
+                        self.dispatch_signal_traps()?;
+                        if !matches!(self.flow, Flow::Normal) {
+                            drop(children);
+                            return Ok(Vec::new());
+                        }
+                        continue;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
     }
 
@@ -2675,8 +2737,11 @@ impl Shell {
                         .unwrap()
                         .finish_pipeline(pipeline, signal)?,
                 )
+            } else if signal == Some(libc::SIGINT) {
+                drop(children);
+                Vec::new()
             } else {
-                children.wait()?
+                self.wait_children_interruptible(children)?
             };
             if let Some(signal) = jobs::pipeline_interrupt().or(signal) {
                 self.trigger_interrupt(signal);
@@ -2699,8 +2764,22 @@ impl Shell {
                 self.update_status(job_outcomes(statuses.clone()));
                 self.handle_foreground_sigint(&statuses);
             } else {
-                let outcomes = children.wait()?;
-                self.update_status(outcomes);
+                let outcomes = self.wait_children_interruptible(children)?;
+                if !self.check_interrupt() && matches!(self.flow, Flow::Normal) {
+                    let saw_sigint = outcomes.iter().any(|outcome| {
+                        matches!(
+                            outcome,
+                            Outcome::Signal {
+                                signal: libc::SIGINT,
+                                ..
+                            }
+                        )
+                    });
+                    self.update_status(outcomes);
+                    if saw_sigint && (self.interactive || self.parent_pipeline_stage) {
+                        self.apply_interactive_sigint_outcome();
+                    }
+                }
             }
         }
         Ok(())

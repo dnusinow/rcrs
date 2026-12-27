@@ -838,7 +838,11 @@ impl Shell {
             }
             (vec![value_argument(self.require_result()?)], false)
         } else {
-            self.arguments_with_origin(std::slice::from_ref(value))?
+            let expanded = self.arguments_with_origin(std::slice::from_ref(value))?;
+            if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+                return Ok(None);
+            }
+            expanded
         };
         Ok(Some(expanded))
     }

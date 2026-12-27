@@ -1337,3 +1337,210 @@ fn pty_terminal_modes_and_pgrp_reclaimed_after_interrupt() {
     pty.expect("MODES_OK", 5);
     assert!(pty.exit_cleanly().success());
 }
+
+#[test]
+fn interrupted_command_substitution_does_not_overwrite_var_truncate_redirect_or_reset_status() {
+    if !run_isolated_test(
+        "interrupted_command_substitution_does_not_overwrite_var_truncate_redirect_or_reset_status",
+        "RCRS_ISOLATED_INT_SUB_SIDE_EFFECTS",
+    ) {
+        return;
+    }
+
+    let scratch = ScratchDir::new("sub-side-effects");
+    let redir_file = scratch.path().join("must-not-exist");
+    let mut shell = new_interactive_shell();
+    let parent = unsafe { libc::getpid() };
+
+    let poke_after_60ms = || {
+        let poker = unsafe { libc::fork() };
+        assert!(poker >= 0);
+        if poker == 0 {
+            unsafe {
+                libc::usleep(60_000);
+                libc::kill(parent, libc::SIGINT);
+                libc::_exit(0);
+            }
+        }
+        poker
+    };
+
+    // 1. Variable assignment must not overwrite `x=keep` with empty list.
+    shell.run(b"x=keep").unwrap();
+    let p1 = poke_after_60ms();
+    shell.run(b"x=`{/bin/sleep 3}").unwrap();
+    let mut st = 0;
+    unsafe { libc::waitpid(p1, &mut st, 0) };
+    assert_eq!(
+        shell.variable(b"x").unwrap(),
+        vec!["keep"],
+        "interrupted substitution must not wipe x"
+    );
+    assert_eq!(
+        shell.variable(b"status").unwrap(),
+        vec!["signal: interrupt"]
+    );
+
+    // 2. Simple command with redirection must not open/truncate redirect target or reset $status.
+    let p2 = poke_after_60ms();
+    let cmd = format!("echo `{{/bin/sleep 3}} > '{}'", redir_file.display());
+    shell.run(cmd.as_bytes()).unwrap();
+    unsafe { libc::waitpid(p2, &mut st, 0) };
+    assert!(
+        !redir_file.exists(),
+        "interrupted substitution must not create/truncate redirection target"
+    );
+    assert_eq!(
+        shell.variable(b"status").unwrap(),
+        vec!["signal: interrupt"]
+    );
+
+    // 3. Pattern match must not match empty list against `*` and overwrite $status to 0.
+    let p3 = poke_after_60ms();
+    shell.run(b"~ `{/bin/sleep 3} '*'").unwrap();
+    unsafe { libc::waitpid(p3, &mut st, 0) };
+    assert_eq!(
+        shell.variable(b"status").unwrap(),
+        vec!["signal: interrupt"]
+    );
+}
+
+#[test]
+fn pending_trap_during_pipeline_does_not_busy_spin() {
+    if !run_isolated_test(
+        "pending_trap_during_pipeline_does_not_busy_spin",
+        "RCRS_ISOLATED_INT_PIPE_SPIN",
+    ) {
+        return;
+    }
+
+    fn cpu_time_ms() -> u64 {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        assert_eq!(
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
+            0
+        );
+        let usage = unsafe { usage.assume_init() };
+        let user_ms =
+            (usage.ru_utime.tv_sec as u64) * 1000 + (usage.ru_utime.tv_usec as u64) / 1000;
+        let sys_ms = (usage.ru_stime.tv_sec as u64) * 1000 + (usage.ru_stime.tv_usec as u64) / 1000;
+        user_ms + sys_ms
+    }
+
+    let mut shell = new_interactive_shell();
+    // Run with Jobs active (even without controlling terminal, wait_pipeline_member is used).
+    shell.set_terminal(None).unwrap();
+    let parent = unsafe { libc::getpid() };
+    let poker = unsafe { libc::fork() };
+    assert!(poker >= 0);
+    if poker == 0 {
+        unsafe {
+            libc::usleep(50_000);
+            libc::kill(parent, libc::SIGUSR1);
+            libc::_exit(0);
+        }
+    }
+
+    let before_cpu = cpu_time_ms();
+    shell
+        .run(b"caught=(); fn sigusr1 { caught=yes }; true | /bin/sleep 0.35")
+        .unwrap();
+    let delta_cpu = cpu_time_ms().saturating_sub(before_cpu);
+    let mut st = 0;
+    unsafe { libc::waitpid(poker, &mut st, 0) };
+
+    assert_eq!(shell.variable(b"caught").unwrap(), vec!["yes"]);
+    assert!(
+        delta_cpu < 100,
+        "pipeline wait busy-spun while SIGUSR1 trap was pending: used {delta_cpu}ms CPU during 350ms sleep"
+    );
+}
+
+#[test]
+fn non_job_control_pipeline_unwinds_immediately_on_interactive_sigint() {
+    if !run_isolated_test(
+        "non_job_control_pipeline_unwinds_immediately_on_interactive_sigint",
+        "RCRS_ISOLATED_INT_NON_JC_PIPE",
+    ) {
+        return;
+    }
+
+    let mut shell = new_interactive_shell(); // self.jobs is None
+    let parent = unsafe { libc::getpid() };
+    let poker = unsafe { libc::fork() };
+    assert!(poker >= 0);
+    if poker == 0 {
+        unsafe {
+            libc::usleep(60_000);
+            libc::kill(parent, libc::SIGINT);
+            libc::_exit(0);
+        }
+    }
+
+    let start = std::time::Instant::now();
+    shell.run(b"/bin/sleep 3 | /bin/cat; after=yes").unwrap();
+    let elapsed = start.elapsed();
+    let mut st = 0;
+    unsafe { libc::waitpid(poker, &mut st, 0) };
+
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "non-job-control interactive pipeline blocked instead of unwinding: {elapsed:?}"
+    );
+    assert!(shell.variable(b"after").unwrap_or_default().is_empty());
+    assert_eq!(
+        shell.variable(b"status").unwrap(),
+        vec!["signal: interrupt"]
+    );
+}
+
+#[test]
+fn idle_external_sigint_does_not_abort_prompt_hook_after_editor_interrupt() {
+    let mut pty = PtyShell::spawn(
+        "idle-hook",
+        &["--dialect=rakitzis", "--rc-compat", "-p", "-i"],
+        &[],
+        None,
+    );
+    pty.expect("\x1b[?2004h", 10);
+    pty.clear();
+    pty.send(b"prompt=('HK> ' ''); fn prompt { echo HOOK_RAN }\r");
+    pty.expect("HOOK_RAN", 5);
+    pty.expect("\x1b[?2004hHK> ", 5);
+    pty.clear();
+
+    // Send an external SIGINT while idle in Editor::read, then cancel draft with Ctrl-C
+    // (Outcome::Interrupted bypasses Session::evaluate). The next iteration's prompt hook must run.
+    assert_eq!(unsafe { libc::kill(pty.pid(), libc::SIGINT) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    pty.send(b"\x03");
+    let out = pty.expect("\x1b[?2004hHK> ", 5);
+    assert!(
+        out.contains("HOOK_RAN"),
+        "stale idle SIGINT aborted prompt hook after Outcome::Interrupted: {out:?}"
+    );
+    assert!(pty.exit_cleanly().success());
+}
+
+#[test]
+fn compat_subshell_does_not_export_signal_functions_to_external_children() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        .args([
+            "--dialect=rakitzis",
+            "--rc-compat",
+            "-c",
+            "fn sigint { echo hi }; @{ /usr/bin/env }",
+        ])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("fn_sigint"),
+        "subshell must not export signal handler fn_sigint: {stdout}"
+    );
+}
