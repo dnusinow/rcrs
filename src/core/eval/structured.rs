@@ -452,7 +452,14 @@ impl Shell {
             ));
         };
         let function = self.structured.as_ref().unwrap().function(*id)?;
-        self.set_signal_handler(&name, crate::jobs::SignalAction::Trap)?;
+        let action = if function.builtin.is_none()
+            && matches!(&function.body, Command::List(commands) if commands.is_empty())
+        {
+            crate::jobs::SignalAction::Ignore
+        } else {
+            crate::jobs::SignalAction::Trap
+        };
+        self.set_signal_handler(&name, action)?;
         self.invalid_functions.remove(&name);
         if let Some(builtin) = &function.builtin {
             self.define_library_callable(name, builtin.clone());
@@ -637,10 +644,21 @@ impl Shell {
     }
 
     fn callback(&mut self, id: u64, args: Vec<Value>) -> Result<Value, Error> {
+        if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+            return Err(Error::failed_command());
+        }
+        self.dispatch_signal_traps()?;
+        if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+            return Err(Error::failed_command());
+        }
         self.callback_depth += 1;
         let result = self.call_value(id, None, args.into_iter().map(Argument::Value).collect());
         self.callback_depth -= 1;
         result?;
+        self.dispatch_signal_traps()?;
+        if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+            return Err(Error::failed_command());
+        }
         self.require_result()
     }
 
@@ -1197,6 +1215,7 @@ impl Shell {
                     error.message = format!("{preview}: {}", error.message);
                     error
                 })?;
+            self.dispatch_signal_traps()?;
         }
         Ok(())
     }
@@ -1219,6 +1238,9 @@ impl Shell {
         let mut incoming = None;
         let last = commands.len() - 1;
         for (index, stage) in commands.into_iter().enumerate() {
+            if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+                break;
+            }
             self.take_data_result();
             self.last_runtime_error = None;
             self.last_substitution_failure = None;
@@ -1231,6 +1253,9 @@ impl Shell {
                 super::RestoreFds(Vec::new())
             };
             let mut arguments = self.typed_arguments(words)?;
+            if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+                break;
+            }
             if arguments.is_empty() {
                 return Err(Error::runtime("data pipe stage has no command"));
             }
@@ -1251,7 +1276,8 @@ impl Shell {
                 self.finish_runtime_failure(result)?;
             }
             self.errexit();
-            if !matches!(self.flow, super::Flow::Normal) {
+            self.dispatch_signal_traps()?;
+            if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
                 break;
             }
             if index != last {
@@ -1338,19 +1364,44 @@ impl Shell {
                 self.set_status(0);
             }
             _ if operations::is_operation(command) => {
+                if command == b"read" {
+                    match read_document_interruptible(args) {
+                        Ok(value) => {
+                            self.set_data_result(value);
+                            self.set_status(0);
+                        }
+                        Err(ReadError::Interrupted) => {
+                            if self.handle_read_interrupt()? {
+                                return Ok(true);
+                            }
+                            return Err(Error::runtime("read interrupted"));
+                        }
+                        Err(ReadError::Message(message)) => {
+                            return Err(Error::runtime(message));
+                        }
+                    }
+                    return Ok(true);
+                }
                 let mut callback_error = None;
-                let result = if command == b"read" {
-                    read_document(args)
-                } else {
-                    let values = arguments_to_values(args);
-                    operations::operate(command, values, |id, args| {
-                        self.callback(id, args).map_err(|error| {
+                let mut unwound = false;
+                let values = arguments_to_values(args);
+                let result = operations::operate(command, values, |id, args| {
+                    match self.callback(id, args) {
+                        Ok(value) => Ok(value),
+                        Err(error) => {
+                            if self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+                                unwound = true;
+                                return Err(String::new());
+                            }
                             let message = error.to_string();
                             callback_error = Some(error);
-                            message
-                        })
-                    })
-                };
+                            Err(message)
+                        }
+                    }
+                });
+                if unwound || self.check_interrupt() || !matches!(self.flow, super::Flow::Normal) {
+                    return Ok(true);
+                }
                 if let Some(error) = callback_error {
                     return Err(error);
                 }
@@ -1401,19 +1452,24 @@ fn arguments_to_values(args: &[Argument]) -> Vec<Value> {
     args.iter().map(Argument::to_value).collect()
 }
 
-fn read_document(args: &[Argument]) -> Result<Value, String> {
+enum ReadError {
+    Interrupted,
+    Message(String),
+}
+
+fn read_document_interruptible(args: &[Argument]) -> Result<Value, ReadError> {
     use std::os::fd::AsRawFd;
 
     let [format, path] = args else {
-        return Err("invalid arguments to read".into());
+        return Err(ReadError::Message("invalid arguments to read".into()));
     };
     let format_value = format.to_value();
-    let format = operations::string(&format_value)?;
+    let format = operations::string(&format_value).map_err(ReadError::Message)?;
     let path_value = path.to_value();
-    let path_bytes = operations::string_bytes(&path_value)?;
+    let path_bytes = operations::string_bytes(&path_value).map_err(ReadError::Message)?;
     let path = std::path::Path::new(OsStr::from_bytes(path_bytes));
     let mut input = Vec::new();
-    if path_bytes == b"-" {
+    let read_result = if path_bytes == b"-" {
         crate::core::process::read_pipeline_input(
             io::stdin(),
             libc::STDIN_FILENO,
@@ -1430,10 +1486,23 @@ fn read_document(args: &[Argument]) -> Result<Value, String> {
                 crate::data::MAX_INPUT_BYTES + 1,
             )
         })
+    };
+    if let Err(error) = read_result {
+        if error.kind() == io::ErrorKind::Interrupted {
+            return Err(ReadError::Interrupted);
+        }
+        return Err(ReadError::Message(format!("{}: {error}", path.display())));
     }
-    .map_err(|error| format!("{}: {error}", path.display()))?;
     crate::data::parse_document(format, &input)
-        .map_err(|error| format!("{}: {error}", path.display()))
+        .map_err(|error| ReadError::Message(format!("{}: {error}", path.display())))
+}
+
+#[cfg(test)]
+fn read_document(args: &[Argument]) -> Result<Value, String> {
+    read_document_interruptible(args).map_err(|error| match error {
+        ReadError::Interrupted => "read interrupted".into(),
+        ReadError::Message(message) => message,
+    })
 }
 
 // Conventional function environment entries are parsed by a legacy rc reader.

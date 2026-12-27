@@ -195,3 +195,208 @@ fn fn_sigint_empty_ignores_in_child_and_transitions_cleanly() {
 
 #[allow(dead_code)]
 fn _keep_io_import(_: io::Result<()>) {}
+
+#[test]
+fn structured_callback_unwinds_cleanly_on_interrupt_without_missing_result_error() {
+    if !run_isolated_test(
+        "structured_callback_unwinds_cleanly_on_interrupt_without_missing_result_error",
+        "RCRS_ISOLATED_INT_CALLBACK",
+    ) {
+        return;
+    }
+
+    // Redirect stderr to a pipe so we can verify no spurious diagnostic is printed.
+    let (err_r, err_w) = rcrs::unix::pipe_cloexec().unwrap();
+    let saved_stderr = rcrs::unix::dup_above_cloexec(libc::STDERR_FILENO, 10)
+        .unwrap()
+        .unwrap();
+    rcrs::unix::replace_fd(std::os::fd::AsRawFd::as_raw_fd(&err_w), libc::STDERR_FILENO).unwrap();
+    drop(err_w);
+
+    let mut shell = new_interactive_shell();
+    let parent = unsafe { libc::getpid() };
+    let poker = unsafe { libc::fork() };
+    assert!(poker >= 0);
+    if poker == 0 {
+        unsafe {
+            libc::usleep(60_000);
+            libc::kill(parent, libc::SIGINT);
+            libc::_exit(0);
+        }
+    }
+
+    let result = shell.run(b":map lam{ /bin/sleep 10; yield $1 } {{1, 2, 3}}; after=yes");
+    let mut st = 0;
+    unsafe { libc::waitpid(poker, &mut st, 0) };
+
+    rcrs::unix::replace_fd(
+        std::os::fd::AsRawFd::as_raw_fd(&saved_stderr),
+        libc::STDERR_FILENO,
+    )
+    .unwrap();
+    drop(saved_stderr);
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut std::fs::File::from(err_r), &mut stderr).unwrap();
+
+    result.unwrap();
+    assert!(
+        !stderr.contains("command produced no structured result"),
+        "unexpected stderr diagnostic on interrupted callback: {stderr:?}"
+    );
+    assert!(stderr.is_empty(), "expected empty stderr, got: {stderr:?}");
+    assert!(shell.variable(b"after").unwrap_or_default().is_empty());
+    assert_eq!(
+        shell.variable(b"status").unwrap(),
+        vec!["signal: interrupt"]
+    );
+
+    // Also verify a trap calling `exit 7` inside `:map` unwinds cleanly with
+    // status 7 and without printing `command produced no structured result`.
+    let (err_r2, err_w2) = rcrs::unix::pipe_cloexec().unwrap();
+    let saved_stderr2 = rcrs::unix::dup_above_cloexec(libc::STDERR_FILENO, 10)
+        .unwrap()
+        .unwrap();
+    rcrs::unix::replace_fd(
+        std::os::fd::AsRawFd::as_raw_fd(&err_w2),
+        libc::STDERR_FILENO,
+    )
+    .unwrap();
+    drop(err_w2);
+
+    let poker2 = unsafe { libc::fork() };
+    assert!(poker2 >= 0);
+    if poker2 == 0 {
+        unsafe {
+            libc::usleep(60_000);
+            libc::kill(parent, libc::SIGINT);
+            libc::_exit(0);
+        }
+    }
+    let exit_code = shell
+        .run(b"fn sigint { exit 0 }; :map lam{ /bin/sleep 10; yield $1 } {{1, 2, 3}}; after2=yes")
+        .unwrap();
+    unsafe { libc::waitpid(poker2, &mut st, 0) };
+
+    rcrs::unix::replace_fd(
+        std::os::fd::AsRawFd::as_raw_fd(&saved_stderr2),
+        libc::STDERR_FILENO,
+    )
+    .unwrap();
+    drop(saved_stderr2);
+    let mut stderr2 = String::new();
+    std::io::Read::read_to_string(&mut std::fs::File::from(err_r2), &mut stderr2).unwrap();
+
+    assert!(
+        stderr2.is_empty(),
+        "expected empty stderr on trap exit inside :map, got: {stderr2:?}"
+    );
+    assert!(shell.exited());
+    assert_eq!(exit_code, 0);
+    assert!(shell.variable(b"after2").unwrap_or_default().is_empty());
+}
+
+#[test]
+fn read_builtin_unwinds_on_sigint_and_aborts_cleanly_on_user_trap() {
+    if !run_isolated_test(
+        "read_builtin_unwinds_on_sigint_and_aborts_cleanly_on_user_trap",
+        "RCRS_ISOLATED_INT_READ",
+    ) {
+        return;
+    }
+
+    use std::os::fd::AsRawFd;
+
+    let (in_r, _in_w) = rcrs::unix::pipe_cloexec().unwrap();
+    let (err_r, err_w) = rcrs::unix::pipe_cloexec().unwrap();
+    let saved_stdin = rcrs::unix::dup_above_cloexec(libc::STDIN_FILENO, 10)
+        .unwrap()
+        .unwrap();
+    let saved_stderr = rcrs::unix::dup_above_cloexec(libc::STDERR_FILENO, 11)
+        .unwrap()
+        .unwrap();
+    rcrs::unix::replace_fd(in_r.as_raw_fd(), libc::STDIN_FILENO).unwrap();
+    rcrs::unix::replace_fd(err_w.as_raw_fd(), libc::STDERR_FILENO).unwrap();
+    drop(in_r);
+    drop(err_w);
+
+    let mut shell = new_interactive_shell();
+    let parent = unsafe { libc::getpid() };
+
+    // Subcase A: untrapped interactive SIGINT unwinds :read silently.
+    let poker1 = unsafe { libc::fork() };
+    assert!(poker1 >= 0);
+    if poker1 == 0 {
+        unsafe {
+            libc::usleep(60_000);
+            libc::kill(parent, libc::SIGINT);
+            libc::_exit(0);
+        }
+    }
+    shell.run(b":read json -; after_a=yes").unwrap();
+    let mut st = 0;
+    unsafe { libc::waitpid(poker1, &mut st, 0) };
+    assert!(shell.variable(b"after_a").unwrap_or_default().is_empty());
+    assert_eq!(
+        shell.variable(b"status").unwrap(),
+        vec!["signal: interrupt"]
+    );
+
+    // Subcase B: user fn sigint wakes :read, runs trap, preserves SIGINT status,
+    // aborts :read cleanly without diagnostic, and continues to after_b.
+    let poker2 = unsafe { libc::fork() };
+    assert!(poker2 >= 0);
+    if poker2 == 0 {
+        unsafe {
+            libc::usleep(60_000);
+            libc::kill(parent, libc::SIGINT);
+            libc::_exit(0);
+        }
+    }
+    shell
+        .run(b"caught=(); read_st=(); fn sigint { caught=yes }; :read json -; read_st=$status; after_b=yes")
+        .unwrap();
+    unsafe { libc::waitpid(poker2, &mut st, 0) };
+
+    rcrs::unix::replace_fd(saved_stdin.as_raw_fd(), libc::STDIN_FILENO).unwrap();
+    rcrs::unix::replace_fd(saved_stderr.as_raw_fd(), libc::STDERR_FILENO).unwrap();
+    drop(saved_stdin);
+    drop(saved_stderr);
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut std::fs::File::from(err_r), &mut stderr).unwrap();
+
+    assert!(
+        stderr.is_empty(),
+        "expected no error diagnostic from interrupted :read, got: {stderr:?}"
+    );
+    assert_eq!(shell.variable(b"caught").unwrap(), vec!["yes"]);
+    assert_eq!(
+        shell.variable(b"read_st").unwrap(),
+        vec!["signal: interrupt"]
+    );
+    assert_eq!(shell.variable(b"after_b").unwrap(), vec!["yes"]);
+}
+
+#[test]
+fn name_callable_distinguishes_empty_lambda_from_builtin_ref() {
+    if !run_isolated_test(
+        "name_callable_distinguishes_empty_lambda_from_builtin_ref",
+        "RCRS_ISOLATED_INT_NAME_CALLABLE",
+    ) {
+        return;
+    }
+
+    let mut shell = new_interactive_shell();
+    shell.run(b"fn sigint=lam{}").unwrap();
+    assert!(
+        rcrs::jobs::is_user_ignored(libc::SIGINT),
+        "empty lambda assigned to sigint must install SIG_IGN"
+    );
+    assert!(!rcrs::jobs::is_sigint_trapped());
+
+    shell.run(b"fn sigint={:ref :keys}").unwrap();
+    assert!(
+        !rcrs::jobs::is_user_ignored(libc::SIGINT),
+        "builtin ref assigned to sigint must not be misclassified as empty SIG_IGN"
+    );
+    assert!(rcrs::jobs::is_sigint_trapped());
+}
