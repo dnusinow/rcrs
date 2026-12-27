@@ -47,6 +47,7 @@ editor_actions! {
     HistoryPrevious, "history-previous", "Move to an older command.";
     HistoryNext, "history-next", "Move to a newer command.";
     HistorySearch, "history-search", "Open incremental history search.";
+    HistoryFzf, "history-fzf", "Search history with fzf and load the selected command.";
     HistoryAccept, "history-accept", "Insert the selected command from history.";
     ReplayNextHistory, "replay-next-history", "Submit the draft and load the next command from the recall snapshot.";
     InsertLastWord, "insert-last-word", "Insert the last history argument. Repeat to use an older entry.";

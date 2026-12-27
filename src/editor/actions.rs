@@ -178,6 +178,7 @@ pub(super) enum ActionEffect {
     Submit,
     ReplayNext,
     EditBuffer,
+    HistoryFzf,
     HelpAtCursor,
     BrowseHelp,
     Preferences,
@@ -234,6 +235,7 @@ pub(super) fn apply_editor_action(
         }
         DirectoryBack | DirectoryForward if state.mode == Mode::ViNormal => {}
         DirectoryBack => state.cursor = state.word_back(),
+        HistoryFzf => return ActionEffect::HistoryFzf,
         EditBuffer => return ActionEffect::EditBuffer,
         HelpAtCursor => return ActionEffect::HelpAtCursor,
         BrowseHelp => return ActionEffect::BrowseHelp,

@@ -346,6 +346,19 @@ options. Run `complete option-prefix mixed` or put it in your rcrs config to
 show both after a single dash. `complete option-prefix strict` restores the
 default.
 
+### Fuzzy history search
+
+Run this in an interactive rcrs session or add it to your rcrs startup file
+to bind Ctrl-R to fzf. Use a version of fzf that supports `--accept-nth`.
+
+```rc
+bind emacs ctrl-r editor history-fzf
+```
+
+Ctrl-R searches rcrs history, starting with the text before the cursor. Enter
+loads the selected command for editing. Escape keeps the draft. Inside fzf,
+Ctrl-R toggles sorting. For vi mode, use the `vi-insert` and `vi-normal` maps.
+
 ### Programmable menus
 
 From a checkout, source `examples/menus/ribbon.rc` in an interactive session.

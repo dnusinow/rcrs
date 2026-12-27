@@ -4,6 +4,7 @@ pub(crate) mod commands;
 mod completion_host;
 mod completion_worker;
 mod help_host;
+mod history_fzf;
 mod keymap;
 mod menu_host;
 mod picker;
@@ -790,6 +791,11 @@ impl SessionHooks for EditSession<'_> {
                 Keymap::Emacs
             },
         )
+    }
+
+    fn history_fzf(&mut self, query: &str) -> io::Result<Option<String>> {
+        let entries = self.history();
+        history_fzf::choose(self.shell, entries, query)
     }
 
     fn edit_buffer(&mut self, source: &str, cursor: usize) -> io::Result<Option<String>> {

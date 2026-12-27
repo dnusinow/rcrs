@@ -951,6 +951,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                 None
             }
             ActionEffect::EditBuffer
+            | ActionEffect::HistoryFzf
             | ActionEffect::HelpAtCursor
             | ActionEffect::BrowseHelp
             | ActionEffect::Preferences => {
@@ -960,6 +961,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                     output,
                     |_| true,
                     |hooks| match action {
+                        EditorAction::HistoryFzf => hooks.history_fzf(&source[..cursor]),
                         EditorAction::EditBuffer => hooks.edit_buffer(&source, cursor),
                         EditorAction::HelpAtCursor => {
                             hooks.help_at_cursor(&source, cursor).map(|()| None)
@@ -987,6 +989,9 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                         self.state.replace(0..self.state.text.len(), &revised);
                         self.search = None;
                         self.menu = None;
+                    }
+                    Ok(Some(_)) if action == EditorAction::HistoryFzf => {
+                        self.state.cursor = self.state.text.len();
                     }
                     Ok(_) => {}
                     Err(error) => writeln!(
