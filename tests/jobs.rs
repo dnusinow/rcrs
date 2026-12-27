@@ -335,3 +335,210 @@ fn exit_warns_for_a_child_that_stopped_since_last_poll() {
     );
     assert!(second_exit, "the second exit should confirm");
 }
+
+fn run_isolated_jobs_test(name: &str, env_var: &str) -> bool {
+    if std::env::var_os(env_var).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .env(env_var, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "isolated test {name} failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    false
+}
+
+#[test]
+fn interrupt_coordinator_nests_pipeline_scope_and_signal_transitions_without_clobbering() {
+    if !run_isolated_jobs_test(
+        "interrupt_coordinator_nests_pipeline_scope_and_signal_transitions_without_clobbering",
+        "RCRS_ISOLATED_JOBS_COORDINATOR",
+    ) {
+        return;
+    }
+
+    let _interactive = jobs::InteractiveGuard::install(true).unwrap();
+
+    // Default interactive SIGINT sets interactive interrupt without killing process.
+    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+    assert!(jobs::take_interactive_interrupt());
+    assert!(!jobs::take_interactive_interrupt());
+
+    // Interactive defaults ignore SIGQUIT and SIGTERM.
+    assert_eq!(unsafe { libc::raise(libc::SIGQUIT) }, 0);
+    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+
+    // Nesting and dropping PipelineScope must not clobber the outer interactive SIGINT handler.
+    {
+        let _pipeline = jobs::PipelineScope::install().unwrap();
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert_eq!(jobs::pipeline_interrupt(), Some(libc::SIGINT));
+        assert!(jobs::take_interactive_interrupt());
+    }
+    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+    assert!(jobs::take_interactive_interrupt());
+
+    // Direct transition: Ignore -> Trap -> Default without deleting first.
+    jobs::set_user_signal(libc::SIGINT, jobs::SignalAction::Ignore).unwrap();
+    assert!(jobs::is_user_ignored(libc::SIGINT));
+    assert!(!jobs::is_sigint_trapped());
+    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+    assert!(!jobs::take_interactive_interrupt());
+    assert_eq!(jobs::take_pending_traps(), 0);
+
+    jobs::set_user_signal(libc::SIGINT, jobs::SignalAction::Trap).unwrap();
+    assert!(!jobs::is_user_ignored(libc::SIGINT));
+    assert!(jobs::is_sigint_trapped());
+    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+    assert!(!jobs::take_interactive_interrupt());
+    assert_eq!(jobs::take_pending_traps(), 1usize << libc::SIGINT);
+
+    jobs::set_user_signal(libc::SIGINT, jobs::SignalAction::Default).unwrap();
+    assert!(!jobs::is_user_ignored(libc::SIGINT));
+    assert!(!jobs::is_sigint_trapped());
+    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+    assert!(jobs::take_interactive_interrupt());
+}
+
+#[test]
+fn launch_in_child_preserves_user_ignored_signals_and_resets_interactive_defaults() {
+    if !run_isolated_jobs_test(
+        "launch_in_child_preserves_user_ignored_signals_and_resets_interactive_defaults",
+        "RCRS_ISOLATED_JOBS_LAUNCH_SIGNALS",
+    ) {
+        return;
+    }
+
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+
+    let mut master = -1;
+    let pid = unsafe {
+        libc::forkpty(
+            &mut master,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(pid >= 0, "{}", io::Error::last_os_error());
+    if pid == 0 {
+        let code = (|| -> io::Result<i32> {
+            let controller = Jobs::new(Some(0))?;
+            let _interactive = jobs::InteractiveGuard::install(controller.has_terminal())?;
+            jobs::set_user_signal(libc::SIGINT, jobs::SignalAction::Ignore)?;
+            let mut launch = controller.prepare_launch()?;
+            let child = unsafe { libc::fork() };
+            if child < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if child == 0 {
+                if launch.in_child().is_err() {
+                    unsafe { libc::_exit(125) };
+                }
+                let is_handler = |sig: i32, expected: libc::sighandler_t| -> bool {
+                    let mut action = std::mem::MaybeUninit::uninit();
+                    let rc = unsafe { libc::sigaction(sig, std::ptr::null(), action.as_mut_ptr()) };
+                    rc == 0 && unsafe { action.assume_init() }.sa_sigaction == expected
+                };
+                let ok = is_handler(libc::SIGINT, libc::SIG_IGN)
+                    && is_handler(libc::SIGQUIT, libc::SIG_DFL)
+                    && is_handler(libc::SIGTERM, libc::SIG_DFL)
+                    && is_handler(libc::SIGTSTP, libc::SIG_DFL)
+                    && is_handler(libc::SIGTTIN, libc::SIG_DFL)
+                    && is_handler(libc::SIGTTOU, libc::SIG_DFL);
+                unsafe { libc::_exit(if ok { 0 } else { 42 }) };
+            }
+            launch.add_child(child)?;
+            let mut controller = controller;
+            match controller.start(launch, "check-signals".into(), false)? {
+                Started::Foreground(outcomes) if outcomes == [WaitOutcome::Exited(0)] => Ok(0),
+                other => {
+                    let msg = format!("unexpected outcomes: {other:?}\n");
+                    unsafe { libc::write(1, msg.as_ptr().cast(), msg.len()) };
+                    Ok(1)
+                }
+            }
+        })()
+        .unwrap_or(2);
+        unsafe { libc::_exit(code) };
+    }
+
+    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    let mut output = Vec::new();
+    let _ = master.read_to_end(&mut output);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "status={status}, output={}",
+        String::from_utf8_lossy(&output)
+    );
+}
+
+#[test]
+fn jobs_wait_wakes_immediately_on_interactive_sigint_leaving_background_job_alive() {
+    if !run_isolated_jobs_test(
+        "jobs_wait_wakes_immediately_on_interactive_sigint_leaving_background_job_alive",
+        "RCRS_ISOLATED_JOBS_WAIT_SIGINT",
+    ) {
+        return;
+    }
+
+    let _interactive = jobs::InteractiveGuard::install(false).unwrap();
+    let mut jobs = Jobs::new(None).unwrap();
+    let mut launch = jobs.prepare_launch().unwrap();
+    let sleeper = unsafe { libc::fork() };
+    assert!(sleeper >= 0);
+    if sleeper == 0 {
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+            loop {
+                libc::pause();
+            }
+        }
+    }
+    launch.add_child(sleeper).unwrap();
+    jobs.start(launch, "sleeper".into(), true).unwrap();
+
+    // Fork a tiny helper to deliver SIGINT to this process after 50ms.
+    let parent = unsafe { libc::getpid() };
+    let poker = unsafe { libc::fork() };
+    assert!(poker >= 0);
+    if poker == 0 {
+        unsafe {
+            libc::usleep(50_000);
+            libc::kill(parent, libc::SIGINT);
+            libc::_exit(0);
+        }
+    }
+
+    let start = std::time::Instant::now();
+    let result = jobs.wait(None);
+    let elapsed = start.elapsed();
+
+    // Clean up both helper and background sleeper before asserting.
+    let mut st = 0;
+    unsafe {
+        libc::waitpid(poker, &mut st, 0);
+        libc::kill(sleeper, libc::SIGKILL);
+        libc::waitpid(sleeper, &mut st, 0);
+    }
+
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "wait took too long: {elapsed:?}"
+    );
+    let err = result.expect_err("wait should return Interrupted");
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert!(jobs::peek_interactive_interrupt());
+    assert!(jobs::take_interactive_interrupt());
+    assert_eq!(jobs.active_count(), 1, "background job must remain in table");
+}

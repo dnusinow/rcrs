@@ -1,9 +1,37 @@
 //! Track children and transfer the controlling terminal between foreground jobs.
+mod interrupt;
+
+pub use interrupt::{
+    InteractiveGuard, PipelineScope, SignalAction, WaitScope, clear_interactive_interrupt,
+    has_pending_traps, is_sigint_trapped, is_user_ignored, peek_interactive_interrupt,
+    peek_pending_trap, pipeline_interrupt, queue_trap_signal, reserve_interrupt_descriptors,
+    reset_interrupt_in_child, restore_user_signals, set_user_signal, should_interrupt_wait,
+    take_interactive_interrupt, take_pending_traps, wait_for_interrupt_event,
+    wait_for_interruptible_input,
+};
+
+// Temporary shims removed in Task 2 once `src/core` switches to the unified API.
+pub struct PipelineInterrupt(#[allow(dead_code)] PipelineScope);
+
+impl PipelineInterrupt {
+    pub fn install(_trap_int: bool) -> io::Result<Self> {
+        PipelineScope::install().map(Self)
+    }
+}
+
+pub fn wait_for_pipeline_input(fd: RawFd) -> io::Result<()> {
+    wait_for_interruptible_input(fd)
+}
+
+pub fn reset_pipeline_interrupt_in_child() {
+    reset_interrupt_in_child();
+}
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -163,6 +191,41 @@ impl Job {
         }
         Ok(())
     }
+
+    fn wait_until_stopped_or_done_interruptible(&mut self) -> io::Result<()> {
+        let _wait = WaitScope::install()?;
+        while self.state() == State::Running {
+            let target = self.pgid.map_or_else(
+                || {
+                    self.members
+                        .iter()
+                        .find(|member| member.outcome.is_none())
+                        .unwrap()
+                        .pid
+                },
+                |pgid| -pgid,
+            );
+            let event = crate::unix::waitpid_once(
+                target,
+                libc::WUNTRACED | libc::WCONTINUED | libc::WNOHANG,
+            );
+            match event {
+                Ok(Some(event)) => {
+                    self.dispatch_event(Some(event));
+                }
+                Ok(None) => {
+                    interrupt::wait_for_interrupt_event()?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if interrupt::should_interrupt_wait() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A launch owns its forked children until it is published in the job table.
@@ -174,6 +237,7 @@ pub struct Launch {
     members: Vec<Member>,
     gate_read: Option<OwnedFd>,
     gate_write: Option<OwnedFd>,
+    preserve_ignore: usize,
 }
 
 impl Launch {
@@ -188,11 +252,17 @@ impl Launch {
         for signal in [
             libc::SIGINT,
             libc::SIGQUIT,
+            libc::SIGTERM,
             libc::SIGTSTP,
             libc::SIGTTIN,
             libc::SIGTTOU,
             libc::SIGPIPE,
         ] {
+            if signal != libc::SIGPIPE
+                && (self.preserve_ignore & interrupt::signal_bit(signal)) != 0
+            {
+                continue;
+            }
             if unsafe { libc::signal(signal, libc::SIG_DFL) } == libc::SIG_ERR {
                 return Err(io::Error::last_os_error());
             }
@@ -380,6 +450,7 @@ impl Jobs {
             members: Vec::new(),
             gate_read,
             gate_write,
+            preserve_ignore: interrupt::child_preserve_ignore_mask(),
         })
     }
 
@@ -432,12 +503,16 @@ impl Jobs {
                     let _ = job.signal(libc::SIGSTOP);
                     stopping = true;
                 }
+                _ if peek_interactive_interrupt() => {
+                    pipeline.terminate();
+                    return Ok(Vec::new());
+                }
                 _ => {}
             }
             let event = if stopping {
                 crate::unix::waitpid_retry(member.pid, libc::WUNTRACED)
             } else {
-                wait_pipeline_member(member.pid)
+                interrupt::wait_pipeline_member(member.pid)
             };
             match event {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -628,7 +703,7 @@ impl Jobs {
         let mut outcomes = Vec::new();
         for id in ids {
             let job = self.jobs.get_mut(&id).unwrap();
-            job.wait_until_stopped_or_done()?;
+            job.wait_until_stopped_or_done_interruptible()?;
             outcomes.extend(job.outcomes());
             if job.state() == State::Done {
                 self.jobs.remove(&id);
@@ -699,10 +774,10 @@ impl ForegroundPipeline {
                 }
                 return Ok(Some(outcome));
             }
-            if pipeline_interrupt().is_some() {
+            if pipeline_interrupt().is_some() || peek_interactive_interrupt() {
                 return Ok(None);
             }
-            match wait_pipeline_member(child) {
+            match interrupt::wait_pipeline_member(child) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 result => {
                     job.dispatch_event(result?);
@@ -754,164 +829,9 @@ pub struct PipelineRelay {
 }
 
 static RELAY_PARENT: AtomicI32 = AtomicI32::new(0);
-static PIPELINE_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static WAKE_READ: AtomicI32 = AtomicI32::new(-1);
-static WAKE_WRITE: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn relay_signal(signal: i32) {
     unsafe { libc::kill(RELAY_PARENT.load(Ordering::Relaxed), signal) };
-}
-
-extern "C" fn interrupt_pipeline(signal: i32) {
-    if signal != libc::SIGCHLD {
-        PIPELINE_SIGNAL.store(signal, Ordering::Relaxed);
-    }
-    let fd = WAKE_WRITE.load(Ordering::Relaxed);
-    if fd >= 0 {
-        let errno = errno_location();
-        let previous = unsafe { *errno };
-        unsafe {
-            libc::write(fd, b"x".as_ptr().cast(), 1);
-            *errno = previous;
-        }
-    }
-}
-
-fn errno_location() -> *mut libc::c_int {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        libc::__error()
-    }
-    #[cfg(not(target_os = "macos"))]
-    unsafe {
-        libc::__errno_location()
-    }
-}
-
-fn close_pipeline_wakeup() {
-    for descriptor in [&WAKE_READ, &WAKE_WRITE] {
-        let fd = descriptor.swap(-1, Ordering::Relaxed);
-        if fd >= 0 {
-            unsafe { libc::close(fd) };
-        }
-    }
-}
-
-pub fn reserve_interrupt_descriptors(fds: &[RawFd], minimum: RawFd) -> io::Result<()> {
-    for descriptor in [&WAKE_READ, &WAKE_WRITE] {
-        let fd = descriptor.load(Ordering::Relaxed);
-        if fds.contains(&fd) {
-            let copy = crate::unix::dup_above_cloexec(fd, minimum)?
-                .ok_or_else(|| io::Error::other("interrupt descriptor became invalid"))?;
-            descriptor.store(copy.into_raw_fd(), Ordering::Relaxed);
-            unsafe { libc::close(fd) };
-        }
-    }
-    Ok(())
-}
-
-pub fn wait_for_pipeline_input(fd: RawFd) -> io::Result<()> {
-    if WAKE_READ.load(Ordering::Relaxed) >= 0 {
-        while !wait_for_pipeline_event(fd)? {}
-    }
-    Ok(())
-}
-
-fn wait_for_pipeline_event(input: RawFd) -> io::Result<bool> {
-    let wakeup = WAKE_READ.load(Ordering::Relaxed);
-    let mut fds = [
-        libc::pollfd {
-            fd: wakeup,
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: input,
-            events: libc::POLLIN,
-            revents: 0,
-        },
-    ];
-    if pipeline_interrupt().is_some() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    match sys(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) }) {
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(false),
-        result => {
-            result?;
-        }
-    }
-    if fds[0].revents != 0 {
-        let mut buffer = [0_u8; 128];
-        unsafe { libc::read(wakeup, buffer.as_mut_ptr().cast(), buffer.len()) };
-    }
-    Ok(fds[1].revents != 0)
-}
-
-fn wait_pipeline_member(pid: i32) -> io::Result<Option<(i32, i32)>> {
-    if WAKE_READ.load(Ordering::Relaxed) < 0 {
-        return crate::unix::waitpid_once(pid, libc::WUNTRACED);
-    }
-    if let Some(status) = crate::unix::waitpid_once(pid, libc::WUNTRACED | libc::WNOHANG)? {
-        return Ok(Some(status));
-    }
-    wait_for_pipeline_event(-1)?;
-    Ok(None)
-}
-
-pub fn pipeline_interrupt() -> Option<i32> {
-    let signal = PIPELINE_SIGNAL.load(Ordering::Relaxed);
-    (signal != 0).then_some(signal)
-}
-
-pub fn reset_pipeline_interrupt_in_child() {
-    PIPELINE_SIGNAL.store(0, Ordering::Relaxed);
-    close_pipeline_wakeup();
-    // A surrounding pipeline's local-evaluator handler is shell-only.
-    for signal in [libc::SIGINT, libc::SIGTSTP, libc::SIGCHLD] {
-        let mut action = MaybeUninit::uninit();
-        if unsafe { libc::sigaction(signal, std::ptr::null(), action.as_mut_ptr()) } == 0
-            && unsafe { action.assume_init() }.sa_sigaction
-                == interrupt_pipeline as *const () as usize
-        {
-            unsafe { libc::signal(signal, libc::SIG_DFL) };
-        }
-    }
-}
-
-pub struct PipelineInterrupt {
-    actions: Vec<(i32, libc::sigaction)>,
-}
-
-impl PipelineInterrupt {
-    pub fn install(trap_int: bool) -> io::Result<Self> {
-        PIPELINE_SIGNAL.store(0, Ordering::Relaxed);
-        let mut guard = Self {
-            actions: Vec::new(),
-        };
-        let (read, write) = crate::unix::pipe_cloexec()?;
-        for fd in [&read, &write] {
-            crate::unix::set_nonblocking(fd.as_raw_fd())?;
-        }
-        WAKE_READ.store(read.into_raw_fd(), Ordering::Relaxed);
-        WAKE_WRITE.store(write.into_raw_fd(), Ordering::Relaxed);
-        for signal in [libc::SIGINT, libc::SIGTSTP, libc::SIGCHLD] {
-            if signal != libc::SIGINT || !trap_int {
-                let action = handle_signal(signal, interrupt_pipeline)?;
-                guard.actions.push((signal, action));
-            }
-        }
-        Ok(guard)
-    }
-}
-
-impl Drop for PipelineInterrupt {
-    fn drop(&mut self) {
-        for (signal, action) in &self.actions {
-            unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
-        }
-        close_pipeline_wakeup();
-        PIPELINE_SIGNAL.store(0, Ordering::Relaxed);
-    }
 }
 
 impl PipelineRelay {
@@ -940,7 +860,7 @@ impl PipelineRelay {
             crate::unix::ForkResult::Child => crate::unix::run_in_child(|| {
                 drop(ready);
                 drop(keepalive);
-                reset_pipeline_interrupt_in_child();
+                reset_interrupt_in_child();
                 RELAY_PARENT.store(parent, Ordering::Relaxed);
                 if crate::unix::set_process_group(0, 0).is_err()
                     || handle_signal(libc::SIGINT, relay_signal).is_err()
