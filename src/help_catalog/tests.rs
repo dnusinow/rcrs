@@ -113,3 +113,49 @@ fn syntax_examples_parse_in_both_native_dialects() {
         }
     }
 }
+
+#[test]
+fn every_data_operation_has_an_explicit_usage_signature() {
+    for &(name, short, _) in crate::data::operations::LIBRARY_SPELLINGS {
+        let entry = lookup(NATIVE, Category::Command, short)
+            .unwrap_or_else(|| panic!("missing help entry for {short} ({name})"));
+        assert_ne!(
+            entry.usage.as_deref(),
+            Some(short),
+            "operation {short} fell back to bare usage without explicit signature"
+        );
+    }
+}
+
+#[test]
+fn canonical_preference_ids_resolve_in_setting_catalog() {
+    for id in [
+        "appearance.theme",
+        "appearance.glyphs",
+        "appearance.color",
+        "system.terminal-integration",
+        "appearance.prompt",
+        "editor.keymap",
+        "editor.chord-timeout",
+        "editor.prefix-hints",
+        "editor.external-command",
+        "picker.provider",
+        "completion.matching",
+        "completion.option-prefix",
+        "completion.trusted-directories",
+        "history.private",
+        "history.capacity",
+        "history.retention",
+        "history.persistence",
+        "navigation.autocd",
+        "environment.path",
+        "environment.cdpath",
+        "environment.home",
+        "environment.exported-home",
+        "environment.ifs",
+    ] {
+        let entry = lookup(NATIVE, Category::Setting, id)
+            .unwrap_or_else(|| panic!("missing canonical setting topic {id}"));
+        assert!(entry.setting.is_some(), "{id} missing setting metadata");
+    }
+}

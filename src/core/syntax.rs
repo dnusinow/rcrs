@@ -217,6 +217,7 @@ struct ProfileCapture<'a, 'b> {
     blocks: &'b mut Vec<ProfileDeclaration>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lex_into(
     source: &[u8],
     dialect: Dialect,
@@ -1627,7 +1628,7 @@ impl Parser<'_> {
         &mut self,
         parse: impl FnOnce(&mut Self) -> Result<T, SyntaxError>,
     ) -> Result<T, SyntaxError> {
-        if self.depth >= 128 {
+        if self.depth >= 64 {
             return Err(self.error("syntax nesting limit exceeded"));
         }
         self.depth += 1;

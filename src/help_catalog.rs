@@ -314,6 +314,11 @@ const OPERATIONS: &[Doc] = &[
         "Return a collection with the given location set.",
     ),
     doc(
+        "boolean?",
+        ":boolean? VALUE",
+        "Test whether a value is a boolean.",
+    ),
+    doc(
         "concat",
         ":concat VECTOR ...",
         "Concatenate ordered collections.",
@@ -329,11 +334,26 @@ const OPERATIONS: &[Doc] = &[
         "Count the elements in a list or dictionary.",
     ),
     doc(
+        "datetime?",
+        ":datetime? VALUE",
+        "Test whether a value is a TOML datetime.",
+    ),
+    doc(
+        "dict?",
+        ":dict? VALUE",
+        "Test whether a value is a dictionary.",
+    ),
+    doc(
         "dissoc",
         ":dissoc KEY DICT",
         "Return a dictionary with a key removed.",
     ),
     doc("drop", ":drop COUNT VECTOR", "Skip a number of elements."),
+    doc(
+        "empty?",
+        ":empty? COLLECTION",
+        "Test whether a vector, dictionary, or string is empty.",
+    ),
     doc(
         "encode",
         ":encode FORMAT VALUE",
@@ -350,7 +370,17 @@ const OPERATIONS: &[Doc] = &[
         ":filter FUNCTION VECTOR",
         "Keep the items accepted by a function.",
     ),
+    doc(
+        "finite?",
+        ":finite? VALUE",
+        "Test whether a value is a finite number.",
+    ),
     doc("first", ":first VECTOR", "Return the first item of a list."),
+    doc(
+        "function?",
+        ":function? VALUE",
+        "Test whether a value is a callable function.",
+    ),
     example(
         "get",
         ":get PATH [DEFAULT] VALUE",
@@ -368,6 +398,11 @@ const OPERATIONS: &[Doc] = &[
         "Test whether a collection contains a key, path, or item.",
     ),
     doc(
+        "integer?",
+        ":integer? VALUE",
+        "Test whether a value is an exact integer.",
+    ),
+    doc(
         "keys",
         ":keys DICT",
         "List the keys of a dictionary in order.",
@@ -381,6 +416,12 @@ const OPERATIONS: &[Doc] = &[
         "merge",
         ":merge DICT ...",
         "Combine dictionaries, with later values taking precedence.",
+    ),
+    doc("null?", ":null? VALUE", "Test whether a value is null."),
+    doc(
+        "number?",
+        ":number? VALUE",
+        "Test whether a value is a number.",
     ),
     doc(
         "parse",
@@ -424,9 +465,39 @@ const OPERATIONS: &[Doc] = &[
         "Sort items by keys returned by a function.",
     ),
     doc(
+        "string?",
+        ":string? VALUE",
+        "Test whether a value is a string.",
+    ),
+    doc(
         "take",
         ":take COUNT VECTOR",
         "Take a number of leading items.",
+    ),
+    doc(
+        "to-boolean",
+        ":to-boolean VALUE",
+        "Convert a boolean or true/false string to a boolean.",
+    ),
+    doc(
+        "to-datetime",
+        ":to-datetime VALUE",
+        "Convert a TOML datetime string or datetime to a datetime.",
+    ),
+    doc(
+        "to-integer",
+        ":to-integer VALUE",
+        "Convert an integral number or integer string to an integer.",
+    ),
+    doc(
+        "to-number",
+        ":to-number VALUE",
+        "Convert a string or number to a structured number.",
+    ),
+    doc(
+        "to-string",
+        ":to-string VALUE",
+        "Convert a scalar value to a string.",
     ),
     doc(
         "type",
@@ -447,6 +518,11 @@ const OPERATIONS: &[Doc] = &[
         "vector",
         ":vector [VALUE ...]",
         "Construct an ordered collection.",
+    ),
+    doc(
+        "vector?",
+        ":vector? VALUE",
+        "Test whether a value is a vector.",
     ),
 ];
 

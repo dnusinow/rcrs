@@ -2,7 +2,7 @@
 name = "rcrs"
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "BSD-3-Clause"
 publish = false
 description = "A Rust implementation of the Plan 9 rc shell"

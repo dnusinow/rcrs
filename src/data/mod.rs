@@ -137,13 +137,18 @@ fn native_version(bytes: &[u8]) -> Option<&[u8]> {
 /// current native grammars requires the caller to identify its format.
 pub fn parse_document(format: &str, bytes: &[u8]) -> Result<Value, String> {
     let current = parse(format, bytes);
-    if format == "rcrs" && native_version(bytes).is_none() {
-        if let Ok(previous) = parse("rcrs-v1", bytes) {
-            match &current {
-                Ok(value) if value != &previous => return Err("rcrs: ambiguous unversioned document; specify rcrs-v1 for legacy data or add the rcrs-data-format: 2 header for current data".into()),
-                Err(_) => return Err("rcrs: legacy native document; specify rcrs-v1 to read it".into()),
-                _ => {}
+    if format == "rcrs"
+        && native_version(bytes).is_none()
+        && let Ok(previous) = parse("rcrs-v1", bytes)
+    {
+        match &current {
+            Ok(value) if value != &previous => {
+                return Err("rcrs: ambiguous unversioned document; specify rcrs-v1 for legacy data or add the rcrs-data-format: 2 header for current data".into());
             }
+            Err(_) => {
+                return Err("rcrs: legacy native document; specify rcrs-v1 to read it".into());
+            }
+            _ => {}
         }
     }
     current

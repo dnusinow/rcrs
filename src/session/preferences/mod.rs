@@ -905,42 +905,36 @@ impl Preferences {
         for edit in &mut edits {
             match edit {
                 PreferenceEdit::Set(id, value, _) | PreferenceEdit::Try(id, value)
-                    if id == "completion.trusted-directories" =>
+                    if id == "completion.trusted-directories" && !is_inherit(value) =>
                 {
-                    if !is_inherit(value) {
-                        let words =
-                            value_words(value, false).map_err(|message| PreferenceError {
-                                message,
-                                effects: PreferenceEffects::NONE,
-                            })?;
-                        let canonical = words
-                            .into_iter()
-                            .map(|word| {
-                                let path = PathBuf::from(word);
-                                if !path.is_absolute() {
-                                    return Err(
-                                        "trusted completion directories must be absolute paths"
-                                            .to_owned(),
-                                    );
-                                }
-                                let canonical = path
-                                    .canonicalize()
-                                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                                if !canonical.is_dir() {
-                                    return Err(format!(
-                                        "{}: expected a directory",
-                                        path.display()
-                                    ));
-                                }
-                                Ok(canonical.into_os_string())
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                            .map_err(|message| PreferenceError {
-                                message,
-                                effects: PreferenceEffects::NONE,
-                            })?;
-                        *value = words_value(&canonical);
-                    }
+                    let words = value_words(value, false).map_err(|message| PreferenceError {
+                        message,
+                        effects: PreferenceEffects::NONE,
+                    })?;
+                    let canonical = words
+                        .into_iter()
+                        .map(|word| {
+                            let path = PathBuf::from(word);
+                            if !path.is_absolute() {
+                                return Err(
+                                    "trusted completion directories must be absolute paths"
+                                        .to_owned(),
+                                );
+                            }
+                            let canonical = path
+                                .canonicalize()
+                                .map_err(|error| format!("{}: {error}", path.display()))?;
+                            if !canonical.is_dir() {
+                                return Err(format!("{}: expected a directory", path.display()));
+                            }
+                            Ok(canonical.into_os_string())
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|message| PreferenceError {
+                            message,
+                            effects: PreferenceEffects::NONE,
+                        })?;
+                    *value = words_value(&canonical);
                 }
                 _ => {}
             }

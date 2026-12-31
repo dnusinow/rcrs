@@ -1745,3 +1745,22 @@ fn edits_and_refresh_report_exact_effects_retry_and_partial_errors() {
     assert_eq!(row.id, "environment.CUSTOM");
     assert!(ensure_fx.keymap && ensure_fx.prompt);
 }
+
+#[test]
+fn every_static_preference_setting_has_a_help_catalog_entry() {
+    let context = rcrs::help_catalog::CatalogContext {
+        dialect: Dialect::Plan9Port,
+        native: true,
+        interactive: true,
+    };
+    for setting in SETTINGS {
+        let entry =
+            rcrs::help_catalog::lookup(context, rcrs::help_catalog::Category::Setting, setting.id)
+                .unwrap_or_else(|| panic!("missing help_catalog setting entry for {}", setting.id));
+        assert!(
+            entry.setting.is_some(),
+            "setting {} missing structured setting metadata",
+            setting.id
+        );
+    }
+}

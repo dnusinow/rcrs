@@ -948,7 +948,7 @@ impl Shell {
             }
         }
         if operator == Op::Count {
-            let count = selected_count.unwrap_or_else(|| {
+            let count = selected_count.unwrap_or({
                 if !positional_list && !explicit_sequence {
                     match values.as_slice() {
                         [Argument::Value(Value::Vector(items))] => items.len(),
@@ -1510,6 +1510,38 @@ fn read_document(args: &[Argument]) -> Result<Value, String> {
     })
 }
 
+fn projected_arguments(boundary: &super::ByteOutputBoundary, words: &[Bytes]) -> String {
+    fn preview(word: &[u8]) -> String {
+        let (prefix, suffix) = if word.len() > 64 {
+            (&word[..64], "…")
+        } else {
+            (word, "")
+        };
+        format!(
+            "'{}{suffix}'",
+            super::super::display_text(prefix).replace("'", "''")
+        )
+    }
+
+    let mut arguments = words
+        .iter()
+        .take(4)
+        .map(|word| preview(word))
+        .collect::<Vec<_>>();
+    if words.len() > 4 {
+        arguments.push("…".into());
+    }
+    let place = match boundary {
+        super::ByteOutputBoundary::Pipe(_) => "stdout pipe",
+        super::ByteOutputBoundary::Redirect => "stdout redirection",
+    };
+    format!(
+        "{place} projected a structured value and tried to execute {} with argv ({}). Use :to json or printf to send data",
+        arguments[0],
+        arguments.join(" ")
+    )
+}
+
 // Conventional function environment entries are parsed by a legacy rc reader.
 #[cfg(test)]
 mod tests {
@@ -1613,36 +1645,4 @@ mod tests {
         ]);
         assert_eq!(dict_path, Err("expected string, got dictionary".into()));
     }
-}
-
-fn projected_arguments(boundary: &super::ByteOutputBoundary, words: &[Bytes]) -> String {
-    fn preview(word: &[u8]) -> String {
-        let (prefix, suffix) = if word.len() > 64 {
-            (&word[..64], "…")
-        } else {
-            (word, "")
-        };
-        format!(
-            "'{}{suffix}'",
-            super::super::display_text(prefix).replace("'", "''")
-        )
-    }
-
-    let mut arguments = words
-        .iter()
-        .take(4)
-        .map(|word| preview(word))
-        .collect::<Vec<_>>();
-    if words.len() > 4 {
-        arguments.push("…".into());
-    }
-    let place = match boundary {
-        super::ByteOutputBoundary::Pipe(_) => "stdout pipe",
-        super::ByteOutputBoundary::Redirect => "stdout redirection",
-    };
-    format!(
-        "{place} projected a structured value and tried to execute {} with argv ({}). Use :to json or printf to send data",
-        arguments[0],
-        arguments.join(" ")
-    )
 }
