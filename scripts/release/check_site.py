@@ -63,7 +63,8 @@ def main():
                 if unquote(target.fragment) not in pages[target.path].ids:
                     errors.append(f"{url}: {link} has a missing fragment")
     for required in ("index.html", "llms.txt", "index.md", "lab/index.html",
-                     "lab/worker.mjs", "lab/bridge.mjs", "lab/rcrs.wasm", "guide-card.png"):
+                     "lab/worker.mjs", "lab/bridge.mjs", "lab/rcrs.wasm", "guide-card.png",
+                     "THIRD-PARTY-LICENSES.txt"):
         if not (args.directory / required).is_file():
             errors.append(f"Missing {required}")
     if errors:

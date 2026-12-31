@@ -217,6 +217,8 @@ def main():
         share = prefix / "share/rcrs"
         assert (share / "LICENSE").is_file()
         assert (share / "THIRD-PARTY.txt").is_file()
+        assert "The Z Shell" in (share / "ZSH-LICENSE").read_text()
+        assert (share / "COMPLETION-PROVENANCE.md").is_file()
         assert "libc " in (share / "RUST-LICENSES.txt").read_text()
         for example in sorted((share / "menus").glob("*.rc")):
             run(binary, "--check", str(example), env=env, cwd=root)

@@ -60,7 +60,7 @@ The prefix contains:
 - `bin/rcrs`
 - `share/man/man1/rcrs.1`
 - `share/rcrs/menus/` and `share/rcrs/themes/`
-- `share/rcrs/LICENSE`, `THIRD-PARTY.txt`, and `RUST-LICENSES.txt`
+- `share/rcrs/LICENSE`, `THIRD-PARTY.txt`, `ZSH-LICENSE`, `COMPLETION-PROVENANCE.md`, and `RUST-LICENSES.txt`
 
 Add the prefix's `bin` directory to your current shell's `PATH` if needed.
 

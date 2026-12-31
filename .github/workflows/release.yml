@@ -48,6 +48,8 @@ jobs:
         run: cargo test --locked -- --test-threads=1
       - name: Build
         run: cargo build --locked --release --target "${{ matrix.target }}"
+      - name: Run upstream Rakitzis compatibility suite
+        run: tests/run-rakitzis.sh "target/${{ matrix.target }}/release/rcrs"
       - name: Validate and stage archive
         run: |
           mandoc -T lint docs/man/rcrs.1
@@ -117,6 +119,7 @@ jobs:
           node explainer/lab/smoke.mjs
           npm ci --prefix explainer
           npm run build --prefix explainer
+          python3 scripts/release/explainer_notices.py . explainer/dist/THIRD-PARTY-LICENSES.txt
           python3 scripts/release/check_site.py explainer/dist "$EXPLAINER_SITE"
       - name: Archive site
         if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/')
