@@ -1,3 +1,5 @@
+mod common;
+
 use rcrs::core::{Dialect, Shell, check};
 
 fn run_isolated_test(test_name: &str, sentinel: &str) -> bool {
@@ -76,7 +78,7 @@ fn parses_the_plan9port_syntax_corpus() {
 
 #[test]
 fn pipeline_descriptor_overlaps_are_safe() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let result = common::rcrs_command()
         .args(["-c", "echo foo >[1=3] |[0=3] cat"])
         .output()
         .unwrap();
@@ -86,7 +88,7 @@ fn pipeline_descriptor_overlaps_are_safe() {
 
 #[test]
 fn rakitzis_exports_a_function_without_losing_nested_scope() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let result = common::rcrs_command()
         .args([
             "--dialect=rakitzis",
             "-c",
@@ -123,7 +125,7 @@ fn escaped_newline_requires_input_for_the_following_line() {
 fn tilde_expands_in_native_home_paths_and_path_lists() {
     for dialect in ["plan9port", "rakitzis"] {
         let command = |script: &str, compat: bool| {
-            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            let mut cmd = common::rcrs_command();
             cmd.arg(format!("--dialect={dialect}"));
             if compat {
                 cmd.arg("--rc-compat");
@@ -150,7 +152,7 @@ fn tilde_expands_in_native_home_paths_and_path_lists() {
 
 #[test]
 fn tilde_uses_live_home_and_falls_back_to_rc_home() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let result = common::rcrs_command()
         .args(["-c", "home=(/rc /ignored); HOME=(); /bin/echo ~/src; HOME=/live /bin/echo ~; home=(); /bin/echo ~/src; HOME=(/a /b); /bin/echo ~"])
         .output()
         .unwrap();
@@ -177,7 +179,7 @@ fn directory_stack_shares_cd_resolution_and_survives_failed_changes() {
         std::fs::create_dir(dir.join(name)).unwrap();
     }
     for dialect in ["plan9port", "rakitzis"] {
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let result = common::rcrs_command()
             .current_dir(&dir)
             .arg(format!("--dialect={dialect}"))
             .args(["-c", "cdpath=..; cd ./one; pushd gone && popd"])
@@ -187,7 +189,7 @@ fn directory_stack_shares_cd_resolution_and_survives_failed_changes() {
         assert!(result.stdout.is_empty(), "{result:?}");
         assert!(result.stderr.is_empty(), "{result:?}");
     }
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let result = common::rcrs_command()
         .current_dir(&dir)
         .args([
             "-c",
@@ -204,6 +206,214 @@ fn directory_stack_shares_cd_resolution_and_survives_failed_changes() {
         )
     );
     assert!(String::from_utf8_lossy(&result.stderr).contains("popd"));
+}
+
+#[test]
+fn native_mode_synchronizes_physical_pwd_and_oldpwd() {
+    let dir = std::env::temp_dir().join(format!("rcrs-pwd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("one")).unwrap();
+    std::fs::create_dir_all(dir.join("two")).unwrap();
+    std::os::unix::fs::symlink(dir.join("two"), dir.join("link-two")).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let dir = dir.canonicalize().unwrap();
+    let one = dir.join("one");
+    let two = dir.join("two");
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let output = common::rcrs_command()
+            .current_dir(&one)
+            .env("PWD", "/stale/inherited/pwd")
+            .env_remove("OLDPWD")
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .args([
+                "-c",
+                concat!(
+                    "/usr/bin/printenv PWD; ",
+                    "cd ../link-two && /usr/bin/printenv PWD && /usr/bin/printenv OLDPWD; ",
+                    "if (cd ../missing) exit 1; ",
+                    "/usr/bin/printenv PWD; /usr/bin/printenv OLDPWD; ",
+                    "@ { cd ../one; /usr/bin/printenv PWD; /usr/bin/printenv OLDPWD }; ",
+                    "/usr/bin/printenv PWD; ",
+                    "pushd ../one && /usr/bin/printenv PWD && /usr/bin/printenv OLDPWD; ",
+                    "popd && /usr/bin/printenv PWD && /usr/bin/printenv OLDPWD"
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{one}\n{two}\n{one}\n{two}\n{one}\n{one}\n{two}\n{two}\n{one}\n{two}\n{two}\n{one}\n",
+                one = one.display(),
+                two = two.display()
+            ),
+            "{dialect}"
+        );
+    }
+
+    // Classic mode leaves inherited PWD untouched for upstream compatibility.
+    let classic = common::rcrs_command()
+        .current_dir(&one)
+        .env("PWD", "/stale/inherited/pwd")
+        .env_remove("RCRS_DIALECT")
+        .env_remove("RCRS_COMPAT")
+        .args(["--rc-compat", "-c", "cd ../two; /usr/bin/printenv PWD"])
+        .output()
+        .unwrap();
+    assert!(classic.status.success(), "{classic:?}");
+    assert_eq!(
+        String::from_utf8(classic.stdout).unwrap(),
+        "/stale/inherited/pwd\n"
+    );
+}
+
+#[test]
+fn native_umask_changes_file_creation_mode_and_isolates_subshells() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("rcrs-umask-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    for dialect in ["plan9port", "rakitzis"] {
+        let sub = dir.join(dialect);
+        std::fs::create_dir_all(&sub).unwrap();
+        let output = common::rcrs_command()
+            .current_dir(&sub)
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .args([
+                "-c",
+                concat!(
+                    "whatis umask; ",
+                    "umask 022 && /bin/echo hi > open && ",
+                    "umask 077 && /bin/echo hi > secret && ",
+                    "/bin/sh -c 'echo child > child_secret' && ",
+                    "@ { umask 022; /bin/echo hi > subshell_open }; ",
+                    "/bin/echo hi > after_subshell && ",
+                    "if (umask bad) exit 2; ",
+                    "if (umask 999) exit 3; ",
+                    "if (umask 022 extra) exit 4; ",
+                    "umask"
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("builtin umask\n"), "{dialect}: {stdout:?}");
+        assert!(stdout.ends_with("077\n"), "{dialect}: {stdout:?}");
+
+        let mode = |name: &str| {
+            std::fs::metadata(sub.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("open"), 0o644, "{dialect}");
+        assert_eq!(mode("secret"), 0o600, "{dialect}");
+        assert_eq!(mode("child_secret"), 0o600, "{dialect}");
+        assert_eq!(mode("subshell_open"), 0o644, "{dialect}");
+        assert_eq!(mode("after_subshell"), 0o600, "{dialect}");
+    }
+}
+
+#[test]
+fn native_sigexit_preserves_status_and_runs_on_fatal_errors() {
+    use std::io::Write;
+
+    for dialect in ["plan9port", "rakitzis"] {
+        // Explicit exit status is preserved when sigexit completes normally.
+        let preserved = common::rcrs_command()
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .args(["-c", "fn sigexit { /bin/echo cleaned }; exit 7"])
+            .output()
+            .unwrap();
+        assert_eq!(preserved.status.code(), Some(7), "{dialect}: {preserved:?}");
+        assert_eq!(String::from_utf8(preserved.stdout).unwrap(), "cleaned\n");
+
+        // Explicit exit inside sigexit overrides the original status.
+        let overridden = common::rcrs_command()
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .args(["-c", "fn sigexit { /bin/echo cleaned; exit 42 }; exit 7"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            overridden.status.code(),
+            Some(42),
+            "{dialect}: {overridden:?}"
+        );
+        assert_eq!(String::from_utf8(overridden.stdout).unwrap(), "cleaned\n");
+
+        // Fatal evaluation error still dispatches sigexit and exits non-zero.
+        let fatal = common::rcrs_command()
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .args(["-c", "fn sigexit { /bin/echo cleaned }; return 7"])
+            .output()
+            .unwrap();
+        assert_eq!(fatal.status.code(), Some(1), "{dialect}: {fatal:?}");
+        assert_eq!(String::from_utf8_lossy(&fatal.stdout), "cleaned\n");
+        assert!(
+            String::from_utf8_lossy(&fatal.stderr).contains("return outside of function"),
+            "{dialect}: {fatal:?}"
+        );
+
+        // Stdin parse error after registering sigexit still runs sigexit.
+        let mut child = common::rcrs_command()
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"fn sigexit { /bin/echo cleaned }\n)\n")
+            .unwrap();
+        let stdin_err = child.wait_with_output().unwrap();
+        assert_eq!(stdin_err.status.code(), Some(1), "{dialect}: {stdin_err:?}");
+        assert_eq!(String::from_utf8(stdin_err.stdout).unwrap(), "cleaned\n");
+
+        // Subshell does not run parent sigexit.
+        let subshell = common::rcrs_command()
+            .env_remove("RCRS_DIALECT")
+            .env_remove("RCRS_COMPAT")
+            .arg(format!("--dialect={dialect}"))
+            .args(["-c", "fn sigexit { /bin/echo once }; @ { true }"])
+            .output()
+            .unwrap();
+        assert!(subshell.status.success(), "{dialect}: {subshell:?}");
+        assert_eq!(String::from_utf8(subshell.stdout).unwrap(), "once\n");
+    }
 }
 
 #[test]
@@ -224,7 +434,7 @@ fn writable_status_controls_branching() {
             assert_eq!(shell.run(b"status=1 true").unwrap(), 4);
             assert_eq!(shell.variable(b"status").unwrap(), ["4"]);
             let source = format!("status=4 && printf wrong; status={success} && printf ok");
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            let output = common::rcrs_command()
                 .args([
                     "--dialect",
                     name,
@@ -296,7 +506,7 @@ fn status_preserves_dialect_pipeline_and_signal_encodings() {
                 "/bin/sh -c 'exit 3' | /bin/sh -c 'exit 4'; exit $status",
                 "/bin/sh -c 'exit 3' | /bin/sh -c 'exit 4'; exit",
             ] {
-                let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                let output = common::rcrs_command()
                     .args([
                         "--dialect",
                         name,
@@ -346,7 +556,7 @@ fn temporary_status_preserves_nonlocal_control_flow() {
                 continue;
             }
             let run = |source: &str, flags: &[&str]| {
-                std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                common::rcrs_command()
                     .args([
                         "--dialect",
                         dialect,
@@ -388,7 +598,7 @@ fn temporary_status_preserves_nonlocal_control_flow() {
 #[test]
 fn classic_rakitzis_status_truth_uses_raw_wait_status() {
     let run = |source: &str| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        common::rcrs_command()
             .args(["--dialect", "rakitzis", "--rc-compat", "-c", source])
             .output()
             .unwrap()
@@ -450,7 +660,7 @@ fn native_rakitzis_status_preserves_full_numeric_value() {
     shell.run(b"fn f {return 256}").unwrap();
     assert_eq!(shell.run(b"f && printf wrong").unwrap(), 256);
     assert_eq!(shell.run(b"f || true").unwrap(), 0);
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args([
             "--dialect",
             "rakitzis",
@@ -467,7 +677,7 @@ fn native_rakitzis_status_preserves_full_numeric_value() {
 fn adjacent_argument_groups_are_native_chains_only() {
     for dialect in ["plan9port", "rakitzis"] {
         for mode in ["--structured-data", "--rc-compat"] {
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            let output = common::rcrs_command()
                 .args(["--dialect", dialect, mode, "-c", "x=(a b); /bin/echo $x(1)(1); /bin/echo $x(2) (1); /bin/echo ordinary,word (1,2)"])
                 .output().unwrap();
             assert!(output.status.success(), "{dialect} {mode}: {output:?}");
@@ -483,12 +693,10 @@ fn adjacent_argument_groups_are_native_chains_only() {
 
 #[test]
 fn last_pipeline_stage_scope_by_mode() {
-    use std::process::Command;
-
     for dialect in ["plan9port", "rakitzis"] {
         for native in [false, true] {
             let run = |source| {
-                Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                common::rcrs_command()
                     .args([
                         "--dialect",
                         dialect,
@@ -537,9 +745,7 @@ fn last_pipeline_stage_scope_by_mode() {
 
 #[test]
 fn local_pipeline_keeps_raw_status_and_restores_nested_descriptors() {
-    use std::process::Command;
-
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args([
             "--dialect=plan9port", "--rc-compat", "-c",
             "/bin/sh -c 'exit 3' | { status=ERROR }; printf '[%s]\n' $status; /bin/sh -c 'exit 3' | /bin/sh -c 'exit 5' | /bin/sh -c 'exit 7'; printf '[%s]\n' $status; /bin/sh -c 'printf payload >&2' |[4=2] { /bin/cat <[0=4] }; echo restored",
@@ -559,7 +765,6 @@ fn local_pipeline_restores_closed_destinations_and_reaps_short_producers() {
         return;
     }
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::process::Command;
 
     let file = std::fs::File::open("/dev/null").unwrap();
     let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 50) };
@@ -571,7 +776,7 @@ fn local_pipeline_restores_closed_destinations_and_reaps_short_producers() {
     assert_eq!(shell.run(source.as_bytes()).unwrap(), 0);
     assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, libc::FD_CLOEXEC);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args([
             "--structured-data", "-c",
             "true |[8=1] { true >[8=] }; /bin/sh -c 'test ! -e /dev/fd/8' || exit 8; /usr/bin/yes x | /usr/bin/head -n 1; printf 'restored\n'",
@@ -584,15 +789,13 @@ fn local_pipeline_restores_closed_destinations_and_reaps_short_producers() {
 
 #[test]
 fn classic_signals_report_the_actual_wait_outcome_once() {
-    use std::process::Command;
-
     for dialect in ["plan9port", "rakitzis"] {
         for source in [
             "/bin/sh -c 'kill -TERM $$'",
             "/bin/sh -c 'kill -TERM $$' | true",
             "true | /bin/sh -c 'kill -TERM $$'",
         ] {
-            let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            let output = common::rcrs_command()
                 .args(["--dialect", dialect, "--rc-compat", "-c", source])
                 .output()
                 .unwrap();
@@ -610,10 +813,8 @@ fn classic_signals_report_the_actual_wait_outcome_once() {
 
 #[test]
 fn closed_stdout_substitutions_do_not_clobber_pipe_descriptors() {
-    use std::process::Command;
-
     for dialect in ["plan9port", "rakitzis"] {
-        let cmd_sub = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let cmd_sub = common::rcrs_command()
             .args([
                 &format!("--dialect={dialect}"),
                 "-c",
@@ -623,7 +824,7 @@ fn closed_stdout_substitutions_do_not_clobber_pipe_descriptors() {
             .unwrap();
         assert!(cmd_sub.status.success(), "{dialect} cmd_sub: {cmd_sub:?}");
 
-        let proc_sub = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let proc_sub = common::rcrs_command()
             .args([
                 &format!("--dialect={dialect}"),
                 "-c",

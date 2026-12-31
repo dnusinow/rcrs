@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -284,7 +286,7 @@ fn wait_for_pty_child(
 #[test]
 fn interactive_backslash_newline_continues_the_command() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_HISTORY_PERSIST", "0")
@@ -355,7 +357,7 @@ fn interactive_backslash_newline_continues_the_command() {
 #[test]
 fn timed_chords_and_bound_shell_commands_preserve_the_draft() {
     let (mut master, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_TERMINAL_INTEGRATION", "0")
@@ -414,7 +416,7 @@ fn bound_foreground_command_receives_ctrl_c_and_restores_the_edit() {
     use std::os::unix::process::CommandExt;
 
     let (mut master, slave) = editor_pty();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+    let mut command = common::rcrs_command();
     command
         .args(["--structured-data", "-p", "-i"])
         .env("NO_COLOR", "1")
@@ -577,7 +579,7 @@ fn pty_preserves_paste_and_restores_terminal_modes() {
 #[test]
 fn ghostty_marks_commands_and_redraws_the_same_prompt_on_resize() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--rc-compat", "-p"])
         .env("TERM_PROGRAM", "ghostty")
         .env("RCRS_HISTORY_PERSIST", "0")
@@ -656,7 +658,7 @@ fn ghostty_marks_commands_and_redraws_the_same_prompt_on_resize() {
 #[test]
 fn theme_browser_previews_cancels_and_applies() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p"])
         .env("TERM_PROGRAM", "ghostty")
         .env("NO_COLOR", "1")
@@ -797,7 +799,7 @@ fn programmable_prompt_redraws_during_multiline_input_and_in_the_browser() {
     let dir = std::env::temp_dir().join(format!("rcrs-prompt-pty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p"])
         .env("TERM_PROGRAM", "ghostty")
         .env("NO_COLOR", "1")
@@ -893,7 +895,7 @@ fn session_delivers_async_completion_and_drops_stale_results() {
     use std::fs::{self, File};
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     fn wait_for(mut ready: impl FnMut() -> bool) {
@@ -945,7 +947,7 @@ fn session_delivers_async_completion_and_drops_stale_results() {
         0
     );
     let (mut tty, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .arg("-i")
         .current_dir(&dir)
         .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -1020,7 +1022,7 @@ fn session_delivers_async_completion_and_drops_stale_results() {
 #[test]
 fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .arg("-p")
         .env("NO_COLOR", "1")
         .env("RCRS_HISTORY_PERSIST", "0")
@@ -1070,7 +1072,7 @@ fn programmable_prompt_keeps_declarative_slots_current_in_vi_continuations() {
 #[test]
 fn bare_help_opens_home_only_as_an_unredirected_terminal_command() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_HISTORY_PERSIST", "0")
@@ -1123,7 +1125,7 @@ fn bare_help_opens_home_only_as_an_unredirected_terminal_command() {
 #[test]
 fn help_browser_searches_and_runs_only_explicitly_bound_commands() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p", "-i"])
         .env("RCRS_HISTORY_PERSIST", "0")
         .env("RCRS_TERMINAL_INTEGRATION", "0")
@@ -1179,7 +1181,7 @@ fn help_browser_searches_and_runs_only_explicitly_bound_commands() {
 #[test]
 fn last_argument_cycles_and_stashed_drafts_return_after_one_command() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_TERMINAL_INTEGRATION", "0")
@@ -1235,7 +1237,7 @@ fn file_picker_replaces_a_quoted_word_and_inserts_multiple_literal_paths() {
     std::fs::write(dir.join("pick one's.txt"), "").unwrap();
     std::fs::write(dir.join("pick two.txt"), "").unwrap();
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_HISTORY_PERSIST", "0")
@@ -1299,7 +1301,7 @@ fn directory_picker_changes_directory_without_replacing_the_draft() {
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(dir.join("pick a file"), "").unwrap();
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["-p", "-i"])
         .current_dir(&dir)
         .env("NO_COLOR", "1")
@@ -1353,7 +1355,7 @@ fn directory_picker_changes_directory_without_replacing_the_draft() {
 #[test]
 fn picker_function_gets_the_query_and_inserts_data_without_running_it() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_TERMINAL_INTEGRATION", "0")
@@ -1411,7 +1413,7 @@ fn directory_trail_skips_unavailable_entries_and_discards_old_forward_paths() {
     }
 
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["-p", "-i"])
         .env("NO_COLOR", "1")
         .env("TERM_PROGRAM", "ghostty")
@@ -1520,7 +1522,7 @@ fn with_keys_prompt_environment(
     use std::os::unix::process::CommandExt;
 
     let (mut tty, slave) = editor_pty();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+    let mut command = common::rcrs_command();
     command
         .args(["-p", "-i"])
         .env("NO_COLOR", "1")
@@ -1905,7 +1907,7 @@ fn cursor_help_passes_external_command_names_to_man() {
 #[test]
 fn typed_command_abbreviation_expands_visibly_and_can_be_bypassed() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "-p", "-i"])
         .env("NO_COLOR", "1")
         .env("RCRS_TERMINAL_INTEGRATION", "0")
@@ -2415,7 +2417,7 @@ struct ProfilePty {
 impl ProfilePty {
     fn new(root: &std::path::Path) -> Self {
         let (tty, slave) = editor_pty();
-        let child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let child = common::rcrs_command()
             .env("XDG_CONFIG_HOME", root)
             .env("XDG_STATE_HOME", root.join("state"))
             .env("HOME", root)
@@ -3000,7 +3002,7 @@ fn draft_analysis_recovers_help_and_explains_a_pending_heredoc() {
 #[test]
 fn tutorial_runs_at_the_foreground_prompt_and_returns_to_the_editor() {
     let (mut tty, slave) = editor_pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--dialect=plan9port", "--structured-data", "-p", "-i"])
         .env("TERM", "xterm-256color")
         .env_remove("NO_COLOR")
@@ -3049,7 +3051,7 @@ fn parent_pipeline_restores_descriptors_and_jobs() {
 
     for dialect in ["plan9port", "rakitzis"] {
         let (mut tty, slave) = editor_pty();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+        let mut command = common::rcrs_command();
         command
             .args(["--dialect", dialect, "--structured-data", "-p", "-i"])
             .env("NO_COLOR", "1")

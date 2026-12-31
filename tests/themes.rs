@@ -1,3 +1,5 @@
+mod common;
+
 use std::{collections::HashMap, ffi::OsString, path::PathBuf, time::Duration};
 
 use rcrs::themes::{PromptContext, Slot, ThemeAction, ThemeManager};
@@ -59,7 +61,7 @@ fn bundled_themes_validate_and_preserve_custom_overrides() {
 #[test]
 fn browse_lists_registered_themes_and_requires_a_terminal() {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let mut themes = ThemeManager::new();
     command(&mut themes, &["define", "custom"]).unwrap();
@@ -74,7 +76,7 @@ fn browse_lists_registered_themes_and_requires_a_terminal() {
     );
     assert!(command(&mut themes, &["browse", "custom"]).is_err());
 
-    let mut shell = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut shell = common::rcrs_command()
         .arg("-i")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -279,9 +281,9 @@ fn duration_segments_accept_a_millisecond_threshold() {
 
 fn preview_script(source: &str) -> std::process::Output {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let mut shell = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut shell = common::rcrs_command()
         .arg("-i")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

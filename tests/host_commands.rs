@@ -1,12 +1,14 @@
+mod common;
+
 use rcrs::core::{Argument, Dialect, Shell};
 use rcrs::data::Value;
 use std::cell::RefCell;
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::rc::Rc;
 
 fn run_interactive(args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(args)
         .env("RCRS_HISTORY_PERSIST", "0")
         .stdin(Stdio::piped())
@@ -197,7 +199,7 @@ fn word_only_host_commands_reject_non_projectable_values_with_projection_error()
         );
     }
 
-    let batch = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let batch = common::rcrs_command()
         .args(["--structured-data", "-c", "fn f {}; cb={:ref f}; help $cb"])
         .output()
         .unwrap();
@@ -265,7 +267,7 @@ fn non_tty_interactive_session_omits_config_in_word_typed_and_whatis_forms() {
 
 #[test]
 fn batch_mode_omits_menu_from_whatis_and_interactive_preserves_x_trace() {
-    let batch_help = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let batch_help = common::rcrs_command()
         .args(["--structured-data", "-c", "path=(); whatis help"])
         .output()
         .unwrap();
@@ -275,7 +277,7 @@ fn batch_mode_omits_menu_from_whatis_and_interactive_preserves_x_trace() {
         "builtin help\n"
     );
 
-    let batch_menu = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let batch_menu = common::rcrs_command()
         .args(["--structured-data", "-c", "path=(); whatis menu"])
         .output()
         .unwrap();

@@ -1,4 +1,6 @@
 //! Native callable and variable namespaces have independent lifetimes.
+
+mod common;
 use rcrs::core::{Argument, Dialect, Shell};
 use rcrs::data::Value;
 
@@ -158,7 +160,6 @@ fn value(shell: &Shell, name: &[u8]) -> Value {
 #[test]
 fn builtin_library_requires_import_or_qualification() {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
     let base = std::env::temp_dir().join(format!("rcrs-namespace-to-{}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
@@ -166,7 +167,7 @@ fn builtin_library_requires_import_or_qualification() {
     std::fs::write(&executable, b"#!/bin/sh\nprintf 'external\n'\n").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |dialect, mode, script| {
-        Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        common::rcrs_command()
             .env("PATH", &base)
             .current_dir(&base)
             .args([mode, "--dialect", dialect, "-c", script])
@@ -605,7 +606,7 @@ fn namespace_paths_select_only_the_requested_member() {
 }
 
 fn inherited_child(dialect: &str, script: &str) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    common::rcrs_command()
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .args(["--dialect", dialect, "--structured-data", "-c", script])
@@ -732,7 +733,6 @@ fn structured_exports_reject_local_values_before_marking_or_launching() {
 fn child_environment_keeps_classic_word_bytes_and_reserves_only_the_wire_entry() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
-    use std::process::Command;
 
     for (dialect, encoded, original) in [
         (
@@ -746,7 +746,7 @@ fn child_environment_keeps_classic_word_bytes_and_reserves_only_the_wire_entry()
             b"a\n\xff\x01\x02\n\n".as_slice(),
         ),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("words", OsString::from_vec(encoded.to_vec()))

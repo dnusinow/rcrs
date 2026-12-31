@@ -78,9 +78,16 @@ impl Shell {
     }
 
     pub fn navigate_directory_trail(&mut self, older: bool) -> bool {
-        self.directory_trail
+        let previous = env::current_dir().ok();
+        let moved = self
+            .directory_trail
             .as_mut()
-            .is_some_and(|trail| trail.navigate(older))
+            .is_some_and(|trail| trail.navigate(older));
+        if moved && self.structured_data() {
+            let current = env::current_dir().ok();
+            self.update_working_directory_vars(previous, current.as_deref());
+        }
+        moved
     }
 
     pub(super) fn cd(&mut self, args: &[Bytes]) -> Result<(), Error> {
@@ -128,10 +135,30 @@ impl Shell {
         false
     }
 
+    pub(super) fn sync_initial_pwd(&mut self) {
+        if let Ok(current) = env::current_dir() {
+            self.set_words(b"PWD", vec![current.into_os_string()]);
+        }
+    }
+
+    fn update_working_directory_vars(&mut self, previous: Option<PathBuf>, current: Option<&Path>) {
+        if let Some(previous) = previous {
+            self.set_words(b"OLDPWD", vec![previous.into_os_string()]);
+        }
+        if let Some(current) = current {
+            self.set_words(b"PWD", vec![current.as_os_str().to_owned()]);
+        }
+    }
+
     pub fn change_directory(&mut self, directory: &Path) -> io::Result<()> {
+        let previous = env::current_dir().ok();
         env::set_current_dir(directory)?;
+        let current = env::current_dir().ok();
+        if self.structured_data() {
+            self.update_working_directory_vars(previous, current.as_deref());
+        }
         if let Some(trail) = &mut self.directory_trail
-            && let Ok(current) = env::current_dir()
+            && let Some(current) = current
         {
             trail.record(current);
         }

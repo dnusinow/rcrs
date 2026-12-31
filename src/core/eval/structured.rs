@@ -286,6 +286,7 @@ impl Shell {
                 self.vars.insert(name.to_vec(), vec![value.to_vec()]);
             }
             self.initialize_namespace_library();
+            self.sync_initial_pwd();
             for (name, body) in functions {
                 let name = self.definition_name(name, true);
                 if !namespaces::is_library_name(&name) {

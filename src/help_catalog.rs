@@ -168,6 +168,11 @@ const CONTROL: &[Doc] = &[
         "return [STATUS]",
         "Leave the current function and optionally set its status.",
     ),
+    doc(
+        "umask",
+        "umask [MASK]",
+        "Read or change the file creation mask.",
+    ),
 ];
 
 const PLAN9: &[Doc] = &[doc(
@@ -176,18 +181,11 @@ const PLAN9: &[Doc] = &[doc(
     "Adjust Plan 9 process groups and namespaces.",
 )];
 
-const RAKITZIS: &[Doc] = &[
-    doc(
-        "echo",
-        "echo [-n] [WORD ...]",
-        "Write words separated by spaces.",
-    ),
-    doc(
-        "umask",
-        "umask [MASK]",
-        "Read or change the file creation mask.",
-    ),
-];
+const RAKITZIS: &[Doc] = &[doc(
+    "echo",
+    "echo [-n] [WORD ...]",
+    "Write words separated by spaces.",
+)];
 
 const JOBS: &[Doc] = &[
     doc("bg", "bg [JOB]", "Resume a stopped job in the background."),

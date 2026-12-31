@@ -1,7 +1,9 @@
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 struct Fixture(PathBuf);
 
@@ -21,7 +23,7 @@ impl Drop for Fixture {
 }
 
 fn preview(directory: &Path, dialect: &str, source: &str) -> String {
-    let mut shell = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut shell = common::rcrs_command()
         .args(["-i", "--structured-data", "--dialect", dialect])
         .current_dir(directory)
         .env(

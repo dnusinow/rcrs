@@ -1,3 +1,5 @@
+mod common;
+
 use rcrs::core::{Dialect, Shell};
 
 fn shell(dialect: Dialect) -> Shell {
@@ -60,7 +62,7 @@ fn unconsumed_data_is_discarded_in_a_script() {
 }
 
 fn rakitzis_command(source: &str) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    common::rcrs_command()
         .args(["--dialect=rakitzis", "--structured-data", "-c", source])
         .output()
         .unwrap()
@@ -102,7 +104,7 @@ fn read_treats_non_utf8_filenames_as_unix_paths() {
 
     let marker = format!("rcrs-missing-data-test-{}-", std::process::id());
     let path = std::env::temp_dir().join(OsString::from_vec([marker.as_bytes(), &[0xff]].concat()));
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args(["--structured-data", "-c", ":read json $1 |> :to json"])
         .arg(path)
         .output()
@@ -131,7 +133,7 @@ fn whatis_distinguishes_named_and_variable_callables() {
 fn runtime_failure_can_be_handled() {
     for dialect in ["plan9port", "rakitzis"] {
         let run = |source: &str| {
-            std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            common::rcrs_command()
                 .args(["--dialect", dialect, "--structured-data", "-c", source])
                 .output()
                 .unwrap()
@@ -224,7 +226,7 @@ fn native_failures_propagate_through_callbacks_and_projection_once() {
         (Dialect::Rakitzis, "rakitzis"),
     ] {
         let run = |source: &str| {
-            std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            common::rcrs_command()
                 .args(["--dialect", option, "--structured-data", "-c", source])
                 .output()
                 .unwrap()
@@ -296,7 +298,7 @@ fn recoverable_runtime_diagnostics_follow_stderr_redirections() {
             ":parse json bad >[2]diag |> :to json || printf recovered",
             "true >[2]diag |> :to json || printf recovered",
         ] {
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            let output = common::rcrs_command()
                 .current_dir(&directory)
                 .args(["--dialect", dialect, "--structured-data", "-c", source])
                 .output()

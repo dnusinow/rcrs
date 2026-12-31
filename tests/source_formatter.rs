@@ -1,3 +1,5 @@
+mod common;
+
 use rcrs::core::{Dialect, source_format::format_source};
 
 #[test]
@@ -248,7 +250,7 @@ fn bundled_native_scripts_reach_a_fixed_point() {
 
 #[test]
 fn trusted_formats_preserve_argv_stdout_status_and_redirects() {
-    use std::{fs, process::Command};
+    use std::fs;
 
     let root = std::env::temp_dir().join(format!("rcrs-formatter-effects-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
@@ -299,7 +301,7 @@ fn trusted_formats_preserve_argv_stdout_status_and_redirects() {
                     Dialect::Plan9Port => "plan9port",
                     Dialect::Rakitzis => "rakitzis",
                 };
-                let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+                let mut command = common::rcrs_command();
                 command
                     .current_dir(&cwd)
                     .env("HOME", &cwd)

@@ -383,10 +383,8 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             structured_data,
             opts.clean,
         )?;
-        run_stdin(&mut shell, opts.flags.contains(&b'v'))?;
-        return shell
-            .finish()
-            .map_err(|error| shell_error(&shell, error, false));
+        let run_result = run_stdin(&mut shell, opts.flags.contains(&b'v'));
+        return finish_with_result(&mut shell, run_result, false);
     }
 
     let command_mode = opts.command.is_some();
@@ -437,12 +435,36 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
         if opts.flags.contains(&b'v') {
             let _ = io::stderr().write_all(&source);
         }
-        shell
+        let run_result = shell
             .run(&source)
-            .map_err(|error| shell_error(&shell, error, opts.interactive == Some(true)))?;
-        shell
+            .map_err(|error| shell_error(&shell, error, opts.interactive == Some(true)));
+        finish_with_result(&mut shell, run_result, false)
+    }
+}
+
+fn finish_with_result(
+    shell: &mut Shell,
+    result: Result<i32, (u8, String)>,
+    interactive: bool,
+) -> Result<i32, (u8, String)> {
+    match result {
+        Ok(_) => shell
             .finish()
-            .map_err(|error| shell_error(&shell, error, false))
+            .map_err(|error| shell_error(shell, error, interactive)),
+        Err((code, message)) => {
+            if !shell.structured_data() {
+                return Err((code, message));
+            }
+            if message.starts_with("rc:") {
+                eprintln!("{message}");
+            } else {
+                eprintln!("rcrs: {message}");
+            }
+            shell.set_status(i32::from(code));
+            shell
+                .finish()
+                .map_err(|error| shell_error(shell, error, interactive))
+        }
     }
 }
 

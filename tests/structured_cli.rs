@@ -1,7 +1,9 @@
-use std::process::{Command, Output};
+mod common;
+
+use std::process::Output;
 
 fn shell(source: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    common::rcrs_command()
         .args(["--structured-data", "--dialect=plan9port", "-c", source])
         .output()
         .unwrap()
@@ -64,7 +66,7 @@ fn successful_typed_calls_may_be_unused_in_scripts() {
 #[test]
 fn explicit_native_format_supports_stdout_capture() {
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c"])
             .arg(
@@ -90,7 +92,7 @@ fn explicit_native_format_supports_stdout_capture() {
 #[test]
 fn both_dialects_keep_ordinary_substitution_and_literal_projection() {
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args(["--structured-data", "--dialect", dialect, "-c"])
             .arg("captured=`{printf '%s\\n' before after}; printf '<%s>\\n' $captured **{:vector '' 'two words' '*'}")
             .output()
@@ -103,7 +105,7 @@ fn both_dialects_keep_ordinary_substitution_and_literal_projection() {
 #[test]
 fn flat_word_lists_and_callables_run_as_commands_in_byte_pipes() {
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c"])
             .arg(
@@ -131,7 +133,7 @@ fn structured_and_flat_theme_layouts_render_identically() {
     use std::io::Write;
     use std::process::Stdio;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "--dialect=plan9port", "-i"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -206,7 +208,7 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
     use std::io::Write;
     use std::process::Stdio;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--structured-data", "--dialect=plan9port", "-i"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -229,7 +231,7 @@ fn invalid_interactive_data_syntax_sets_failure_status() {
 
 #[test]
 fn structured_data_is_enabled_without_a_flag() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .env_remove("RCRS_COMPAT")
         .args(["-c", "cfg={{files: {{a, b, c}}}}; echo **{:get files $cfg}"])
         .output()
@@ -240,7 +242,7 @@ fn structured_data_is_enabled_without_a_flag() {
 
 #[test]
 fn classic_mode_keeps_separate_namespaces_in_nested_shells() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args([
             "--rc-compat",
             "-c",
@@ -362,7 +364,7 @@ fn recursive_splicing_preserves_empty_literal_and_non_utf8_words() {
     use std::os::unix::ffi::OsStringExt;
 
     let filename = OsString::from_vec(b"non-utf8-\xff file".to_vec());
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args(["--structured-data", "-c"])
         .arg(
             r#"files=('two words' $1 ())
@@ -399,7 +401,7 @@ __hiddenvar={{d, {{e, f}}}}
     assert_eq!(output.stdout, b"[\"a\",[\"b\",\"c\"]]\n[\"a\",[\"b\",\"c\"]]\n[\"d\",[\"e\",\"f\"]]\n<a>\n<b>\n<c>\n<a>\n<b>\n<c>\n<d>\n<e>\n<f>\n<a b c>\n");
 
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args([
                 "--rc-compat",
                 "--dialect",
@@ -481,7 +483,7 @@ fn structured_dialects_accept_else_loop_control_and_status_return() {
         echo $bqstatus
     "#;
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args(["--structured-data", "--dialect", dialect, "-c", source])
             .output()
             .unwrap();
@@ -497,13 +499,13 @@ fn structured_dialects_accept_else_loop_control_and_status_return() {
 fn retired_substitution_and_redirection_are_available_in_classic_rakitzis() {
     for source in ["value=`pwd", "cat <<< hi"] {
         for dialect in ["plan9port", "rakitzis"] {
-            let native = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            let native = common::rcrs_command()
                 .args(["--structured-data", "--dialect", dialect, "-c", source])
                 .output()
                 .unwrap();
             assert!(!native.status.success(), "{dialect}: {source}");
         }
-        let classic = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let classic = common::rcrs_command()
             .args(["--rc-compat", "--dialect=rakitzis", "-c", source])
             .output()
             .unwrap();
@@ -513,7 +515,6 @@ fn retired_substitution_and_redirection_are_available_in_classic_rakitzis() {
 
 #[test]
 fn native_double_backquotes_are_rejected_with_migration_diagnostic() {
-    let binary = env!("CARGO_BIN_EXE_rcrs");
     for dialect in ["plan9port", "rakitzis"] {
         for source in [
             "echo ``$nl{echo hi}",
@@ -526,7 +527,7 @@ fn native_double_backquotes_are_rejected_with_migration_diagnostic() {
                 vec!["--dialect", dialect, "--analyze", "-"],
                 vec!["--dialect", dialect, "--format", "-"],
             ] {
-                let mut child = Command::new(binary)
+                let mut child = common::rcrs_command()
                     .env_remove("RCRS_COMPAT")
                     .args(&args)
                     .stdin(std::process::Stdio::piped())
@@ -567,7 +568,7 @@ fn native_double_backquotes_are_rejected_with_migration_diagnostic() {
             }
         }
 
-        let classic = Command::new(binary)
+        let classic = common::rcrs_command()
             .env_remove("ifs")
             .args([
                 "--rc-compat",
@@ -593,7 +594,7 @@ fn native_double_backquotes_are_rejected_with_migration_diagnostic() {
         "config preferences {{ editor.keymap vi }}\nfn my_helper { x=``$nl{echo ok}; echo $x }\n",
     )
     .unwrap();
-    let migrated = Command::new(binary)
+    let migrated = common::rcrs_command()
         .args(["--migrate-profile", profile.to_str().unwrap()])
         .output()
         .unwrap();
@@ -631,7 +632,7 @@ ifs=$nl {
 printf 'after:%s' `{printf 'x y'}
 "#;
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("ifs")
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c", source])
@@ -661,7 +662,7 @@ set +o rc-substitution
 echo `{echo unexpected; exit 7} || echo $status
 "#;
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("RCRS_COMPAT")
             .args(["--dialect", dialect, "-c", source])
             .output()
@@ -681,9 +682,8 @@ echo `{echo unexpected; exit 7} || echo $status
 
 #[test]
 fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() {
-    let binary = env!("CARGO_BIN_EXE_rcrs");
     for dialect in ["plan9port", "rakitzis"] {
-        let classic = Command::new(binary)
+        let classic = common::rcrs_command()
             .env_remove("ifs")
             .args([
                 "--rc-compat",
@@ -696,7 +696,7 @@ fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() 
             .unwrap();
         assert!(classic.status.success(), "{dialect}: {classic:?}");
         assert_eq!(classic.stdout, b"<a\r><b>classic\n");
-        let native = Command::new(binary)
+        let native = common::rcrs_command()
             .env("ifs", ":")
             .env("defaultifs", ":")
             .args([
@@ -710,7 +710,7 @@ fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() 
             .unwrap();
         assert!(native.status.success(), "{dialect}: {native:?}");
         assert_eq!(native.stdout, b"<a b><c><a><b:c>");
-        let independent = Command::new(binary)
+        let independent = common::rcrs_command()
             .args([
                 "--structured-data",
                 "--dialect",
@@ -723,7 +723,7 @@ fn substitution_compatibility_keeps_classic_defaults_and_preserves_native_ifs() 
         assert!(independent.status.success(), "{dialect}: {independent:?}");
         assert_eq!(independent.stdout, b"name\t");
         for source in ["nl=x", "for (cr in x) true", "tab=x", "printf %s $nul"] {
-            let rejected = Command::new(binary)
+            let rejected = common::rcrs_command()
                 .args(["--structured-data", "--dialect", dialect, "-c", source])
                 .output()
                 .unwrap();
@@ -749,7 +749,7 @@ echo `{exit 9}
 echo unexpected
 "#;
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args(["--structured-data", "--dialect", dialect, "-c", source])
             .output()
             .unwrap();
@@ -772,7 +772,7 @@ fn prompt_runs_automatically_only_in_classic_rakitzis() {
         ("--structured-data", b"manually\nran\n".as_slice()),
         ("--rc-compat", b"ran\nmanually\nran\nran\n"),
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let mut child = common::rcrs_command()
             .args([mode, "--dialect=rakitzis", "-i"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -813,7 +813,7 @@ fn ordinary_slots_and_structured_identity() {
     use std::os::unix::ffi::OsStringExt;
 
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("RCRS_COMPAT")
             .args(["--structured-data", "--dialect", dialect, "-c"])
             .arg(
@@ -850,7 +850,7 @@ relay $1 'two words' '' '*'
 #[test]
 fn scalar_context_and_key_validation() {
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("RCRS_COMPAT")
             .args(["--structured-data", "--dialect", dialect, "-c"])
             .arg(
@@ -893,7 +893,7 @@ fn native_conditional_spelling_by_logical_line() {
     std::fs::write(&script, source).unwrap();
     for dialect in ["plan9port", "rakitzis"] {
         let command = || {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            let mut command = common::rcrs_command();
             command
                 .env_remove("RCRS_COMPAT")
                 .args(["--structured-data", "--dialect", dialect]);
@@ -942,7 +942,7 @@ fn native_conditional_spelling_by_logical_line() {
 #[test]
 fn collection_punctuation_starts_new_rc_expressions() {
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_remove("RCRS_COMPAT")
             .env("HOME", "/task3-home")
             .args(["--structured-data", "--dialect", dialect, "-c"])
@@ -1005,7 +1005,7 @@ v={{a, b}}
 for (i in $v) { show $i; v={{changed}} }
 "#;
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args(["--structured-data", "--dialect", dialect, "-c", source])
             .output()
             .unwrap();
@@ -1074,7 +1074,7 @@ echo $x
 "#;
     for dialect in ["plan9port", "rakitzis"] {
         let run = |source: &str| {
-            Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            common::rcrs_command()
                 .current_dir(&directory)
                 .args(["--structured-data", "--dialect", dialect, "-c", source])
                 .output()
@@ -1129,7 +1129,7 @@ empty={{}}
         let source = format!(
             "{source}\n/usr/bin/printf '<%s>\\n' {join}d; /usr/bin/printf '<%s>\\n' {join}empty\n"
         );
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args(["--structured-data", "--dialect", dialect, "-c", &source])
             .arg(std::ffi::OsString::from_vec(b"byte\xff word".to_vec()))
             .output()
@@ -1174,7 +1174,7 @@ cat target
 :to-string {{a, b}} || echo rejected
 "#;
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .current_dir(&directory)
             .args(["--structured-data", "--dialect", dialect, "-c", source])
             .output()
@@ -1196,7 +1196,7 @@ fn projected_nul_is_allowed_by_internal_word_operations_only() {
     let source = r#"w=**{:parse json '"a\u0000b"'}
 ~ $w $w || exit 1
 builtin echo $w"#;
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args([
             "--clean",
             "--structured-data",
@@ -1211,7 +1211,7 @@ builtin echo $w"#;
     assert_eq!(output.stdout, b"a\x00b\n");
 
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args([
                 "--clean",
                 "--structured-data",
@@ -1233,7 +1233,7 @@ builtin echo $w"#;
 
 fn native_dialects(source: &str) -> impl Iterator<Item = (&'static str, Output)> + '_ {
     ["plan9port", "rakitzis"].into_iter().map(move |dialect| {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args(["--structured-data", "--dialect", dialect, "-c", source])
             .output()
             .unwrap();
@@ -1558,7 +1558,7 @@ $0 -c greet"#,
 fn lambda_process_effects_reach_current_shell() {
     for dialect in ["plan9port", "rakitzis"] {
         let directory = std::env::temp_dir().canonicalize().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .args([
                 "--structured-data",
                 "--dialect",
@@ -1723,7 +1723,7 @@ fn retired_commands_and_unimported_to_use_ordinary_dispatch() {
         .into_iter()
         .flat_map(|dialect| {
             ["--structured-data", "--rc-compat"].map(|mode| {
-                let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+                let output = common::rcrs_command()
                     .env("PATH", &directory)
                     .args([mode, "--dialect", dialect, "-c", "data discard unused; data test predicate; data emit json value; emit value; to json value"])
                     .output()
@@ -1841,7 +1841,7 @@ fn file_descriptor_routing_selects_application_boundary() {
 }
 
 fn byte_composition(dialect: &str, source: &str) -> std::process::Output {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    common::rcrs_command()
         .args(["--dialect", dialect, "--structured-data", "-c", source])
         .output()
         .unwrap()

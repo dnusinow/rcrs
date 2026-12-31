@@ -1,5 +1,7 @@
+mod common;
+
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn run(example: &str, source: &str) -> String {
     let plan9port = run_in_dialect("plan9port", "% ", example, source);
@@ -8,7 +10,7 @@ fn run(example: &str, source: &str) -> String {
 }
 
 fn run_in_dialect(dialect: &str, prompt: &str, example: &str, source: &str) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args([&format!("--dialect={dialect}"), "-p", "-i"])
         .env("RCRS_HISTORY_PERSIST", "0")
         .stdin(Stdio::piped())

@@ -652,11 +652,17 @@ impl Shell {
 
     pub fn finish(&mut self) -> Result<i32, Error> {
         if !self.in_child && self.has_function(b"sigexit") {
+            let saved_status = self.status();
+            let saved_words = self.variable(b"status").unwrap_or_default();
             self.flow = Flow::Normal;
-            self.run_function(b"sigexit", &[])?;
+            let result = self.run_function(b"sigexit", &[]);
             self.take_data_result();
             self.remove_callable(b"sigexit");
             self.functions.remove(b"sigexit".as_slice());
+            result?;
+            if self.structured_data() && !matches!(self.flow, Flow::Exit | Flow::Errexit) {
+                self.restore_status(saved_status, saved_words);
+            }
         }
         if self.dialect == Dialect::Plan9Port
             && self.lookup(b"status").is_some_and(|words| words.len() > 1)
@@ -3089,9 +3095,9 @@ impl Shell {
                 | b"true"
                 | b"false"
         ) || self.dialect == Dialect::Plan9Port && name == b"rfork"
-            || self.dialect == Dialect::Rakitzis && matches!(name, b"echo" | b"umask")
+            || self.dialect == Dialect::Rakitzis && name == b"echo"
             || (self.structured_data() || self.dialect == Dialect::Rakitzis)
-                && matches!(name, b"break" | b"continue" | b"return")
+                && matches!(name, b"break" | b"continue" | b"return" | b"umask")
             || self.jobs.is_some() && matches!(name, b"jobs" | b"fg" | b"bg")
             || self.structured_data()
                 && (matches!(
@@ -3336,7 +3342,7 @@ impl Shell {
                     Flow::Continue
                 };
             }
-            b"umask" if self.dialect == Dialect::Rakitzis => {
+            b"umask" if self.structured_data() || self.dialect == Dialect::Rakitzis => {
                 match args {
                     [] => {
                         let mask = unsafe { libc::umask(0) };

@@ -1,11 +1,10 @@
+mod common;
+
 use std::process::Command;
 
 #[test]
 fn reports_its_version() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
-        .arg("--version")
-        .output()
-        .unwrap();
+    let output = common::rcrs_command().arg("--version").output().unwrap();
 
     assert!(output.status.success());
     assert_eq!(
@@ -22,7 +21,7 @@ fn initializes_an_rc_file_and_preserves_user_edits() {
         let config_root = root.join("custom config");
         let rc = config_root.join("rcrs/rc");
         let init = || {
-            Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            common::rcrs_command()
                 .arg("--init")
                 .env("XDG_CONFIG_HOME", &config_root)
                 .env("HOME", &root)
@@ -39,7 +38,7 @@ fn initializes_an_rc_file_and_preserves_user_edits() {
                 .lines()
                 .all(|line| line.is_empty() || line.starts_with('#'))
         );
-        let check = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let check = common::rcrs_command()
             .arg("--check")
             .arg(&rc)
             .output()
@@ -79,7 +78,7 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
     std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o640)).unwrap();
     for dialect in ["plan9port", "rakitzis"] {
         let run = |path: &std::path::Path| {
-            Command::new(env!("CARGO_BIN_EXE_rcrs"))
+            common::rcrs_command()
                 .current_dir(&root)
                 .args(["--dialect", dialect, "--migrate-profile"])
                 .arg(path)
@@ -101,7 +100,7 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
         let repeated = run(&copy);
         assert!(repeated.status.success(), "{repeated:?}");
         assert_eq!(repeated.stdout, migrated.stdout);
-        let check = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let check = common::rcrs_command()
             .current_dir(&root)
             .args(["--dialect", dialect, "--structured-data", "--check"])
             .arg(&copy)
@@ -138,7 +137,7 @@ fn migrate_profile_writes_a_passive_copy_and_preserves_original_bytes() {
 fn clean_invocation_ignores_environment_functions_in_both_dialects() {
     for (dialect, function) in [("plan9port", "fn#sigexit"), ("rakitzis", "fn_sigexit")] {
         let run = |clean: bool| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            let mut command = common::rcrs_command();
             command
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -171,7 +170,7 @@ fn relative_xdg_configuration_uses_the_absolute_home_fallback() {
     let _cleanup = Cleanup(root.clone());
     let home = root.join("home");
     std::fs::create_dir(&home).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .current_dir(&root)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", "relative-config")
@@ -185,7 +184,7 @@ fn relative_xdg_configuration_uses_the_absolute_home_fallback() {
 
 #[test]
 fn shell_owned_lookup_and_redirection_diagnostics_escape_control_bytes() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args([
             "--clean",
             "-c",
@@ -210,7 +209,7 @@ fn shell_owned_lookup_and_redirection_diagnostics_escape_control_bytes() {
 fn checks_source_without_running_it() {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--check", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -226,7 +225,7 @@ fn checks_source_without_running_it() {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stdout.is_empty());
-    let mut invalid = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut invalid = common::rcrs_command()
         .args(["--check", "-"])
         .stdin(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -246,7 +245,7 @@ fn checks_source_without_running_it() {
 #[test]
 fn strict_syntax_checks_limit_deep_nesting() {
     let source = format!("{} echo okay {}", "{ ".repeat(160), " }".repeat(160));
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args(["--clean", "-n", "-c", &source])
         .output()
         .unwrap();
@@ -259,7 +258,7 @@ fn strict_syntax_checks_limit_deep_nesting() {
 
 #[test]
 fn runs_command_strings_with_positional_arguments() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args(["-c", "echo $1", "two words"])
         .output()
         .unwrap();
@@ -270,7 +269,7 @@ fn runs_command_strings_with_positional_arguments() {
 
 #[test]
 fn rejects_invalid_dialect() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let output = common::rcrs_command()
         .args(["--dialect=unknown", "-c", "echo hello"])
         .output()
         .unwrap();
@@ -285,7 +284,7 @@ fn preview_retains_fast_callback_when_another_times_out() {
     use std::io::Write;
     use std::process::Stdio;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(["--dialect=plan9port", "-i"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -314,7 +313,7 @@ fn interactive_shell_exports_its_executable_as_shell() {
     use std::process::Stdio;
 
     let executable = env!("CARGO_BIN_EXE_rcrs");
-    let mut child = Command::new(executable)
+    let mut child = common::rcrs_command()
         .args(["-p", "-i"])
         .env("SHELL", "/bin/zsh")
         .env("RCRS_HISTORY_PERSIST", "0")
@@ -361,9 +360,9 @@ fn interactive_shell_exports_its_executable_as_shell() {
 #[test]
 fn interactive_prompt_displays_only_final_successful_structured_results() {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     for dialect in ["plan9port", "rakitzis"] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let mut child = common::rcrs_command()
             .args(["--dialect", dialect, "--structured-data", "-p", "-i"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -408,7 +407,7 @@ fn native_child_record_is_mode_checked_passively_and_ignored_in_classic() {
         }).to_string()
         };
         let run = |transport: &str, mode: &str, clean: bool| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_rcrs"));
+            let mut command = common::rcrs_command();
             command
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -491,7 +490,7 @@ fn native_child_record_is_mode_checked_passively_and_ignored_in_classic() {
 #[test]
 fn classic_environment_keeps_transport_like_word_keys() {
     for dialect in ["plan9port", "rakitzis"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+        let output = common::rcrs_command()
             .env_clear()
             .env("rcrs#child", "root")
             .env("rcrs#child.0", "chunk")
