@@ -14,6 +14,7 @@ use std::process::Command;
 use std::rc::Rc;
 
 const GIT: &[u8] = include_bytes!("catalog/git.rc");
+const BD: &[u8] = include_bytes!("catalog/bd.rc");
 const FLAWS: &[u8] = include_bytes!("catalog/flaws.rc");
 const GH: &[u8] = include_bytes!("catalog/gh.rc");
 const TERRAFORM: &[u8] = include_bytes!("catalog/terraform.rc");
@@ -44,6 +45,7 @@ fn script(ctx: &Context) -> Option<&'static [u8]> {
         return None;
     }
     match ctx.command.as_deref()? {
+        "bd" => Some(BD),
         "flaws" => Some(FLAWS),
         "gh" => Some(GH),
         "terraform" => Some(TERRAFORM),
@@ -95,7 +97,7 @@ pub(super) fn is_dynamic(ctx: &Context) -> bool {
         && ctx.command.as_deref().is_some_and(|command| {
             matches!(
                 command,
-                "brew"
+                "bd" | "brew"
                     | "cargo"
                     | "docker"
                     | "flaws"
@@ -272,6 +274,35 @@ pub(super) fn candidates(
                 super::executable_path(program, &env)
                     .and_then(|path| path.into_os_string().into_string().ok()),
             ),
+            ("comp-json-items", _) if !allow_external => return Some(0),
+            (
+                "comp-json-items",
+                [
+                    group,
+                    value_field,
+                    desc_field,
+                    fallback_desc,
+                    program,
+                    args @ ..,
+                ],
+            ) => {
+                for (value, description) in json_items(&env, value_field, desc_field, program, args)
+                {
+                    if value.starts_with(&ctx.prefix) {
+                        let description =
+                            description.filter(|text| !text.is_empty()).or_else(|| {
+                                (!fallback_desc.is_empty()).then(|| (*fallback_desc).into())
+                            });
+                        result.push(Candidate {
+                            group: (!group.is_empty()).then(|| (*group).into()),
+                            description,
+                            suffix: Suffix::Space,
+                            ..Candidate::word(value)
+                        });
+                    }
+                }
+                return Some(0);
+            }
             (
                 "comp-run" | "comp-flaws" | "comp-json-field" | "comp-json-keys"
                 | "comp-json-keys-at",
@@ -470,6 +501,45 @@ fn collect_json_field(value: &Value, path: &[&str], output: &mut Vec<String>) {
         Value::String(value) | Value::Number(value) => output.push(value.clone()),
         _ => {}
     }
+}
+
+fn json_items(
+    env: &Environment,
+    value_field: &str,
+    desc_field: &str,
+    program: &str,
+    args: &[&str],
+) -> Vec<(String, Option<String>)> {
+    let Some(output) = command_output(env, program, args) else {
+        return Vec::new();
+    };
+    let Ok(Value::Vector(items)) = crate::data::parse("json", &output) else {
+        return Vec::new();
+    };
+    let field_text = |fields: &[(String, Value)], name: &str| -> Option<String> {
+        fields.iter().find_map(|(key, value)| {
+            (key == name).then(|| match value {
+                Value::String(text) | Value::Number(text) => Some(text.clone()),
+                _ => None,
+            })?
+        })
+    };
+    let mut pairs = Vec::new();
+    for item in items {
+        let Value::Dict(fields) = item else {
+            continue;
+        };
+        let Some(value) = field_text(&fields, value_field) else {
+            continue;
+        };
+        let description = (!desc_field.is_empty())
+            .then(|| field_text(&fields, desc_field))
+            .flatten()
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty());
+        pairs.push((value, description));
+    }
+    pairs
 }
 
 fn json_keys(env: &Environment, program: &str, args: &[&str]) -> Vec<String> {

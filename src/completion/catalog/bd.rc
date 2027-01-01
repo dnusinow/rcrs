@@ -1,0 +1,868 @@
+# Beads (bd) issue tracker completion with bounded local queries.
+fn bd-global-options {
+    comp-item --actor options 'Actor name for audit trail' space
+    comp-item --cpu-profile options 'Generate CPU profile' space
+    comp-item --database options 'Override server database name' space
+    comp-item --db options 'Database path or name override' space
+    comp-item -C options 'Run from another directory' space
+    comp-item --directory options 'Run from another directory' space
+    comp-item --dolt-auto-commit options 'Dolt auto-commit policy (off|on|batch)' space
+    comp-item --global options 'Use the global shared-server database' space
+    comp-item -h options 'Show command help' space
+    comp-item --help options 'Show command help' space
+    comp-item --ignore-schema-skew options 'Proceed despite forward schema drift' space
+    comp-item --json options 'Output in JSON format' space
+    comp-item --mem-profile options 'Write heap profile to file' space
+    comp-item --no-color options 'Disable color output' space
+    comp-item -q options 'Suppress non-essential output' space
+    comp-item --quiet options 'Suppress non-essential output' space
+    comp-item --readonly options 'Read-only mode: block writes' space
+    comp-item -R options 'Use a named service remote' space
+    comp-item --remote options 'Use a named service remote' space
+    comp-item --sandbox options 'Disable Dolt auto-push' space
+    comp-item -v options 'Enable verbose output' space
+    comp-item --verbose options 'Enable verbose output' space
+}
+
+fn bd-commands {
+    comp-item assign commands 'Assign an issue to someone' space
+    comp-item blocked commands 'Show blocked issues' space
+    comp-item close commands 'Close one or more issues' space
+    comp-item comment commands 'Add a comment to an issue' space
+    comp-item comments commands 'View or manage issue comments' space
+    comp-item config commands 'Manage configuration settings' space
+    comp-item count commands 'Count issues matching filters' space
+    comp-item create commands 'Create a new issue' space
+    comp-item defer commands 'Defer one or more issues' space
+    comp-item delete commands 'Delete one or more issues' space
+    comp-item dep commands 'Manage dependencies' space
+    comp-item diff commands 'Show changes between commits or branches' space
+    comp-item doctor commands 'Check and fix beads health' space
+    comp-item dolt commands 'Configure Dolt database settings' space
+    comp-item edit commands 'Edit an issue field in $EDITOR' space
+    comp-item epic commands 'Epic management commands' space
+    comp-item export commands 'Export issues to JSONL format' space
+    comp-item federation commands 'Manage peer-to-peer federation' space
+    comp-item forget commands 'Remove a persistent memory' space
+    comp-item formula commands 'Manage workflow formulas' space
+    comp-item graph commands 'Display issue dependency graph' space
+    comp-item help commands 'Help about any command' space
+    comp-item history commands 'Show version history for an issue' space
+    comp-item hooks commands 'Manage git hooks for beads' space
+    comp-item import commands 'Import issues from JSONL' space
+    comp-item init commands 'Initialize bd in this directory' space
+    comp-item kv commands 'Key-value store commands' space
+    comp-item label commands 'Manage issue labels' space
+    comp-item lint commands 'Check issues for missing sections' space
+    comp-item list commands 'List issues' space
+    comp-item memories commands 'List or search persistent memories' space
+    comp-item mol commands 'Molecule commands (work templates)' space
+    comp-item note commands 'Append a note to an issue' space
+    comp-item orphans commands 'Identify orphaned open issues' space
+    comp-item prime commands 'Output workflow context' space
+    comp-item priority commands 'Set the priority of an issue' space
+    comp-item q commands 'Quick capture an issue' space
+    comp-item query commands 'Query issues with query language' space
+    comp-item ready commands 'Show ready work' space
+    comp-item recall commands 'Retrieve a persistent memory' space
+    comp-item remember commands 'Store a persistent memory' space
+    comp-item remote commands 'Manage HTTP and BDP services' space
+    comp-item rename commands 'Rename an issue ID' space
+    comp-item reopen commands 'Reopen one or more closed issues' space
+    comp-item search commands 'Search issues by text query' space
+    comp-item show commands 'Show issue details' space
+    comp-item stale commands 'Show stale issues' space
+    comp-item status commands 'Show issue database statistics' space
+    comp-item statuses commands 'List valid issue statuses' space
+    comp-item supersede commands 'Mark an issue as superseded' space
+    comp-item sync commands 'Sync with federation remote' space
+    comp-item tag commands 'Add a label to an issue' space
+    comp-item todo commands 'Manage TODO items' space
+    comp-item types commands 'List valid issue types' space
+    comp-item unclaim commands 'Release a claimed issue' space
+    comp-item undefer commands 'Restore deferred issues to open' space
+    comp-item update commands 'Update one or more issues' space
+    comp-item vc commands 'Version control operations' space
+    comp-item version commands 'Print version information' space
+    comp-item where commands 'Show active beads location' space
+    comp-item worktree commands 'Manage git worktrees' space
+    comp-group commands admin ado audit auth backup batch bootstrap branch children compact \
+        completion conflicts connect context cook create-form disconnect duplicate duplicates \
+        events find-duplicates flatten gate gc github gitlab heartbeat human info init-safety \
+        jira linear link mail merge-slot metrics migrate migrate-personal notion onboard ping \
+        preflight promote provenance prune purge quickstart reclaim recompute-blocked \
+        rename-prefix repo restore rules schema serve set-state setup ship sql state swarm \
+        upgrade versions
+}
+
+fn bd-prefixed-group {
+    group=$1 prefix=$2 {
+        shift 2
+        for (val in $*) comp-group $group $prefix^$val
+    }
+}
+
+fn bd-issue-types {
+    bd-prefixed-group types $1 task bug feature chore epic decision spike story milestone
+    if (~ $2 all) bd-prefixed-group types $1 message molecule gate event
+}
+
+fn bd-statuses {
+    bd-prefixed-group statuses $1 open in_progress blocked deferred closed pinned hooked
+}
+
+fn bd-priorities {
+    bd-prefixed-group priorities $1 0 1 2 3 4 P0 P1 P2 P3 P4
+}
+
+fn bd-dep-types {
+    bd-prefixed-group 'dependency types' $1 blocks tracks related parent-child discovered-from \
+        until caused-by validates relates-to supersedes
+}
+
+fn bd-auto-commit-values {
+    bd-prefixed-group values $1 off on batch
+}
+
+fn bd-strategy-values {
+    bd-prefixed-group strategies $1 ours theirs
+}
+
+fn bd-sort-fields {
+    bd-prefixed-group fields $1 priority created updated closed status id title type assignee
+}
+
+fn bd-ready-sort-fields {
+    bd-prefixed-group fields $1 priority hybrid oldest
+}
+
+fn bd-mol-types {
+    bd-prefixed-group types $1 work swarm patrol
+}
+
+fn bd-wisp-types {
+    bd-prefixed-group types $1 heartbeat ping patrol gc_report recovery error escalation
+}
+
+fn bd-bond-types {
+    bd-prefixed-group types $1 sequential parallel conditional
+}
+
+fn bd-formula-types {
+    bd-prefixed-group types $1 workflow expansion aspect convoy
+}
+
+fn bd-storage-classes {
+    bd-prefixed-group values $1 versioned unversioned ephemeral
+}
+
+fn bd-doctor-checks {
+    bd-prefixed-group checks $1 artifacts conventions export pollution validate
+}
+
+fn bd-dolt-set-keys {
+    comp-item database keys 'Database name' space
+    comp-item host keys 'Server host' space
+    comp-item port keys 'Server port' space
+    comp-item user keys 'MySQL user' space
+    comp-item data-dir keys 'Custom Dolt data directory' space
+}
+
+fn bd-hook-names {
+    comp-group hooks pre-commit post-merge pre-push post-checkout prepare-commit-msg
+}
+
+fn bd-issues {
+    if (~ $override yes) return
+    switch ($1) {
+    case all
+        comp-json-items issues id title Issue bd --readonly list --brief --all --limit 100 --json
+    case closed
+        comp-json-items issues id title 'Closed issue' bd --readonly list --brief --status closed --limit 100 --json
+    case deferred
+        comp-json-items issues id title 'Deferred issue' bd --readonly list --brief --status deferred --limit 100 --json
+    case in_progress
+        comp-json-items issues id title 'In-progress issue' bd --readonly list --brief --status in_progress --limit 100 --json
+    case *
+        comp-json-items issues id title Issue bd --readonly list --brief --limit 100 --json
+    }
+}
+
+fn bd-issues-prefixed {
+    if (~ $override yes) return
+    prefix=$1
+    for (id in **{comp-json-field id bd --readonly list --brief --limit 100 --json})
+        comp-item $prefix^$id issues Issue space
+}
+
+fn bd-labels {
+    if (~ $override yes) return
+    for (label in **{comp-json-field label bd --readonly label list-all --json})
+        comp-item $1^$label labels Label space
+}
+
+fn bd-memories {
+    if (~ $override yes) return
+    for (key in **{comp-json-keys bd --readonly memories --json}) {
+        if (! ~ $key schema_version) comp-item $1^$key memories Memory space
+    }
+}
+
+fn bd-config-keys {
+    if (~ $override yes) return
+    for (key in **{comp-json-keys bd --readonly config list --json}) {
+        if (! ~ $key schema_version) comp-item $key 'config keys' 'Config key' space
+    }
+}
+
+fn bd-kv-keys {
+    if (~ $override yes) return
+    for (key in **{comp-json-keys bd --readonly kv list --json}) {
+        if (! ~ $key schema_version) comp-item $key 'kv keys' 'KV key' space
+    }
+}
+
+fn bd-dolt-remotes {
+    if (~ $override yes) return
+    if (~ $1 '') comp-json-items remotes name url 'Dolt remote' bd --readonly dolt remote list --json
+    if not {
+        for (remote in **{comp-json-field name bd --readonly dolt remote list --json})
+            comp-item $1^$remote remotes 'Dolt remote' space
+    }
+}
+
+fn bd-federation-peers {
+    if (~ $override yes) return
+    if (~ $1 '') comp-json-items peers Name URL 'Federation peer' bd --readonly federation list-peers --json
+    if not {
+        for (peer in **{comp-json-field Name bd --readonly federation list-peers --json})
+            comp-item $1^$peer peers 'Federation peer' space
+    }
+}
+
+fn bd-worktrees {
+    if (~ $override yes) return
+    comp-json-items worktrees name branch Worktree bd --readonly worktree list --json
+}
+
+fn bd-formulas {
+    if (~ $override yes) return
+    comp-json-items formulas name description Formula bd --readonly formula list --json
+}
+
+fn bd-service-remotes {
+    if (~ $override yes) return
+    comp-json-items remotes name url 'Service remote' bd --readonly remote list --json
+}
+
+fn bd-subcommand-options {
+    switch ($command^':'^$subcommand) {
+    case show:
+        comp-group options --as-of --brief-deps --children --comments-tail --current --head --id \
+            --include-comments --include-dependents --local-time --long --refs --short --thread -w --watch
+    case list:
+        comp-group options --all -a --assignee --brief --closed-after --closed-before --created-after \
+            --created-before --defer-after --defer-before --deferred --deps --desc-contains --due-after \
+            --due-before --empty-description --exclude-label --exclude-type --external-contains \
+            --external-ref --flat --format --has-metadata-key --id --include-all-types \
+            --include-comments --include-ephemeral --include-gates --include-infra --include-templates \
+            -l --label --label-any --label-pattern --label-regex -n --limit --long --max-rows \
+            --metadata-field --mol-type --no-assignee --no-labels --no-pager --no-parent --no-pinned \
+            --notes-contains --offset --overdue --parent --pinned --pretty -p --priority \
+            --priority-max --priority-min --ready -r --reverse --skip-labels --sort --spec -s --status \
+            --title --title-contains --tree -t --type --updated-after --updated-before -w --watch \
+            --wisp-type
+    case create:
+        comp-group options --acceptance --allow-empty-description --append-notes -a --assignee \
+            --body-file --context --defer --deps -d --description --design --design-file --dry-run \
+            --due --ephemeral -e --estimate --event-actor --event-category --event-payload \
+            --event-target --external-ref -f --file --force --graph --id -l --labels --metadata \
+            --mol-type --no-history --no-inherit-labels --notes --parent -p --priority --repo \
+            --silent --skills --spec-id -s --status --stdin --storage-class --title -t --type \
+            --validate --waits-for --waits-for-gate --wisp-type
+    case update:
+        comp-group options --acceptance -l --add-label --allow-empty-description --append-notes \
+            -a --assignee --await-id --body-file --claim --clear-notes --defer -d --description \
+            --design --design-file --due --ephemeral -e --estimate --external-ref --force --history \
+            --if-assignee --if-revision --if-status --metadata --no-history --notes --parent \
+            --persistent -p --priority --remove-label --session --set-labels --set-metadata --spec-id \
+            -s --status --stdin --title --ttl -t --type --unset-metadata
+    case close:
+        comp-group options --claim-next --continue -f --force --if-revision --no-auto -r --reason \
+            --reason-file --session --suggest-next
+    case reopen:
+        comp-group options --if-revision -r --reason
+    case delete:
+        comp-group options --cascade --dry-run -f --force --from-file --if-revision
+    case comment:
+        comp-group options --file --stdin
+    case comments:
+        comp-group options --local-time
+    case comments:add
+        comp-group options -a --author -f --file
+    case ready:
+        comp-group options -a --assignee --brief --claim --exclude-label --exclude-type --explain \
+            --flat --gated --has-metadata-key --include-deferred --include-ephemeral -l --label \
+            --label-any --label-pattern --label-regex -n --limit --max-rows --metadata-field --mol \
+            --mol-type --offset --parent --plain --pretty -p --priority -s --sort --ttl -t --type \
+            -u --unassigned
+    case blocked:
+        comp-group options --exclude-label --flags -l --label --label-any --parent --raw
+    case search:
+        comp-group options -a --assignee --closed-after --closed-before --created-after \
+            --created-before --desc-contains --empty-description --external-contains \
+            --has-metadata-key -l --label --label-any -n --limit --long --metadata-field \
+            --no-assignee --no-labels --notes-contains --priority-max --priority-min --query \
+            -r --reverse --sort -s --status -t --type --updated-after --updated-before
+    case count:
+        comp-group options -a --assignee --by-assignee --by-label --by-priority --by-status \
+            --by-type --closed-after --closed-before --created-after --created-before \
+            --desc-contains --empty-description --exclude-status --exclude-type --has-metadata-key \
+            --id --include-ephemeral --include-infra -l --label --label-any --metadata-field \
+            --no-assignee --no-labels --no-parent --notes-contains --parent -p --priority \
+            --priority-max --priority-min -s --status --title --title-contains -t --type \
+            --updated-after --updated-before
+    case stale:
+        comp-group options -d --days --exclude-label -l --label --label-any -n --limit -s --status
+    case status:
+        comp-group options --all --assigned --no-activity --no-blocked
+    case lint:
+        comp-group options -s --status -t --type
+    case graph:
+        comp-group options --all --box --compact --dot --html --max-rows --open
+    case history:
+        comp-group options --events --limit
+    case assign:
+        comp-group options --force --if-revision
+    case unclaim:
+        comp-group options --force --if-assignee -r --reason
+    case defer:
+        comp-group options --reason --until
+    case edit:
+        comp-group options --acceptance --description --design --notes --title
+    case note:
+        comp-group options --file --stdin
+    case duplicate:
+        comp-group options --of
+    case supersede:
+        comp-group options --with
+    case export:
+        comp-group options --all --exclude-owner --include-infra --include-memories -o --output --scrub
+    case import:
+        comp-group options --allow-stale --dedup --dry-run -i --input
+    case sync:
+        comp-group options --attempts --no-adopt --remote -y --yes
+    case init:
+        comp-group options --agents-file --agents-profile --agents-template --backend --contributor \
+            --debug --destroy-token --discard-remote --external --force --from-jsonl \
+            --init-if-missing --no-adopt --non-interactive -p --prefix --proxied-server \
+            --recreate-missing --reinit-local --remote --role --server --server-host --server-port \
+            --server-socket --server-tls --server-user --setup-exclude --shared-server --skip-agents \
+            --skip-hooks --stealth --team --team-server -y --yes
+    case doctor:
+        comp-group options --agent --check --check-health --clean --deep --dry-run --fix \
+            --fix-child-parent -i --interactive --migration --orchestrator \
+            --orchestrator-duplicates-threshold -o --output --perf --server -y --yes
+    case prime:
+        comp-group options --export --full --hook-json --max-memories --max-memory-chars --mcp \
+            --memories-only --no-memories --stealth
+    case remember:
+        comp-group options --force --key
+    case q:
+        comp-group options -l --labels --parent -p --priority -t --type
+    case query:
+        comp-group options -a --all -n --limit --long --offset --parse-only -r --reverse --sort
+    case children:
+        comp-group options --pretty
+    case set-state:
+        comp-group options --reason
+    case dep:
+        comp-group options -b --blocks --no-cycle-check
+    case dep:add
+        comp-group options --blocked-by --depends-on --file --no-cycle-check -t --type
+    case dep:list
+        comp-group options --direction -t --type
+    case dep:tree
+        comp-group options --direction --format -d --max-depth --max-rows --reverse \
+            --show-all-paths --status
+    case dep:cycles
+        comp-group options --include-tracks --limit
+    case dolt:commit
+        comp-group options -m --message
+    case dolt:push
+        comp-group options --force --no-adopt --remote -y --yes
+    case dolt:pull
+        comp-group options --remote --strategy
+    case dolt:set
+        comp-group options --update-config
+    case dolt:start dolt:stop
+        comp-group options --force
+    case config:set
+        comp-group options --force-git-tracked
+    case label:remove
+        comp-group options --prefix
+    case label:rename
+        comp-group options --dry-run
+    case epic:status
+        comp-group options --eligible-only
+    case epic:close-eligible
+        comp-group options --dry-run -r --reason
+    case mol:pour
+        comp-group options --assignee --attach --attach-type --dry-run --var
+    case mol:bond
+        comp-group options --as --dry-run --ephemeral --pour --ref --type --var
+    case mol:burn
+        comp-group options --dry-run --force
+    case mol:squash
+        comp-group options --dry-run --keep-children --summary
+    case mol:show
+        comp-group options -p --parallel
+    case mol:wisp
+        comp-group options --dry-run --root-only --var
+    case formula:list
+        comp-group options --type
+    case formula:convert
+        comp-group options --all --delete --stdout
+    case hooks:install
+        comp-group options --beads --chain --force --shared
+    case vc:commit
+        comp-group options -m --message --stdin
+    case vc:merge
+        comp-group options --strategy
+    case federation:add-peer
+        comp-group options -p --password --sovereignty -u --user
+    case federation:sync
+        comp-group options --peer --strategy
+    case federation:status
+        comp-group options --peer
+    case worktree:create
+        comp-group options --branch
+    case worktree:remove
+        comp-group options --force --merged-into
+    case todo:add
+        comp-group options -d --description -p --priority
+    case todo:done
+        comp-group options --reason
+    case todo:list
+        comp-group options --all
+    case kv:list
+        comp-group options --prefix
+    }
+}
+
+fn bd-is-group-command {
+    ~ $1 dep dolt config label epic mol formula hooks vc federation worktree admin audit auth \
+        backup comments completion conflicts events gate graph kv merge-slot metrics migrate \
+        remote repo rules swarm todo upgrade jira linear github gitlab ado notion
+}
+
+fn bd-is-subcommand {
+    switch ($1^':'^$2) {
+    case dep:add dep:cycles dep:list dep:relate dep:remove dep:tree dep:unrelate \
+        comments:add comments:list graph:check
+        ~ 1 1
+    case dep:* comments:* graph:*
+        ~ 1 0
+    case *
+        bd-is-group-command $1
+    }
+}
+
+fn bd-complete-flag-value {
+    flag=$1
+    prefix=$2
+    switch ($flag) {
+    case --dolt-auto-commit
+        bd-auto-commit-values $prefix
+    case -C --directory --db --mem-profile -f --file --body-file --design-file --reason-file \
+        --from-file -o --output -i --input --graph --agents-file
+        if (~ $prefix '') comp-paths
+    case -t --type
+        switch ($command^':'^$subcommand) {
+        case dep:add dep:list
+            bd-dep-types $prefix
+        case formula:list
+            bd-formula-types $prefix
+        case mol:bond
+            bd-bond-types $prefix
+        case list: search: count:
+            bd-issue-types $prefix all
+        case *
+            bd-issue-types $prefix core
+        }
+    case --exclude-type
+        bd-issue-types $prefix all
+    case -s --status
+        if (~ $command ready && ~ $flag -s) bd-ready-sort-fields $prefix
+        if not bd-statuses $prefix
+    case --if-status --exclude-status
+        bd-statuses $prefix
+    case -p --priority --priority-min --priority-max
+        if (~ $flag --priority --priority-min --priority-max || ! ~ $command init federation mol)
+            bd-priorities $prefix
+    case --sort
+        if (~ $command ready) bd-ready-sort-fields $prefix
+        if not bd-sort-fields $prefix
+    case --direction
+        if (~ $command^':'^$subcommand dep:tree) bd-prefixed-group directions $prefix down up both
+        if not bd-prefixed-group directions $prefix down up
+    case --format
+        if (~ $command^':'^$subcommand dep:tree) bd-prefixed-group formats $prefix mermaid
+        if not bd-prefixed-group formats $prefix digraph dot json
+    case --strategy
+        bd-strategy-values $prefix
+    case --sovereignty
+        bd-prefixed-group tiers $prefix T1 T2 T3 T4
+    case --mol-type
+        bd-mol-types $prefix
+    case --wisp-type
+        bd-wisp-types $prefix
+    case --attach-type
+        bd-bond-types $prefix
+    case --storage-class
+        bd-storage-classes $prefix
+    case --waits-for-gate
+        bd-prefixed-group gates $prefix all-children any-children
+    case --deps
+        bd-prefixed-group modes $prefix scheduling all
+    case --check
+        bd-doctor-checks $prefix
+    case --parent -b --blocks --blocked-by --depends-on --of --with --id --waits-for
+        if (~ $prefix '') bd-issues active
+        if not bd-issues-prefixed $prefix
+    case -l --label --labels --add-label --remove-label --set-labels --label-any --exclude-label
+        bd-labels $prefix
+    case --key
+        if (~ $command remember) bd-memories $prefix
+    case --remote
+        if (~ $command^':'^$subcommand dolt:push dolt:pull sync:) bd-dolt-remotes $prefix
+    case --peer
+        bd-federation-peers $prefix
+    }
+}
+
+command=''
+subcommand=''
+subsubcommand=''
+operands=()
+pending=''
+override=no
+after_options=no
+
+for (arg in $comp_args) {
+    if (! ~ $pending '') {
+        pending=''
+    }
+    if not {
+        switch ($after_options^':'^$arg) {
+        case no:--
+            after_options=yes
+        case no:-C no:--directory no:--db no:--database no:-R
+            override=yes
+            pending=$arg
+        case 'no:-C'?* 'no:--directory='* 'no:--db='* 'no:--database='* 'no:-R'?*
+            override=yes
+        case no:--global
+            if (! ~ $command setup) override=yes
+        case no:--remote
+            if (~ $command^':'^$subcommand dolt:push dolt:pull sync: init:) pending=--remote
+            if not {
+                override=yes
+                pending=--remote
+            }
+        case 'no:--remote='*
+            if (! ~ $command^':'^$subcommand dolt:push dolt:pull sync: init:) override=yes
+        case no:--actor no:--dolt-auto-commit no:--mem-profile no:--assignee no:--author \
+            no:--closed-after no:--closed-before no:--created-after no:--created-before \
+            no:--defer-after no:--defer-before no:--desc-contains no:--due-after \
+            no:--due-before no:--exclude-label no:--exclude-status no:--exclude-type \
+            no:--external-contains no:--external-ref no:--format no:--has-metadata-key no:--id \
+            no:-l no:--label no:--labels no:--add-label no:--remove-label no:--set-labels \
+            no:--label-any no:--label-pattern no:--label-regex no:-n no:--limit no:--max-rows \
+            no:--metadata-field no:--mol no:--mol-type no:--notes-contains no:--offset no:--parent \
+            no:--priority no:--priority-max no:--priority-min no:--sort no:--spec no:--status \
+            no:--title no:--title-contains no:-t no:--type no:--updated-after no:--updated-before \
+            no:--wisp-type no:--acceptance no:--append-notes no:--body-file no:--context no:--defer \
+            no:--description no:--design no:--design-file no:--due no:-e no:--estimate \
+            no:--event-actor no:--event-category no:--event-payload no:--event-target no:--file \
+            no:--graph no:--metadata no:--notes no:--repo no:--skills no:--spec-id \
+            no:--storage-class no:--waits-for no:--waits-for-gate no:--await-id no:--if-assignee \
+            no:--if-revision no:--if-status no:--session no:--set-metadata no:--ttl \
+            no:--unset-metadata no:--reason no:--reason-file no:--from-file no:--query no:--days \
+            no:--of no:--with no:-o no:--output no:-i no:--input no:--attempts no:--agents-file \
+            no:--agents-profile no:--agents-template no:--backend no:--destroy-token no:--prefix \
+            no:--role no:--server-host no:--server-port no:--server-socket no:--server-user \
+            no:--check no:--migration no:--orchestrator-duplicates-threshold no:--max-memories \
+            no:--max-memory-chars no:--key no:-b no:--blocks no:--blocked-by no:--depends-on \
+            no:--direction no:--max-depth no:-m no:--message no:--strategy no:--attach \
+            no:--attach-type no:--var no:--as no:--ref no:--summary no:--password no:--sovereignty \
+            no:--peer no:--branch no:--merged-into no:--until no:--as-of no:--comments-tail \
+            no:--add
+            pending=$arg
+        case no:-a
+            if (! ~ $command query) pending=-a
+        case no:-d
+            pending=-d
+        case no:-f
+            if (~ $command create comment comments) pending=-f
+        case no:-p
+            if (! ~ $command^':'^$subcommand mol:show) pending=-p
+        case no:-r
+            if (! ~ $command list search query) pending=-r
+        case no:-s
+            pending=-s
+        case no:-u
+            if (~ $command federation) pending=-u
+        case no:-*
+        case *
+            if (~ $command '') command=$arg
+            if not {
+                if (~ $subcommand '' && bd-is-subcommand $command $arg) subcommand=$arg
+                if not {
+                    if (~ $subsubcommand '' && ~ $command^':'^$subcommand dolt:remote mol:wisp)
+                        subsubcommand=$arg
+                    if not operands=($operands $arg)
+                }
+            }
+        }
+    }
+}
+
+if (! ~ $pending '') {
+    bd-complete-flag-value $pending ''
+    exit 0
+}
+
+if (~ $after_options no) {
+    switch ($comp_prefix) {
+    case '--'*'='*
+        parts=**{comp-split-first '=' $comp_prefix}
+        bd-complete-flag-value $parts(1) $parts(1)^'='
+        exit 0
+    case -*
+        if (~ $command '') {
+            bd-global-options
+            comp-item -V options 'Print version information' space
+            comp-item --version options 'Print version information' space
+        }
+        if not {
+            bd-subcommand-options
+            bd-global-options
+        }
+        exit 0
+    }
+}
+
+if (~ $command '') {
+    bd-commands
+    exit 0
+}
+
+if (~ $subcommand '' && ~ $#operands 0) {
+    switch ($command) {
+    case dep
+        comp-item add subcommands 'Add a dependency' space
+        comp-item cycles subcommands 'Detect dependency cycles' space
+        comp-item list subcommands 'List dependencies or dependents' space
+        comp-item relate subcommands 'Create bidirectional relates_to link' space
+        comp-item remove subcommands 'Remove a dependency' space
+        comp-item tree subcommands 'Show dependency tree' space
+        comp-item unrelate subcommands 'Remove a relates_to link' space
+        bd-issues active
+        exit 0
+    case dolt
+        comp-item commit subcommands 'Commit pending changes' space
+        comp-item pull subcommands 'Pull commits from Dolt remote' space
+        comp-item push subcommands 'Push commits to Dolt remote' space
+        comp-item remote subcommands 'Manage Dolt remotes' space
+        comp-item set subcommands 'Set Dolt configuration value' space
+        comp-item show subcommands 'Show Dolt configuration' space
+        comp-item start subcommands 'Start Dolt server' space
+        comp-item status subcommands 'Show Dolt engine status' space
+        comp-item stop subcommands 'Stop Dolt server' space
+        comp-item test subcommands 'Test server connection' space
+        comp-group subcommands clean-databases drop-database killall secure-root
+        exit 0
+    case config
+        comp-item get subcommands 'Get a configuration value' space
+        comp-item list subcommands 'List all configuration' space
+        comp-item set subcommands 'Set a configuration value' space
+        comp-item show subcommands 'Show effective configuration' space
+        comp-item unset subcommands 'Delete a configuration value' space
+        comp-group subcommands apply drift set-many validate
+        exit 0
+    case label
+        comp-item add subcommands 'Add labels to issues' space
+        comp-item list subcommands 'List labels for an issue' space
+        comp-item list-all subcommands 'List all labels in use' space
+        comp-item propagate subcommands 'Propagate label to children' space
+        comp-item remove subcommands 'Remove labels from issues' space
+        comp-item rename subcommands 'Rename a label everywhere' space
+        exit 0
+    case epic
+        comp-group subcommands close-eligible status
+        exit 0
+    case mol
+        comp-group subcommands bond burn current distill last-activity pour progress ready seed \
+            show squash stale wisp
+        exit 0
+    case formula
+        comp-group subcommands convert list schema show
+        exit 0
+    case hooks
+        comp-group subcommands install list run uninstall
+        exit 0
+    case vc
+        comp-group subcommands commit merge status
+        exit 0
+    case federation
+        comp-group subcommands add-peer list-peers remove-peer status sync
+        exit 0
+    case worktree
+        comp-group subcommands create info list remove
+        exit 0
+    case admin
+        comp-group subcommands cleanup compact reset
+        exit 0
+    case audit
+        comp-group subcommands label record
+        exit 0
+    case auth
+        comp-group subcommands login logout status token
+        exit 0
+    case backup
+        comp-group subcommands init remove restore status sync
+        exit 0
+    case comments
+        comp-group subcommands add list
+        bd-issues active
+        exit 0
+    case completion
+        comp-group subcommands bash fish powershell zsh
+        exit 0
+    case conflicts
+        comp-group subcommands list resolve show
+        exit 0
+    case events
+        comp-group subcommands export prune tail
+        exit 0
+    case gate
+        comp-group subcommands add-waiter check create discover list resolve show
+        exit 0
+    case graph
+        comp-group subcommands check
+        bd-issues active
+        exit 0
+    case kv
+        comp-group subcommands clear get list set
+        exit 0
+    case merge-slot
+        comp-group subcommands acquire check create release
+        exit 0
+    case metrics
+        comp-group subcommands example off on
+        exit 0
+    case migrate
+        comp-group subcommands hooks issues legacy-sqlite schema sync
+        exit 0
+    case remote
+        comp-group subcommands add default list login logout providers remove show status whoami
+        exit 0
+    case repo
+        comp-group subcommands add list remove sync
+        exit 0
+    case rules
+        comp-group subcommands audit compact
+        exit 0
+    case swarm
+        comp-group subcommands create list status validate
+        exit 0
+    case todo
+        comp-group subcommands add done list
+        exit 0
+    case upgrade
+        comp-group subcommands ack review status
+        exit 0
+    case jira
+        comp-group subcommands pull push status sync
+        exit 0
+    case linear
+        comp-group subcommands pull push status sync teams
+        exit 0
+    case github
+        comp-group subcommands pull push repos status sync
+        exit 0
+    case gitlab ado
+        comp-group subcommands projects pull push status sync
+        exit 0
+    case notion
+        comp-group subcommands connect init pull push status sync
+        exit 0
+    }
+}
+
+if (~ $subsubcommand '' && ~ $#operands 0) {
+    switch ($command^':'^$subcommand) {
+    case dolt:remote
+        comp-group subcommands add list remove reset-data
+        exit 0
+    case mol:wisp
+        comp-group subcommands create gc list
+        exit 0
+    }
+}
+
+switch ($command^':'^$subcommand^':'^$subsubcommand) {
+case show:: history:: versions:: delete:: restore::
+    bd-issues all
+case reopen::
+    bd-issues closed
+case undefer::
+    bd-issues deferred
+case unclaim:: heartbeat::
+    bd-issues in_progress
+case update:: close:: comment:: comments:: comments:add: comments:list: assign:: defer:: edit:: \
+    note:: duplicate:: supersede:: children:: link:: promote:: provenance:: graph:: todo:done: \
+    dep:: dep:add: dep:remove: dep:list: dep:tree: dep:relate: dep:unrelate: label:list: \
+    mol:show: mol:burn: mol:squash: mol:bond:
+    bd-issues active
+case priority::
+    if (~ $#operands 0) bd-issues active
+    if not if (~ $#operands 1) bd-priorities ''
+case rename:: set-state:: state::
+    if (~ $#operands 0) bd-issues active
+case tag:: label:propagate:
+    if (~ $#operands 0) bd-issues active
+    if not if (~ $#operands 1) bd-labels ''
+case label:add: label:remove:
+    if (~ $#operands 0) bd-issues active
+    if not {
+        bd-labels ''
+        bd-issues active
+    }
+case label:rename:
+    if (~ $#operands 0) bd-labels ''
+case recall:: forget::
+    if (~ $#operands 0) bd-memories ''
+case config:get: config:set: config:unset:
+    if (~ $#operands 0) bd-config-keys
+case kv:get: kv:set: kv:clear:
+    if (~ $#operands 0) bd-kv-keys
+case dolt:set:
+    if (~ $#operands 0) bd-dolt-set-keys
+case dolt:remote:remove dolt:remote:reset-data
+    if (~ $#operands 0) bd-dolt-remotes ''
+case federation:remove-peer:
+    if (~ $#operands 0) bd-federation-peers ''
+case worktree:remove:
+    if (~ $#operands 0) bd-worktrees
+case formula:show: mol:pour: cook::
+    if (~ $#operands 0) bd-formulas
+case remote:remove: remote:show: remote:default: remote:status: remote:login: remote:logout:
+    if (~ $#operands 0) bd-service-remotes
+case hooks:run:
+    if (~ $#operands 0) bd-hook-names
+case help::
+    if (~ $#operands 0) bd-commands
+}
+exit 0

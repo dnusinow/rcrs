@@ -26,8 +26,10 @@ User-registered executable/Bash/Zsh providers are individually trusted extension
 that can run in any directory. Static metadata and passive local reads remain
 available everywhere. Pytest marker discovery uses static configuration files;
 plugins and `conftest.py` are never loaded by the bundled marker provider.
-Git repository-override arguments such as `-C` and `--git-dir` use static
-fallback rather than extending authority from the current directory.
+Git repository-override arguments such as `-C` and `--git-dir`, and Beads
+override flags (`-C`, `--directory`, `--db`, `--database`, `--global`, and
+global `-R`/`--remote`), use static fallback rather than extending authority
+from the current directory.
 
 Write the [bundled definitions](../../src/completion/catalog/README.md) in
 rcrs. Keep flags, descriptions, and decisions about which candidates to
@@ -47,7 +49,7 @@ Enter inserts the selected candidate and Escape closes the menu.
 | Local tools | `tmux` session, window, and pane targets. `rustup` profiles, installed toolchains, targets, and components. `rcrs` CLI options, dialects, tutorial arguments, and paths. |
 | Unix utilities | Platform-aware Zsh option data, contextual operands, and bundled command delegation for 20 file, text, and disk utilities. See the [variant rules](../../src/completion/catalog/README.md#unix-utility-variants). |
 | Host inventory, first ports | `perl` runtime switches, include directories, and script operands. `awk` and `gawk` option variants and local script paths. `jq` output modes, filters from files, and contextual operands for two-value options. |
-| Dynamic CLI operands | `gh`, `terraform`, `docker`, `cargo`, `brew`, and Flaws now query bounded local JSON or line output for repositories, refs, workspaces, objects, packages, services, and instances. The Python stack adds local package, environment, kernel, marker, and version queries. AWS and `kubectl` remain intentionally deferred. |
+| Dynamic CLI operands | `bd`, `gh`, `terraform`, `docker`, `cargo`, `brew`, and Flaws now query bounded local JSON or line output for issues, labels, memories, config keys, repositories, refs, workspaces, objects, packages, services, and instances. The Python stack adds local package, environment, kernel, marker, and version queries. AWS and `kubectl` remain intentionally deferred. |
 
 Use pinned upstream fixtures for representative cases. Test a fresh config,
 user overrides, missing optional commands, provider timeout and cancellation,

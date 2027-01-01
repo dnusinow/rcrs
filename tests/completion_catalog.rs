@@ -170,6 +170,9 @@ fn catalog_supplies_workflow_flags_and_subcommands_without_the_programs() {
     };
     let mut registry = Registry::default();
     for (line, candidate) in [
+        ("bd sh", "show "),
+        ("bd dep a", "add "),
+        ("bd dolt remote l", "list "),
         ("gh pr che", "checkout "),
         ("brew inst", "install "),
         ("cargo test --all-f", "--all-features "),
@@ -995,4 +998,247 @@ fn completes_native_macos_manual_options_and_topics() {
     expect(&registry, &env, "/usr/bin/man -", "-o ");
     expect(&registry, &env, "/usr/bin/man -S 1 pri", "printf ");
     assert!(!choices(&registry, "/usr/bin/man --", &env).contains(&"--where ".to_owned()));
+}
+
+#[test]
+fn completes_bd_static_commands_flags_and_enums_without_program() {
+    let temp = Temp::new();
+    let env = Environment {
+        cwd: temp.0.clone(),
+        ..Environment::default()
+    };
+    let mut registry = Registry::default();
+    for (line, candidate) in [
+        ("bd sh", "show "),
+        ("bd --dolt-a", "--dolt-auto-commit "),
+        ("bd --dolt-auto-commit b", "batch "),
+        ("bd '--dolt-auto-commit=b", "'--dolt-auto-commit=batch' "),
+        ("bd dep a", "add "),
+        ("bd dep add rcrs-1 rcrs-2 --type par", "parent-child "),
+        ("bd dep tree rcrs-1 --direction b", "both "),
+        ("bd dep tree rcrs-1 --format m", "mermaid "),
+        ("bd dolt r", "remote "),
+        ("bd dolt remote r", "remove "),
+        ("bd dolt set d", "database "),
+        ("bd dolt set d", "data-dir "),
+        ("bd dolt pull --strategy th", "theirs "),
+        ("bd config g", "get "),
+        ("bd label l", "list-all "),
+        ("bd epic c", "close-eligible "),
+        ("bd mol w", "wisp "),
+        ("bd mol wisp c", "create "),
+        ("bd mol bond a b --type par", "parallel "),
+        ("bd formula s", "show "),
+        ("bd formula list --type w", "workflow "),
+        ("bd hooks i", "install "),
+        ("bd hooks run pre-c", "pre-commit "),
+        ("bd vc m", "merge "),
+        ("bd vc merge feat --strategy o", "ours "),
+        ("bd federation a", "add-peer "),
+        ("bd federation add-peer p u --sovereignty T", "T1 "),
+        ("bd worktree c", "create "),
+        ("bd create --type f", "feature "),
+        ("bd create '--type=sp", "'--type=spike' "),
+        ("bd create -p P", "P2 "),
+        ("bd update --cl", "--claim "),
+        ("bd list --status in_", "in_progress "),
+        ("bd list '--status=def", "'--status=deferred' "),
+        ("bd list -r --sort up", "updated "),
+        ("bd ready -s h", "hybrid "),
+        ("bd priority rcrs-1 P", "P1 "),
+        ("bd doctor --check conv", "conventions "),
+        ("bd help work", "worktree "),
+    ] {
+        expect(&registry, &env, line, candidate);
+    }
+    assert!(registry.needs_worker("bd show ", "bd show ".len(), &env));
+    registry.register(
+        ["bd"],
+        vec![rcrs::completion::Candidate::word("custom-cmd")],
+    );
+    assert_eq!(choices(&registry, "bd cus", &env), ["custom-cmd "]);
+}
+
+#[test]
+fn completes_bd_dynamic_operands_and_enforces_trust_boundaries() {
+    let temp = Temp::new();
+    let trusted = temp.0.join("trusted");
+    let outside = temp.0.join("outside");
+    fs::create_dir(&trusted).unwrap();
+    fs::create_dir(&outside).unwrap();
+    let marker = temp.0.join("bd-invoked");
+    install_fixture(
+        &temp,
+        "bd",
+        &format!(
+            r#"printf '%s\n' "$*" >> '{}'
+if [ "$1" != "--readonly" ]; then
+    exit 1
+fi
+shift
+case "$1:$2:$3:$4:$5:$6:$7" in
+list:--brief:--all:--limit:100:--json:)
+    printf '[{{"id":"rcrs-19n","title":"Port beads completion"}},{{"id":"rcrs-001","title":"Closed item"}}]\n'
+    ;;
+list:--brief:--status:closed:--limit:100:--json)
+    printf '[{{"id":"rcrs-001","title":"Closed item"}}]\n'
+    ;;
+list:--brief:--status:deferred:--limit:100:--json)
+    printf '[{{"id":"rcrs-def","title":"Deferred item"}}]\n'
+    ;;
+list:--brief:--status:in_progress:--limit:100:--json)
+    printf '[{{"id":"rcrs-wip","title":"In progress item"}}]\n'
+    ;;
+list:--brief:--limit:100:--json::)
+    printf '[{{"id":"rcrs-19n","title":"Port beads completion"}},{{"id":"rcrs-20a","title":"Follow-up task"}}]\n'
+    ;;
+label:list-all:--json::::)
+    printf '[{{"label":"completion","count":2}},{{"label":"team'\''s [ui]","count":1}}]\n'
+    ;;
+memories:--json:::::)
+    printf '{{"dolt-phantoms":"Dolt phantom note","team note":"Shared note","schema_version":1}}\n'
+    ;;
+config:list:--json::::)
+    printf '{{"issue_prefix":"rcrs","export.auto":"false","schema_version":1}}\n'
+    ;;
+kv:list:--json::::)
+    printf '{{"build.rev":"42","schema_version":1}}\n'
+    ;;
+dolt:remote:list:--json:::)
+    printf '[{{"name":"origin","url":"git+https://example.test/repo.git"}}]\n'
+    ;;
+federation:list-peers:--json::::)
+    printf '[{{"Name":"peer-west","URL":"https://peer.example.test"}}]\n'
+    ;;
+worktree:list:--json::::)
+    printf '[{{"name":"feat worktree","branch":"feat/bd"}}]\n'
+    ;;
+formula:list:--json::::)
+    printf '[{{"name":"release-check","description":"Run release checklist"}}]\n'
+    ;;
+remote:list:--json::::)
+    printf '[{{"name":"cloud-bd","url":"https://bd.example.test"}}]\n'
+    ;;
+*)
+    exit 1
+    ;;
+esac
+"#,
+            marker.display()
+        ),
+    );
+    let mut env = temp.env();
+    env.path = vec![temp.0.clone().into_os_string()];
+    env.cwd = trusted.clone();
+
+    // Untrusted directory: static completions work, bd is never invoked.
+    let mut registry = Registry::default();
+    expect(&registry, &env, "bd sh", "show ");
+    expect(&registry, &env, "bd create --type b", "bug ");
+    assert!(choices(&registry, "bd show rcrs-", &env).is_empty());
+    assert!(!marker.exists());
+
+    // Trusted directory: dynamic operands complete with descriptions and rc quoting.
+    registry.set_trusted_directories(vec![trusted.canonicalize().unwrap()]);
+    for (line, candidate) in [
+        ("bd show rcrs-0", "rcrs-001 "),
+        ("bd update rcrs-1", "rcrs-19n "),
+        ("bd close rcrs-2", "rcrs-20a "),
+        ("bd reopen rcrs-", "rcrs-001 "),
+        ("bd undefer rcrs-", "rcrs-def "),
+        ("bd unclaim rcrs-", "rcrs-wip "),
+        ("bd dep add rcrs-19n rcrs-2", "rcrs-20a "),
+        ("bd dep rcrs-19n --blocks rcrs-2", "rcrs-20a "),
+        ("bd comment rcrs-1", "rcrs-19n "),
+        ("bd delete rcrs-0", "rcrs-001 "),
+        ("bd create --parent rcrs-1", "rcrs-19n "),
+        ("bd create '--parent=rcrs-1", "'--parent=rcrs-19n' "),
+        ("bd list --label comp", "completion "),
+        ("bd list --label 'team", "'team''s [ui]' "),
+        ("bd label add rcrs-19n comp", "completion "),
+        ("bd label rename comp", "completion "),
+        ("bd recall dolt-", "dolt-phantoms "),
+        ("bd forget 'team ", "'team note' "),
+        ("bd remember --key dolt-", "dolt-phantoms "),
+        ("bd config get issue_", "issue_prefix "),
+        ("bd config set exp", "export.auto "),
+        ("bd config unset exp", "export.auto "),
+        ("bd kv get build.", "build.rev "),
+        ("bd dolt remote remove ori", "origin "),
+        ("bd dolt push --remote ori", "origin "),
+        ("bd sync --remote ori", "origin "),
+        ("bd federation sync --peer peer-", "peer-west "),
+        ("bd worktree remove 'feat ", "'feat worktree' "),
+        ("bd formula show rel", "release-check "),
+        ("bd remote show cl", "cloud-bd "),
+    ] {
+        expect(&registry, &env, line, candidate);
+    }
+
+    // Verify descriptions from comp-json-items are attached to issue candidates.
+    let show_completion = registry
+        .complete("bd show rcrs-1", "bd show rcrs-1".len(), &env)
+        .expect("show completion");
+    let show_choice = show_completion
+        .choices
+        .iter()
+        .find(|choice| choice.value == "rcrs-19n ")
+        .expect("rcrs-19n choice");
+    assert_eq!(
+        show_choice.description.as_deref(),
+        Some("Port beads completion")
+    );
+    assert_eq!(show_choice.group.as_deref(), Some("issues"));
+
+    // Verify schema_version metadata key is excluded from dict-backed completions.
+    for line in ["bd recall sch", "bd config get sch", "bd kv get sch"] {
+        assert!(choices(&registry, line, &env).is_empty(), "{line:?}");
+    }
+
+    // Verify status-filtered commands don't leak mismatched statuses.
+    assert_eq!(choices(&registry, "bd reopen rcrs-", &env), ["rcrs-001 "]);
+    assert_eq!(choices(&registry, "bd unclaim rcrs-", &env), ["rcrs-wip "]);
+    assert_eq!(choices(&registry, "bd undefer rcrs-", &env), ["rcrs-def "]);
+
+    // Directory-trust override flags must never invoke bd, while static fallback works.
+    let outside_str = outside.display().to_string();
+    for override_line in [
+        format!("bd -C '{outside_str}' show rcrs-"),
+        format!("bd '-C{outside_str}' show rcrs-"),
+        format!("bd --directory '{outside_str}' show rcrs-"),
+        format!("bd '--directory={outside_str}' show rcrs-"),
+        format!("bd show -C '{outside_str}' rcrs-"),
+        format!("bd --db '{outside_str}/beads.db' show rcrs-"),
+        format!("bd '--db={outside_str}/beads.db' show rcrs-"),
+        "bd --database other show rcrs-".to_owned(),
+        "bd '--database=other' show rcrs-".to_owned(),
+        "bd --global show rcrs-".to_owned(),
+        "bd show --global rcrs-".to_owned(),
+        "bd --remote prod show rcrs-".to_owned(),
+        "bd '--remote=prod' show rcrs-".to_owned(),
+        "bd -R prod show rcrs-".to_owned(),
+        "bd -Rprod show rcrs-".to_owned(),
+        "bd --remote prod dolt push --remote ori".to_owned(),
+        format!("bd -C '{outside_str}' config get issue_"),
+        "bd --global recall dolt-".to_owned(),
+    ] {
+        let _ = fs::remove_file(&marker);
+        assert!(
+            choices(&registry, &override_line, &env).is_empty(),
+            "{override_line:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "{override_line:?} should not invoke bd across override boundary"
+        );
+    }
+    // Static options and subcommands still complete even when an override flag is active.
+    expect(
+        &registry,
+        &env,
+        &format!("bd -C '{outside_str}' create --type f"),
+        "feature ",
+    );
+    expect(&registry, &env, "bd --global dolt r", "remote ");
+    assert!(!marker.exists());
 }

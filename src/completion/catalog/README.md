@@ -1,6 +1,6 @@
 # Bundled completion catalog
 
-The bundled definitions include [Flaws](flaws.rc), [GitHub CLI](gh.rc),
+The bundled definitions include [Beads](bd.rc), [Flaws](flaws.rc), [GitHub CLI](gh.rc),
 [Terraform](terraform.rc), [Docker](docker.rc), [Cargo](cargo.rc),
 [Homebrew](brew.rc), [Python](python.rc), [uv](uv.rc), [IPython](ipython.rc),
 [pip](pip.rc), [Jupyter](jupyter.rc), [pytest](pytest.rc), [Poetry](poetry.rc),
@@ -24,7 +24,8 @@ Dynamic providers can use `**{comp-run line PROGRAM ARG ...}` or
 process runs in the request's working directory and uses its command search
 path, only if the current directory is covered by `completion.trusted-directories`. Trusted tool probes may use credentials and load project configuration. `comp-paths` offers local path completions. `comp-ssh-config` reads
 OpenSSH `Host` operands and expands `Include` files. `comp-json-field` extracts
-values from bounded JSON command output, while `comp-json-keys` completes the
+values from bounded JSON command output, `comp-json-items` turns JSON record
+arrays into described candidates, while `comp-json-keys` completes the
 keys of a top-level JSON object. `comp-json-keys-at` does the same for a nested
 object. `comp-first-field` projects a name from a line-oriented provider result.
 The command definitions decide which operands are safe to query and how they
@@ -81,6 +82,7 @@ catalog and native command/path sources.
 
 | Entries | Reference | Upstream license |
 | --- | --- | --- |
+| Beads (`bd`) | [Beads v1.5.1](https://github.com/gastownhall/beads/tree/v1.5.1), CLI help and `bd completion` command tree, local `--readonly --json` queries | [MIT](https://github.com/gastownhall/beads/blob/v1.5.1/LICENSE); local issue queries use `--readonly --brief --limit 100 --json`. |
 | Git | [Git v2.47.0 Bash completion](https://github.com/git/git/blob/v2.47.0/contrib/completion/git-completion.bash), [Git ref queries](https://git-scm.com/docs/git-for-each-ref), [Git path queries](https://git-scm.com/docs/git-ls-files) | [GPL-2.0-only](https://github.com/git/git/blob/v2.47.0/COPYING) |
 | SSH and SCP | [Zsh 5.9 OpenSSH completion](https://github.com/zsh-users/zsh/blob/zsh-5.9/Completion/Unix/Command/_ssh), [Fish hostname completion documented in 4.2](https://fishshell.com/docs/4.2/completions.html), [OpenSSH configuration](https://man.openbsd.org/ssh_config) | [Zsh](https://github.com/zsh-users/zsh/blob/zsh-5.9/LICENCE), [Fish](https://github.com/fish-shell/fish-shell/blob/4.2.0/COPYING) |
 | tmux | [Zsh 5.9 `_tmux`](https://github.com/zsh-users/zsh/blob/zsh-5.9/Completion/Unix/Command/_tmux), installed Zsh definition | [Zsh](https://github.com/zsh-users/zsh/blob/zsh-5.9/LICENCE) |
@@ -110,7 +112,8 @@ catalog and native command/path sources.
 The integration tests exercise local refs, remotes, working tree paths, SSH
 aliases, rc quoting, and precedence for user registrations. Fixtures also cover
 tmux session names on a selected socket, qualified window and pane targets,
-rustup's installed toolchains and removal operands, Flaws instance states,
+rustup's installed toolchains and removal operands, Beads issues, labels,
+memories, config keys, remotes, peers, worktrees, and trust overrides, Flaws instance states,
 GitHub CLI records, Terraform workspaces and outputs, Docker objects and
 Compose services, Cargo metadata, Homebrew packages and services, and rcrs
 dialect, tutorial, and file arguments. Python-stack fixtures cover package,
