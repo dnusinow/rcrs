@@ -1,0 +1,18 @@
+{
+  "beads": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/beads-hook.sh",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/beads-hook.sh",
+        "timeout": 15
+      }
+    ]
+  }
+}
