@@ -1,0 +1,612 @@
+# Harness configuration, named profiles, auto-detection, and live session switching for `namespace ai`.
+# Expects examples/ai/core.rc to be sourced first.
+
+namespace ai {
+    if (~ $#profiles 0) {
+        profiles={{:}}
+    }
+    if (~ $#active_profile 0) {
+        active_profile=''
+    }
+    if (~ $#startup_profile 0) {
+        startup_profile=''
+    }
+    if (~ $#startup_provider 0) {
+        startup_provider=''
+    }
+    if (~ $#session_provider 0) {
+        session_provider=''
+    }
+    if (~ $#session_model 0) {
+        session_model=''
+    }
+    if (~ $#session_transport 0) {
+        session_transport=''
+    }
+    if (~ $#session_policy 0) {
+        session_policy=''
+    }
+
+    fn _cfg_state_file {
+        _base='' {
+            if (~ $#XDG_CONFIG_HOME 1 && ! ~ $XDG_CONFIG_HOME '') {
+                _base=$XDG_CONFIG_HOME^'/rcrs'
+            } else if (~ $#HOME 1 && ! ~ $HOME '') {
+                _base=$HOME^'/.config/rcrs'
+            } else {
+                _base={store-dir} || return 1
+            }
+            yield $_base^'/ai-state.json'
+        }
+    }
+
+    fn _cfg_read_saved {
+        _f='' _sf='' _doc=() {
+            _f={_cfg_state_file} || {
+                yield {{:}}
+            }
+            _sf={_safe_path $_f}
+            if (! test -f $_sf) {
+                yield {{:}}
+            }
+            if (_doc={:read json $_sf >[2]/dev/null}) {
+                if (~ **{':dict?' $_doc} true) {
+                    yield $_doc
+                }
+            }
+            yield {{:}}
+        }
+    }
+
+    fn _cfg_write_saved {
+        _doc=$1 _f='' _dir='' _sdir='' _tmp='' {
+            _f={_cfg_state_file} || return 1
+            ifs='' {
+                _dir=`{
+                    env 'AI_P='^$_f awk 'BEGIN {
+                        s = ENVIRON["AI_P"]
+                        sub(/\/[^\/]+$/, "", s)
+                        printf "%s", s
+                    }'
+                }
+            }
+            _sdir={_safe_path $_dir}
+            if (! test -d $_sdir) {
+                mkdir -p -m 700 -- $_dir || {
+                    echo 'ai: failed to create config directory: '^$_dir >[1=2]
+                    return 1
+                }
+            }
+            _tmp=$_dir^'/.ai-state-'^$pid^'.tmp'
+            :to json $_doc > $_tmp || {
+                rm -f -- $_tmp >[2]/dev/null
+                echo 'ai: failed to write saved ai state' >[1=2]
+                return 1
+            }
+            mv -- $_tmp $_f || {
+                rm -f -- $_tmp >[2]/dev/null
+                echo 'ai: failed to save ai state to '^$_f >[1=2]
+                return 1
+            }
+            return 0
+        }
+    }
+
+    fn _cfg_detect_provider {
+        _cand='' {
+            if (~ $#RCRS_AI_CODEX_BIN 1 && ! _is_blank $RCRS_AI_CODEX_BIN) {
+                yield 'codex'
+            }
+            if (_cand={_find_in_path 'codex'}) {
+                yield 'codex'
+            }
+            if (~ $#RCRS_AI_AGY_BIN 1 && ! _is_blank $RCRS_AI_AGY_BIN) {
+                yield 'agy'
+            }
+            if (_cand={_find_in_path 'agy'}) {
+                yield 'agy'
+            }
+            if (~ $#RCRS_AI_CLAUDE_BIN 1 && ! _is_blank $RCRS_AI_CLAUDE_BIN) {
+                yield 'claude'
+            }
+            if (_cand={_find_in_path 'claude'}) {
+                yield 'claude'
+            }
+            if (~ $#RCRS_AI_CUSTOM_CMD 1 && ! _is_blank $RCRS_AI_CUSTOM_CMD) {
+                yield 'custom'
+            }
+            yield ''
+        }
+    }
+
+    fn _cfg_detected_providers {
+        _out={{}} _cand='' {
+            if (~ $#RCRS_AI_CODEX_BIN 1 && ! _is_blank $RCRS_AI_CODEX_BIN) {
+                _out={:conj 'codex' $_out}
+            } else if (_cand={_find_in_path 'codex'}) {
+                _out={:conj 'codex' $_out}
+            }
+            if (~ $#RCRS_AI_AGY_BIN 1 && ! _is_blank $RCRS_AI_AGY_BIN) {
+                _out={:conj 'agy' $_out}
+            } else if (_cand={_find_in_path 'agy'}) {
+                _out={:conj 'agy' $_out}
+            }
+            if (~ $#RCRS_AI_CLAUDE_BIN 1 && ! _is_blank $RCRS_AI_CLAUDE_BIN) {
+                _out={:conj 'claude' $_out}
+            } else if (_cand={_find_in_path 'claude'}) {
+                _out={:conj 'claude' $_out}
+            }
+            if (~ $#RCRS_AI_CUSTOM_CMD 1 && ! _is_blank $RCRS_AI_CUSTOM_CMD) {
+                _out={:conj 'custom' $_out}
+            }
+            yield $_out
+        }
+    }
+
+    fn define {
+        if (! ~ $#* 2) {
+            echo 'usage: ai:define NAME SPEC' >[1=2]
+            return 1
+        }
+        _name=$1 _spec=$2 _prov=() _tr=() _pol=() _m=() _sock=() _ea=() _a=() {
+            if (! ~ **{':string?' $_name} true || ~ $_name '' || ~ $_name -*) {
+                echo 'ai: profile name must be a non-empty string not starting with "-"' >[1=2]
+                return 1
+            }
+            if (! ~ **{':dict?' $_spec} true) {
+                echo 'ai: profile spec must be a dictionary' >[1=2]
+                return 1
+            }
+            if (! ~ **{':has?' provider $_spec} true) {
+                echo 'ai: profile "'^$_name^'" missing required field "provider"' >[1=2]
+                return 1
+            }
+            _prov={:get provider $_spec}
+            if (! ~ **{':string?' $_prov} true || ! ~ $_prov codex agy claude custom) {
+                echo 'ai: profile "'^$_name^'" provider must be codex, agy, claude, or custom' >[1=2]
+                return 1
+            }
+            if (~ **{':has?' model $_spec} true) {
+                _m={:get model $_spec}
+                if (! ~ **{':null?' $_m} true && ! ~ **{':string?' $_m} true) {
+                    echo 'ai: profile "'^$_name^'" field "model" must be a string' >[1=2]
+                    return 1
+                }
+            }
+            if (~ **{':has?' transport $_spec} true) {
+                _tr={:get transport $_spec}
+                if (! ~ **{':string?' $_tr} true || ! ~ $_tr headless acp unix) {
+                    echo 'ai: profile "'^$_name^'" field "transport" must be headless, acp, or unix' >[1=2]
+                    return 1
+                }
+            }
+            if (~ **{':has?' policy $_spec} true) {
+                _pol={:get policy $_spec}
+                if (! ~ **{':string?' $_pol} true || ! ~ $_pol read-only inherit-config no-tools) {
+                    echo 'ai: profile "'^$_name^'" field "policy" must be read-only, inherit-config, or no-tools' >[1=2]
+                    return 1
+                }
+            }
+            if (~ **{':has?' socket $_spec} true) {
+                _sock={:get socket $_spec}
+                if (! ~ **{':string?' $_sock} true) {
+                    echo 'ai: profile "'^$_name^'" field "socket" must be a string' >[1=2]
+                    return 1
+                }
+            }
+            if (~ **{':has?' extra_args $_spec} true) {
+                _ea={:get extra_args $_spec}
+                if (! ~ **{':vector?' $_ea} true) {
+                    echo 'ai: profile "'^$_name^'" field "extra_args" must be a vector of strings' >[1=2]
+                    return 1
+                }
+                for (_a in *{$_ea}) {
+                    if (! ~ **{':string?' $_a} true) {
+                        echo 'ai: profile "'^$_name^'" extra_args entries must be strings' >[1=2]
+                        return 1
+                    }
+                }
+            }
+            profiles={:assoc $_name $_spec $profiles}
+            return 0
+        }
+    }
+
+    fn _cfg_resolve {
+        # Resolve effective config + per-field provenance.
+        # Optional overrides dict ($1): {profile?, provider?, model?, transport?, policy?}
+        _ov={{:}} _saved=() _prof_name='' _prof_src='default' _prof={{:}} _prov='' _prov_src='default' _model='' _model_src='default' _tr='headless' _tr_src='default' _pol='read-only' _pol_src='default' _bin=() _cmd=() _sock='' _extra={{}} _v=() _has_bin=no _has_cmd=no _res=() {
+            if (~ $#* 1 && ~ **{':dict?' $1} true) {
+                _ov=$1
+            }
+            _saved={_cfg_read_saved}
+
+            # 1. Profile selection: flag > session > saved > env
+            if (~ **{':has?' profile $_ov} true) {
+                _v={:get profile $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    if (! ~ **{':has?' $_v $profiles} true) {
+                        echo 'ai: unknown harness profile: '^$_v >[1=2]
+                        return 1
+                    }
+                    _prof_name=$_v
+                    _prof_src='flag'
+                }
+            } else if (! ~ $active_profile '') {
+                if (~ **{':has?' $active_profile $profiles} true) {
+                    _prof_name=$active_profile
+                    _prof_src='session'
+                }
+            } else if (! ~ $startup_profile '' && ~ **{':has?' $startup_profile $profiles} true) {
+                _prof_name=$startup_profile
+                _prof_src='startup'
+            } else if (~ **{':has?' profile $_saved} true) {
+                _v={:get profile $_saved}
+                if (~ **{':string?' $_v} true && ! ~ $_v '' && ~ **{':has?' $_v $profiles} true) {
+                    _prof_name=$_v
+                    _prof_src='saved'
+                }
+            } else if (~ $#RCRS_AI_PROFILE 1 && ! ~ $RCRS_AI_PROFILE '') {
+                if (! ~ **{':has?' $RCRS_AI_PROFILE $profiles} true) {
+                    echo 'ai: unknown RCRS_AI_PROFILE: '^$RCRS_AI_PROFILE >[1=2]
+                    return 1
+                }
+                _prof_name=$RCRS_AI_PROFILE
+                _prof_src='env'
+            }
+
+            if (! ~ $_prof_name '') {
+                _prof={:get $_prof_name $profiles}
+            }
+
+            # 2. Provider: flag > session_provider > profile > startup_provider > saved > env > auto-detect
+            if (~ **{':has?' provider $_ov} true) {
+                _v={:get provider $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _prov=$_v
+                    _prov_src='flag'
+                }
+            } else if (! ~ $session_provider '') {
+                _prov=$session_provider
+                _prov_src='session'
+            } else if (~ **{':has?' provider $_prof} true) {
+                _prov={:get provider $_prof}
+                _prov_src='profile:'^$_prof_name
+            } else if (! ~ $startup_provider '') {
+                _prov=$startup_provider
+                _prov_src='startup'
+            } else if (~ **{':has?' provider $_saved} true) {
+                _v={:get provider $_saved}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _prov=$_v
+                    _prov_src='saved'
+                }
+            } else if (~ $#RCRS_AI_PROVIDER 1 && ! ~ $RCRS_AI_PROVIDER '') {
+                _prov=$RCRS_AI_PROVIDER
+                _prov_src='env'
+            } else {
+                _prov={_cfg_detect_provider}
+                if (! ~ $_prov '') {
+                    _prov_src='auto-detected'
+                }
+            }
+
+            # 3. Model: flag > session_model > profile > env > provider default
+            if (~ **{':has?' model $_ov} true) {
+                _v={:get model $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _model=$_v
+                    _model_src='flag'
+                }
+            } else if (! ~ $session_model '') {
+                _model=$session_model
+                _model_src='session'
+            } else if (~ **{':has?' model $_prof} true) {
+                _v={:get model $_prof}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _model=$_v
+                    _model_src='profile:'^$_prof_name
+                }
+            } else if (~ $#RCRS_AI_MODEL 1 && ! ~ $RCRS_AI_MODEL '') {
+                _model=$RCRS_AI_MODEL
+                _model_src='env'
+            }
+
+            # 4. Transport: flag > session_transport > profile > env > default
+            if (~ **{':has?' transport $_ov} true) {
+                _v={:get transport $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _tr=$_v
+                    _tr_src='flag'
+                }
+            } else if (! ~ $session_transport '') {
+                _tr=$session_transport
+                _tr_src='session'
+            } else if (~ **{':has?' transport $_prof} true) {
+                _v={:get transport $_prof}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _tr=$_v
+                    _tr_src='profile:'^$_prof_name
+                }
+            } else if (~ $#RCRS_AI_TRANSPORT 1 && ! ~ $RCRS_AI_TRANSPORT '') {
+                _tr=$RCRS_AI_TRANSPORT
+                _tr_src='env'
+            }
+
+            # 5. Policy: flag > session_policy > profile > default
+            if (~ **{':has?' policy $_ov} true) {
+                _v={:get policy $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _pol=$_v
+                    _pol_src='flag'
+                }
+            } else if (! ~ $session_policy '') {
+                _pol=$session_policy
+                _pol_src='session'
+            } else if (~ **{':has?' policy $_prof} true) {
+                _v={:get policy $_prof}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _pol=$_v
+                    _pol_src='profile:'^$_prof_name
+                }
+            }
+
+            # Profile extras (only apply when provider wasn't overridden to a different provider)
+            if (! ~ $_prof_name '' && ~ **{':has?' provider $_prof} true) {
+                _v={:get provider $_prof}
+                if (~ $_v $_prov) {
+                    if (~ **{':has?' bin $_prof} true) {
+                        _bin={:get bin $_prof}
+                        _has_bin=yes
+                    }
+                    if (~ **{':has?' cmd $_prof} true) {
+                        _cmd={:get cmd $_prof}
+                        _has_cmd=yes
+                    }
+                    if (~ **{':has?' socket $_prof} true) {
+                        _sock={:get socket $_prof}
+                    }
+                    if (~ **{':has?' extra_args $_prof} true) {
+                        _extra={:get extra_args $_prof}
+                    }
+                }
+            }
+
+            _res={{
+                profile: $_prof_name,
+                provider: $_prov,
+                model: $_model,
+                transport: $_tr,
+                policy: $_pol,
+                socket: $_sock,
+                extra_args: $_extra,
+                provenance: {{
+                    profile: $_prof_src,
+                    provider: $_prov_src,
+                    model: $_model_src,
+                    transport: $_tr_src,
+                    policy: $_pol_src
+                }}
+            }}
+            if (~ $_has_bin yes) {
+                _res={:assoc bin $_bin $_res}
+            }
+            if (~ $_has_cmd yes) {
+                _res={:assoc cmd $_cmd $_res}
+            }
+            yield $_res
+        }
+    }
+
+    fn config {
+        _cfg_resolve
+    }
+
+    fn status {
+        _short=no _cfg=() _prof='' _prov='' _model='' _tr='' _pol='' _out='' {
+            if (~ $#* 1 && ~ $1 '--short') {
+                _short=yes
+            } else if (! ~ $#* 0) {
+                echo 'usage: ai:status [--short]' >[1=2]
+                return 1
+            }
+            _cfg={_cfg_resolve} || return 1
+            _prof={:get profile $_cfg}
+            _prov={:get provider $_cfg}
+            _model={:get model $_cfg}
+            _tr={:get transport $_cfg}
+            _pol={:get policy $_cfg}
+            if (~ $_prov '') {
+                _out='unconfigured'
+            } else if (! ~ $_prof '' && ! ~ $_model '') {
+                _out=$_prof^' ('^$_prov^':'^$_model^')'
+            } else if (! ~ $_prof '') {
+                _out=$_prof^' ('^$_prov^')'
+            } else if (! ~ $_model '') {
+                _out=$_prov^':'^$_model
+            } else {
+                _out=$_prov
+            }
+            if (~ $_short yes) {
+                printf '%s\n' $_out
+            } else {
+                printf 'harness: %s [transport=%s policy=%s]\n' $_out $_tr $_pol
+            }
+            return 0
+        }
+    }
+
+    fn use {
+        _do_save=no _do_reset=no _target='' _arg='' _saved=() _items={{}} _pk='' _ps=() _pp='' _pm='' _det=() _dp='' _one=() _bundle=() _picked=() _first=() _pid='' {
+            for (_arg in $*) {
+                if (~ $_arg '--save') {
+                    _do_save=yes
+                } else if (~ $_arg '--reset') {
+                    _do_reset=yes
+                } else if (~ $_arg -*) {
+                    echo 'ai: unknown use option: '^$_arg >[1=2]
+                    echo 'usage: ai:use [PROFILE|PROVIDER] [--save|--reset]' >[1=2]
+                    return 1
+                } else if (~ $_target '') {
+                    _target=$_arg
+                } else {
+                    echo 'usage: ai:use [PROFILE|PROVIDER] [--save|--reset]' >[1=2]
+                    return 1
+                }
+            }
+
+            if (~ $_do_reset yes) {
+                active_profile=''
+                session_provider=''
+                session_model=''
+                session_transport=''
+                session_policy=''
+                if (~ $_do_save yes) {
+                    _cfg_write_saved {{:}} || return 1
+                }
+                return 0
+            }
+
+            if (~ $_target '') {
+                # Interactive picker over defined profiles + detected providers.
+                for (_pk in *{:keys $profiles}) {
+                    _ps={:get $_pk $profiles}
+                    _pp={:get provider $_ps}
+                    _pm={:get model '' $_ps}
+                    if (! ~ $_pm '') {
+                        _items={:conj {{id: $_pk, label: $_pk^' ('^$_pp^':'^$_pm^')', group: 'profile'}} $_items}
+                    } else {
+                        _items={:conj {{id: $_pk, label: $_pk^' ('^$_pp^')', group: 'profile'}} $_items}
+                    }
+                }
+                _det={_cfg_detected_providers}
+                for (_dp in *{$_det}) {
+                    _items={:conj {{id: $_dp, label: $_dp^' (auto-detected)', group: 'provider'}} $_items}
+                }
+                if (~ **{':empty?' $_items} true) {
+                    echo 'ai: no profiles defined and no harnesses detected on PATH' >[1=2]
+                    return 1
+                }
+                if (! whatis 'ai:browse' >/dev/null >[2]/dev/null) {
+                    echo 'ai: interactive ai:use requires browse.rc' >[1=2]
+                    return 1
+                }
+                _one={:to-integer 1}
+                _bundle={{
+                    schema_version: $_one,
+                    title: 'Select AI Harness',
+                    summary: 'Choose an active profile or detected provider.',
+                    kind: 'options',
+                    items: $_items
+                }}
+                _picked={browse --single $_bundle} || return 1
+                _pitems={:get items $_picked}
+                _first={:first $_pitems}
+                _target={:get id $_first}
+            }
+
+            if (~ **{':has?' $_target $profiles} true) {
+                active_profile=$_target
+                session_provider=''
+                session_model=''
+                session_transport=''
+                session_policy=''
+                if (~ $startup_profile '' && ~ $startup_provider '') {
+                    startup_profile=$_target
+                }
+                if (~ $_do_save yes) {
+                    _cfg_write_saved {{profile: $_target}} || return 1
+                }
+                return 0
+            }
+
+            if (~ $_target codex agy claude custom) {
+                active_profile=''
+                session_provider=$_target
+                if (~ $startup_profile '' && ~ $startup_provider '') {
+                    startup_provider=$_target
+                }
+                if (~ $_do_save yes) {
+                    _cfg_write_saved {{provider: $_target}} || return 1
+                }
+                return 0
+            }
+
+            echo 'ai: unknown profile or provider: '^$_target >[1=2]
+            return 1
+        }
+    }
+
+    fn model {
+        _cfg=() _m='' {
+            if (~ $#* 0) {
+                _cfg={_cfg_resolve} || return 1
+                _m={:get model $_cfg}
+                if (~ $_m '') {
+                    printf '(provider default)\n'
+                } else {
+                    printf '%s\n' $_m
+                }
+                return 0
+            }
+            if (! ~ $#* 1 || ! ~ **{':string?' $1} true) {
+                echo 'usage: ai:model [MODEL|--reset]' >[1=2]
+                return 1
+            }
+            if (~ $1 '--reset' '') {
+                session_model=''
+            } else {
+                session_model=$1
+            }
+            return 0
+        }
+    }
+
+    fn transport {
+        _cfg=() _t='' {
+            if (~ $#* 0) {
+                _cfg={_cfg_resolve} || return 1
+                _t={:get transport $_cfg}
+                printf '%s\n' $_t
+                return 0
+            }
+            if (! ~ $#* 1 || ! ~ **{':string?' $1} true) {
+                echo 'usage: ai:transport [headless|acp|unix|--reset]' >[1=2]
+                return 1
+            }
+            if (~ $1 '--reset') {
+                session_transport=''
+            } else if (~ $1 headless acp unix) {
+                session_transport=$1
+            } else {
+                echo 'ai: unknown transport (expected headless, acp, or unix): '^$1 >[1=2]
+                return 1
+            }
+            return 0
+        }
+    }
+
+    fn policy {
+        _cfg=() _p='' {
+            if (~ $#* 0) {
+                _cfg={_cfg_resolve} || return 1
+                _p={:get policy $_cfg}
+                printf '%s\n' $_p
+                return 0
+            }
+            if (! ~ $#* 1 || ! ~ **{':string?' $1} true) {
+                echo 'usage: ai:policy [read-only|inherit-config|no-tools|--reset]' >[1=2]
+                return 1
+            }
+            if (~ $1 '--reset') {
+                session_policy=''
+            } else if (~ $1 read-only inherit-config no-tools) {
+                session_policy=$1
+            } else {
+                echo 'ai: unknown policy (expected read-only, inherit-config, or no-tools): '^$1 >[1=2]
+                return 1
+            }
+            return 0
+        }
+    }
+}

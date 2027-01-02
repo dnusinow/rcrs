@@ -1,0 +1,108 @@
+# Entry-point loader for `namespace ai` (Phase 1 pure-rcrs module).
+# Usage from repo root:
+#   . ./examples/ai/ai.rc
+# Usage from any directory:
+#   RCRS_AI_ROOT=/abs/path/to/examples/ai . /abs/path/to/examples/ai/ai.rc
+#   . /abs/path/to/examples/ai/ai.rc /abs/path/to/examples/ai
+#
+# Exposes qualified `ai:*` commands (`ai:ask`, `ai:browse`, `ai:jump`, `ai:decide`,
+# `ai:inbox`, `ai:define`, `ai:use`, `ai:model`, `ai:transport`, `ai:policy`,
+# `ai:config`, `ai:status`, `ai:preview-draft`, `ai:handback`, `ai:dir`, `ai:git`,
+# `ai:symbols`, ...). Use `import ai ask browse jump` to bring chosen verbs into bare scope.
+
+namespace ai {
+    fn _loader_safe_path {
+        _p=$1 {
+            if (~ $_p -*) {
+                yield './'^$_p
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _loader_resolve_root {
+        _cand=() _check=() _scand=() _abs=() {
+            if (~ $#RCRS_AI_ROOT 1 && ! ~ $RCRS_AI_ROOT '') {
+                _check={_loader_safe_path $RCRS_AI_ROOT^'/core.rc'}
+                if (! test -f $_check) {
+                    echo 'ai: RCRS_AI_ROOT does not contain core.rc: '^$RCRS_AI_ROOT >[1=2]
+                    return 1
+                }
+                _cand=$RCRS_AI_ROOT
+            } else if (~ $#* 1 && ~ **{':string?' $1} true && ! ~ $1 '') {
+                _check={_loader_safe_path $1^'/core.rc'}
+                if (! test -f $_check) {
+                    echo 'ai: provided root directory does not contain core.rc: '^$1 >[1=2]
+                    return 1
+                }
+                _cand=$1
+            } else {
+                if (~ $#root 1 && ! ~ $root '') {
+                    _check={_loader_safe_path $root^'/core.rc'}
+                    if (test -f $_check) {
+                        _cand=$root
+                    }
+                }
+                if (~ $#_cand 0 && test -f ./examples/ai/core.rc) {
+                    _cand=./examples/ai
+                }
+                if (~ $#_cand 0 && test -f ./core.rc) {
+                    _cand=.
+                }
+                if (~ $#_cand 0) {
+                    echo 'ai: could not locate examples/ai/core.rc; set RCRS_AI_ROOT or pass the directory to ai.rc' >[1=2]
+                    return 1
+                }
+            }
+
+            _scand={_loader_safe_path $_cand}
+            if (! ifs='' {
+                _abs=`{
+                    cd $_scand && pwd -P | awk '{
+                        if (NR > 1) printf "\n"
+                        printf "%s", $0
+                    }'
+                }
+            }) {
+                echo 'ai: failed to canonicalize ai:root from '^$_cand >[1=2]
+                return 1
+            }
+            if (! ~ $#_abs 1 || ~ $_abs '') {
+                echo 'ai: failed to canonicalize ai:root from '^$_cand >[1=2]
+                return 1
+            }
+            root=$_abs
+            return 0
+        }
+    }
+}
+
+if (ai:_loader_resolve_root $*) {
+    _ai_failed=no _ai_mod='' _ai_mf='' _ai_smf='' {
+        for (_ai_mod in core.rc config.rc browse.rc decide.rc endpoints.rc ask.rc producers.rc) {
+            _ai_mf=$'ai:root'^'/'^$_ai_mod
+            _ai_smf={ai:_loader_safe_path $_ai_mf}
+            if (test -f $_ai_smf) {
+                if (. $_ai_smf) {
+                    true
+                } else {
+                    echo 'ai: failed to source module: '^$_ai_mf >[1=2]
+                    _ai_failed=yes
+                    break
+                }
+            } else {
+                echo 'ai: missing module: '^$_ai_mf >[1=2]
+                _ai_failed=yes
+                break
+            }
+        }
+        if (~ $_ai_failed yes) {
+            false
+        } else {
+            true
+        }
+    }
+} else {
+    false
+}

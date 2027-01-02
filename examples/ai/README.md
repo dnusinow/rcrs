@@ -1,0 +1,116 @@
+# `namespace ai` — Phase 1 Pure-`rcrs` Agent Collaboration Module
+
+Pure-`rcrs` implementation of Ring 2 from [docs/specs/agent-interaction.md](../../docs/specs/agent-interaction.md) (evolved from the `apkg` prototype) with zero changes to the Rust interpreter.
+
+## Quickstart
+
+```rc
+. ./examples/ai/ai.rc
+
+# Qualified out of the box (never pollutes bare commands):
+ai:git status |> ai:browse |> ai:jump
+
+# Or import chosen commands into bare scope:
+import ai ask browse jump decide use model
+```
+
+From any other directory:
+
+```rc
+. /abs/path/to/examples/ai/ai.rc /abs/path/to/examples/ai
+```
+
+## Harness Profiles & Fast In-Session Switching
+
+Define profiles in `~/.config/rcrs/rc` or interactively:
+
+```rc
+ai:define fast {{
+    provider: agy,
+    model: flash,
+    transport: headless,
+    policy: no-tools,
+}}
+
+ai:define review {{
+    provider: codex,
+    model: 'gpt-5',
+    transport: headless,
+    policy: read-only,
+}}
+
+ai:use review
+```
+
+Switch rapidly during a shell session (scoped to the current shell unless `--save` is passed):
+
+```rc
+ai:use fast                        # switch active profile
+ai:use claude                      # switch provider directly
+ai:model opus                      # flip just model
+ai:policy no-tools                 # flip just isolation policy
+ai:use                             # interactive picker over profiles + detected CLIs
+ai:use --reset                     # return to startup / saved default
+ai:config                          # inspect effective settings + provenance (yields dict)
+ai:status --short                  # compact label for programmable prompt themes
+```
+
+## Key Workflows
+
+### 1. Agnostic Yes/No Decision Queue (`ai:decide` / `ai:inbox`)
+
+```rc
+# Pipe any external Yes/No orchestrator directly through ai:decide:
+yn list --json | :read json - |> ai:decide |> :to json | yn resolve
+
+# Or drain pending decision cards from $RCRS_AI_DIR (or configured $RCRS_AI_INBOX_SOURCE):
+ai:inbox --count
+ai:inbox
+```
+
+Keys inside `ai:decide`: `y` (yes), `n` (no), `d` (defer), `c` (comment), `o` (`ai:jump`), `?` (toggle detail/action/value), `q` (quit early).
+
+### 2. Resumable Turns & Safe Draft Preview
+
+```rc
+t={ai:ask --turn 'Write a pipeline for failed jobs in jobs.json'}
+ai:preview-draft $t                # formats via rcrs --format + lints via rcrs --analyze (zero eval)
+t2={ai:ask --turn --resume 'Show names on stdout instead'}
+ai:preview-draft --base $t(draft_edit)(source) $t2
+```
+
+### 3. Multi-File Review & Local Exploration
+
+```rc
+ai:git status |>
+    ai:filter lam{ :get group '' $1 |> ':eq?' modified } |>
+    ai:ask 'Review these files for obsolete collection syntax' |>
+    ai:browse |>
+    ai:handback --note 'Fix these two' --copy
+```
+
+## Desugared Native `:update items` Equivalents
+
+`ai:filter`, `ai:map`, and `ai:sort-by` are thin wrappers over native `:update items`:
+
+```rc
+# Sugar:
+$b |> ai:filter lam{ :get group '' $1 |> ':eq?' high }
+
+# Exact native rcrs equivalent:
+$b |> :update items lam{ :filter lam{ :get group '' $1 |> ':eq?' high } $1 }
+```
+
+## Environment Variables
+
+| Variable | Default / Fallback | Purpose |
+| --- | --- | --- |
+| `RCRS_AI_ROOT` | `$1`, existing `ai:root`, `./examples/ai`, `.` | Module directory |
+| `RCRS_AI_DIR` | `$RCRS_APKG_DIR`, else `/tmp/rcrs-ai-<uid>` (`0700`) | Handoff & inbox store |
+| `RCRS_AI_BIN` | `$0` (if executable), else `rcrs` on `PATH` | `rcrs` binary for `--format`/`--analyze`/`--check`/preview |
+| `RCRS_AI_PICKER` | `fzf` on `PATH`, else `builtin` fallback | Picker command or `builtin` |
+| `RCRS_AI_EDITOR` | `code` on `PATH`, macOS VS Code, `VISUAL`, `EDITOR` | Editor for `ai:jump` |
+| `RCRS_AI_CLIPBOARD_CMD` | `pbcopy`, `wl-copy`, `xclip` | Clipboard for `ai:handback --copy` |
+| `RCRS_AI_PROFILE`, `RCRS_AI_PROVIDER`, `RCRS_AI_MODEL`, `RCRS_AI_TRANSPORT` | Auto-detect installed CLI | Env defaults |
+| `RCRS_AI_CODEX_BIN`, `RCRS_AI_AGY_BIN`, `RCRS_AI_CLAUDE_BIN`, `RCRS_AI_CUSTOM_CMD` | Provider CLI on `PATH` | Provider executables |
+| `RCRS_AI_INBOX_SOURCE`, `RCRS_AI_INBOX_SINK` | Local `$RCRS_AI_DIR` decisions store | External Yes/No queue bridge |

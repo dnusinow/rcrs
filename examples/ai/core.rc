@@ -1,0 +1,1530 @@
+# Core bundle/turn algebra, schema validation, handoff store, and safe draft preview for `namespace ai`.
+
+namespace ai {
+    if (~ $#last 0) {
+        last={{:}}
+    }
+    if (~ $#last_turn 0) {
+        last_turn={{:}}
+    }
+    if (~ $#sessions 0) {
+        sessions={{:}}
+    }
+
+    fn _safe_path {
+        _p=$1 {
+            if (~ $_p -*) {
+                yield './'^$_p
+            } else {
+                yield $_p
+            }
+        }
+    }
+
+    fn _is_blank {
+        _raw=$1 {
+            if (~ $_raw '') {
+                return 0
+            }
+            if (~ $_raw *^$nul^*) {
+                return 1
+            }
+            env 'AI_S='^$_raw awk 'BEGIN {
+                exit ENVIRON["AI_S"] ~ /^[ \t\r\n]*$/ ? 0 : 1
+            }'
+        }
+    }
+
+    fn _exit_code {
+        _rc=$1 {
+            if (~ $_rc '') {
+                return 0
+            }
+            if (env 'AI_RC='^$_rc awk 'BEGIN { exit ENVIRON["AI_RC"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                return $_rc
+            }
+            return 1
+        }
+    }
+
+    fn _pwd {
+        _out=() {
+            if (ifs='' {
+                _out=`{
+                    pwd -P | awk '{
+                        if (NR > 1) printf "\n"
+                        printf "%s", $0
+                    }'
+                }
+            }) {
+                if (~ $#_out 1 && ! ~ $_out '') {
+                    yield $_out
+                }
+            }
+            echo 'ai: failed to determine current working directory' >[1=2]
+            return 1
+        }
+    }
+
+    fn _strip_trailing_slashes {
+        _raw=$1 _out=() {
+            if (~ $_raw *^$nul^*) {
+                yield $_raw
+            }
+            if (ifs='' {
+                _out=`{
+                    env 'AI_P='^$_raw awk 'BEGIN {
+                        s = ENVIRON["AI_P"]
+                        while (length(s) > 1 && substr(s, length(s), 1) == "/") {
+                            s = substr(s, 1, length(s) - 1)
+                        }
+                        printf "%s", s
+                    }'
+                }
+            }) {
+                if (~ $#_out 1) {
+                    yield $_out
+                }
+            }
+            yield $_raw
+        }
+    }
+
+    fn _canon_dir {
+        _p=$1 _sp='' _abs=() {
+            _sp={_safe_path $_p}
+            if (test -d $_sp) {
+                if (ifs='' {
+                    _abs=`{
+                        cd $_sp && pwd -P >[2]/dev/null | awk '{
+                            if (NR > 1) printf "\n"
+                            printf "%s", $0
+                        }'
+                    }
+                }) {
+                    if (~ $#_abs 1 && ! ~ $_abs '') {
+                        yield $_abs
+                    }
+                }
+            }
+            _strip_trailing_slashes $_p
+        }
+    }
+
+    fn _path_related {
+        _a=$1 _b=$2 _ca='' _cb='' {
+            if (~ $_a '' || ~ $_b '') {
+                return 1
+            }
+            _ca={_canon_dir $_a}
+            _cb={_canon_dir $_b}
+            env 'AI_A='^$_ca 'AI_B='^$_cb awk 'BEGIN {
+                a = ENVIRON["AI_A"]
+                b = ENVIRON["AI_B"]
+                if (a == b || a == "/" || b == "/") exit 0
+                if (index(a, b "/") == 1 || index(b, a "/") == 1) exit 0
+                exit 1
+            }'
+        }
+    }
+
+    fn _sanitize_slug {
+        _raw=$1 _s=() {
+            if (ifs=$nl {
+                _s=`{
+                    env 'AI_RAW='^$_raw awk 'BEGIN {
+                        s = tolower(ENVIRON["AI_RAW"])
+                        gsub(/[^a-z0-9-]+/, "-", s)
+                        gsub(/-+/, "-", s)
+                        sub(/^-+/, "", s)
+                        sub(/-+$/, "", s)
+                        if (length(s) > 48) {
+                            s = substr(s, 1, 48)
+                            sub(/-+$/, "", s)
+                        }
+                        if (s == "") s = "bundle"
+                        print s
+                    }'
+                }
+            }) {
+                if (~ $#_s 1 && ! ~ $_s '') {
+                    yield $_s
+                }
+            }
+            yield 'bundle'
+        }
+    }
+
+    fn _slug_from_filename {
+        _file=$1 _s=() {
+            if (ifs=$nl {
+                _s=`{
+                    env 'AI_F='^$_file awk 'BEGIN {
+                        s = ENVIRON["AI_F"]
+                        sub(/^.*\//, "", s)
+                        sub(/\.(bundle|decisions|apkg)\.json$/, "", s)
+                        sub(/^[0-9]{8}-[0-9]{6}-/, "", s)
+                        print s
+                    }'
+                }
+            }) {
+                if (~ $#_s 1 && ! ~ $_s '') {
+                    yield $_s
+                }
+            }
+            yield $_file
+        }
+    }
+
+    fn _inc_str {
+        _n=$1 _next=() {
+            ifs=$nl {
+                _next=`{env 'AI_N='^$_n awk 'BEGIN { print ENVIRON["AI_N"] + 1 }'}
+            }
+            yield $_next
+        }
+    }
+
+    fn _rcrs_bin {
+        _s0='' {
+            if (~ $#RCRS_AI_BIN 1 && ! ~ $RCRS_AI_BIN '') {
+                yield $RCRS_AI_BIN
+            }
+            if (~ $#0 1) {
+                _s0={_safe_path $0}
+                if (test -x $_s0) {
+                    yield $0
+                }
+            }
+            yield 'rcrs'
+        }
+    }
+
+    fn _find_in_path {
+        _name=$1 _d='' _base='' _cand='' _scand='' {
+            for (_d in $path) {
+                if (~ $_d '') {
+                    _d='.'
+                }
+                _base={_strip_trailing_slashes $_d}
+                if (~ $_base '/') {
+                    _cand='/'^$_name
+                } else {
+                    _cand=$_base^'/'^$_name
+                }
+                _scand={_safe_path $_cand}
+                if (test -f $_scand && test -x $_scand) {
+                    yield $_cand
+                }
+            }
+            return 1
+        }
+    }
+
+    fn _parse_cmd {
+        _raw=$1 _sraw='' _toks=() _vec={{}} _t='' {
+            if (~ $_raw *^$nul^*) {
+                echo 'ai: refusing command containing NUL byte' >[1=2]
+                return 1
+            }
+            if (_is_blank $_raw) {
+                return 1
+            }
+            _sraw={_safe_path $_raw}
+            if (test -f $_sraw && test -x $_sraw) {
+                yield {{ $_raw }}
+            }
+            if (! ifs=$nul {
+                _toks=`{
+                    env 'AI_CMD='^$_raw awk '
+                        BEGIN {
+                            s = ENVIRON["AI_CMD"]
+                            len = length(s)
+                            i = 1
+                            emitted = 0
+                            while (i <= len) {
+                                while (i <= len && substr(s, i, 1) ~ /[ \t\r\n]/) i++
+                                if (i > len) break
+                                tok = ""
+                                quote = ""
+                                while (i <= len) {
+                                    c = substr(s, i, 1)
+                                    if (quote == "\047") {
+                                        if (c == "\047") {
+                                            quote = ""
+                                        } else {
+                                            tok = tok c
+                                        }
+                                        i++
+                                    } else if (quote == "\"") {
+                                        if (c == "\"") {
+                                            quote = ""
+                                            i++
+                                        } else if (c == "\\") {
+                                            if (i == len) exit 2
+                                            nxt = substr(s, i + 1, 1)
+                                            if (nxt == "\"" || nxt == "\\" || nxt == "$" || nxt == "`") {
+                                                tok = tok nxt
+                                            } else {
+                                                tok = tok "\\" nxt
+                                            }
+                                            i += 2
+                                        } else {
+                                            tok = tok c
+                                            i++
+                                        }
+                                    } else {
+                                        if (c ~ /[ \t\r\n]/) break
+                                        if (c == "\047" || c == "\"") {
+                                            quote = c
+                                            i++
+                                        } else if (c == "\\") {
+                                            if (i == len) exit 2
+                                            tok = tok substr(s, i + 1, 1)
+                                            i += 2
+                                        } else {
+                                            tok = tok c
+                                            i++
+                                        }
+                                    }
+                                }
+                                if (quote != "") exit 2
+                                if (emitted > 0) printf "%c", 0
+                                printf "%s", tok
+                                emitted++
+                            }
+                            if (emitted == 0) exit 1
+                        }
+                    '
+                }
+            }) {
+                echo 'ai: failed to parse command specification: '^$_raw >[1=2]
+                return 1
+            }
+            if (~ $#_toks 0) {
+                echo 'ai: failed to parse command specification: '^$_raw >[1=2]
+                return 1
+            }
+            for (_t in $_toks) {
+                _vec={:conj $_t $_vec}
+            }
+            yield $_vec
+        }
+    }
+
+    fn _mktemp {
+        _dir=$1 _tag=$2 _mp=() _msp='' {
+            if (! ifs=$nl { _mp=`{mktemp -- $_dir^'/.'^$_tag^'-'^$pid^'-XXXXXX'} }) {
+                echo 'ai: failed to create private temporary file in '^$_dir >[1=2]
+                return 1
+            }
+            if (! ~ $#_mp 1 || ~ $_mp '') {
+                echo 'ai: failed to create private temporary file in '^$_dir >[1=2]
+                return 1
+            }
+            _msp={_safe_path $_mp}
+            if (! test -f $_msp) {
+                rm -f -- $_mp >[2]/dev/null
+                echo 'ai: temporary file missing after mktemp: '^$_mp >[1=2]
+                return 1
+            }
+            yield $_mp
+        }
+    }
+
+    fn _cleanup {
+        _cp=() {
+            for (_cp in $*) {
+                if (! ~ $_cp '') {
+                    rm -f -- $_cp >[2]/dev/null
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _check_opt_string {
+        _obj=$1 _key=$2 _ctx=$3 _v=() {
+            if (~ **{':has?' $_key $_obj} true) {
+                _v={:get $_key $_obj}
+                if (! ~ **{':null?' $_v} true && ! ~ **{':string?' $_v} true) {
+                    echo 'ai: '^$_ctx^' field "'^$_key^'" must be a string or null' >[1=2]
+                    return 1
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _check_opt_pos_int {
+        _obj=$1 _key=$2 _ctx=$3 _v=() _vs='' {
+            if (~ **{':has?' $_key $_obj} true) {
+                _v={:get $_key $_obj}
+                if (! ~ **{':null?' $_v} true) {
+                    if (! ~ **{':integer?' $_v} true) {
+                        echo 'ai: '^$_ctx^' field "'^$_key^'" must be an integer >= 1 or null' >[1=2]
+                        return 1
+                    }
+                    _vs={:to-string $_v}
+                    if (~ $_vs 0 -*) {
+                        echo 'ai: '^$_ctx^' field "'^$_key^'" must be >= 1' >[1=2]
+                        return 1
+                    }
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _validate_session {
+        _sess=$1 _ctx=$2 _p=() _sid=() {
+            if (~ **{':null?' $_sess} true) {
+                return 0
+            }
+            if (! ~ **{':dict?' $_sess} true) {
+                echo 'ai: '^$_ctx^' field "session" must be a dictionary or null' >[1=2]
+                return 1
+            }
+            if (! ~ **{':has?' provider $_sess} true || ! ~ **{':has?' id $_sess} true) {
+                echo 'ai: '^$_ctx^' session must have "provider" and "id"' >[1=2]
+                return 1
+            }
+            _p={:get provider $_sess}
+            _sid={:get id $_sess}
+            if (! ~ **{':string?' $_p} true || ~ $_p '' || ! ~ **{':string?' $_sid} true || ~ $_sid '') {
+                echo 'ai: '^$_ctx^' session "provider" and "id" must be non-empty strings' >[1=2]
+                return 1
+            }
+            return 0
+        }
+    }
+
+    fn _validate_decision {
+        _dec=$1 _ctx=$2 _pr=() _rk=() _st=() _k='' {
+            if (~ **{':null?' $_dec} true) {
+                return 0
+            }
+            if (! ~ **{':dict?' $_dec} true) {
+                echo 'ai: '^$_ctx^' field "decision" must be a dictionary or null' >[1=2]
+                return 1
+            }
+            if (! ~ **{':has?' prompt $_dec} true) {
+                echo 'ai: '^$_ctx^' decision missing required field "prompt"' >[1=2]
+                return 1
+            }
+            _pr={:get prompt $_dec}
+            if (! ~ **{':string?' $_pr} true || ~ $_pr '') {
+                echo 'ai: '^$_ctx^' decision field "prompt" must be a non-empty string' >[1=2]
+                return 1
+            }
+            for (_k in consequence_yes consequence_no task agent) {
+                _check_opt_string $_dec $_k $_ctx^' decision' || return 1
+            }
+            if (~ **{':has?' risk $_dec} true) {
+                _rk={:get risk $_dec}
+                if (! ~ **{':null?' $_rk} true) {
+                    if (! ~ **{':string?' $_rk} true || ! ~ $_rk low medium high) {
+                        echo 'ai: '^$_ctx^' decision field "risk" must be low, medium, or high' >[1=2]
+                        return 1
+                    }
+                }
+            }
+            if (~ **{':has?' state $_dec} true) {
+                _st={:get state $_dec}
+                if (! ~ **{':null?' $_st} true) {
+                    if (! ~ **{':string?' $_st} true || ! ~ $_st pending resolved deferred) {
+                        echo 'ai: '^$_ctx^' decision field "state" must be pending, resolved, or deferred' >[1=2]
+                        return 1
+                    }
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _validate_item {
+        _item=$1 _idx=$2 _kind=$3 _ctx='' _id=() _lbl=() _k='' _act=() _tags=() _t=() _dec=() {
+            _ctx='item '^$_idx
+            if (! ~ **{':dict?' $_item} true) {
+                echo 'ai: '^$_ctx^' must be a dictionary' >[1=2]
+                return 1
+            }
+            if (! ~ **{':has?' id $_item} true) {
+                echo 'ai: '^$_ctx^' missing required field "id"' >[1=2]
+                return 1
+            }
+            _id={:get id $_item}
+            if (! ~ **{':string?' $_id} true || ~ $_id '') {
+                echo 'ai: '^$_ctx^' field "id" must be a non-empty string' >[1=2]
+                return 1
+            }
+            if (! ~ **{':has?' label $_item} true) {
+                echo 'ai: '^$_ctx^' missing required field "label"' >[1=2]
+                return 1
+            }
+            _lbl={:get label $_item}
+            if (! ~ **{':string?' $_lbl} true) {
+                echo 'ai: '^$_ctx^' field "label" must be a string' >[1=2]
+                return 1
+            }
+            for (_k in group detail path path_b64) {
+                _check_opt_string $_item $_k $_ctx || return 1
+            }
+            for (_k in line end_line) {
+                _check_opt_pos_int $_item $_k $_ctx || return 1
+            }
+            if (~ **{':has?' action $_item} true) {
+                _act={:get action $_item}
+                if (! ~ **{':null?' $_act} true && ! ~ **{':dict?' $_act} true) {
+                    echo 'ai: '^$_ctx^' field "action" must be an object or null' >[1=2]
+                    return 1
+                }
+            }
+            if (~ **{':has?' tags $_item} true) {
+                _tags={:get tags $_item}
+                if (! ~ **{':null?' $_tags} true) {
+                    if (! ~ **{':vector?' $_tags} true) {
+                        echo 'ai: '^$_ctx^' field "tags" must be an array of strings or null' >[1=2]
+                        return 1
+                    }
+                    for (_t in *{$_tags}) {
+                        if (! ~ **{':string?' $_t} true) {
+                            echo 'ai: '^$_ctx^' field "tags" elements must be strings' >[1=2]
+                            return 1
+                        }
+                    }
+                }
+            }
+            if (~ **{':has?' decision $_item} true) {
+                _dec={:get decision $_item}
+                _validate_decision $_dec $_ctx || return 1
+            }
+            return 0
+        }
+    }
+
+    fn store-dir {
+        _dir=() _uid=() _sdir='' _my_uid=() _owner=() _owner_ok=no _mode=() _mode_ok=no {
+            if (~ $#RCRS_AI_DIR 1 && ! ~ $RCRS_AI_DIR '') {
+                _dir={_strip_trailing_slashes $RCRS_AI_DIR}
+            } else if (~ $#RCRS_APKG_DIR 1 && ! ~ $RCRS_APKG_DIR '') {
+                _dir={_strip_trailing_slashes $RCRS_APKG_DIR}
+            } else {
+                if (! ifs=$nl { _uid=`{id -u} }) {
+                    echo 'ai: failed to determine current uid' >[1=2]
+                    return 1
+                }
+                if (! ~ $#_uid 1 || ~ $_uid '') {
+                    echo 'ai: failed to determine current uid' >[1=2]
+                    return 1
+                }
+                _dir='/tmp/rcrs-ai-'^$_uid
+            }
+
+            _sdir={_safe_path $_dir}
+            if (test -L $_sdir) {
+                echo 'ai: refusing symlinked handoff store: '^$_dir >[1=2]
+                return 1
+            }
+            if (test -e $_sdir && ! test -d $_sdir) {
+                echo 'ai: handoff store path is not a directory: '^$_dir >[1=2]
+                return 1
+            }
+            if (! test -e $_sdir) {
+                mkdir -p -m 700 -- $_dir || {
+                    echo 'ai: failed to create handoff store: '^$_dir >[1=2]
+                    return 1
+                }
+            }
+            if (test -L $_sdir || ! test -d $_sdir) {
+                echo 'ai: invalid handoff store directory: '^$_dir >[1=2]
+                return 1
+            }
+
+            if (! ifs=$nl { _my_uid=`{id -u} }) {
+                echo 'ai: failed to determine current uid' >[1=2]
+                return 1
+            }
+            if (ifs=$nl { _owner=`{stat -c '%u' -- $_dir >[2]/dev/null} }) {
+                if (~ $#_owner 1 && env 'AI_V='^$_owner awk 'BEGIN { exit ENVIRON["AI_V"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                    _owner_ok=yes
+                }
+            }
+            if (~ $_owner_ok no) {
+                if (ifs=$nl { _owner=`{stat -f '%u' -- $_dir >[2]/dev/null} }) {
+                    if (~ $#_owner 1 && env 'AI_V='^$_owner awk 'BEGIN { exit ENVIRON["AI_V"] ~ /^[0-9]+$/ ? 0 : 1 }') {
+                        _owner_ok=yes
+                    }
+                }
+            }
+            if (ifs=$nl { _mode=`{stat -c '%a' -- $_dir >[2]/dev/null} }) {
+                if (~ $#_mode 1 && env 'AI_V='^$_mode awk 'BEGIN { exit ENVIRON["AI_V"] ~ /^[0-7]+$/ ? 0 : 1 }') {
+                    _mode_ok=yes
+                }
+            }
+            if (~ $_mode_ok no) {
+                if (ifs=$nl { _mode=`{stat -f '%Lp' -- $_dir >[2]/dev/null} }) {
+                    if (~ $#_mode 1 && env 'AI_V='^$_mode awk 'BEGIN { exit ENVIRON["AI_V"] ~ /^[0-7]+$/ ? 0 : 1 }') {
+                        _mode_ok=yes
+                    }
+                }
+            }
+            if (~ $_owner_ok no || ~ $_mode_ok no) {
+                echo 'ai: failed to inspect ownership/mode of handoff store: '^$_dir >[1=2]
+                return 1
+            }
+            if (! ~ $_owner $_my_uid) {
+                echo 'ai: refusing handoff store owned by uid '^$_owner^' (expected '^$_my_uid^'): '^$_dir >[1=2]
+                return 1
+            }
+            env 'AI_M='^$_mode awk 'BEGIN {
+                m = ENVIRON["AI_M"]
+                if (m !~ /^[0-7]+$/) exit 1
+                n = length(m)
+                if (n < 3) exit 1
+                g = substr(m, n - 1, 1)
+                o = substr(m, n, 1)
+                if (g ~ /[2367]/ || o ~ /[2367]/) exit 1
+                exit 0
+            }' || {
+                echo 'ai: refusing group/world-writable handoff store (mode '^$_mode^'): '^$_dir >[1=2]
+                return 1
+            }
+            if (! ~ $_mode 700 0700) {
+                chmod 700 $_sdir || {
+                    echo 'ai: failed to enforce mode 0700 on handoff store: '^$_dir >[1=2]
+                    return 1
+                }
+            }
+            yield $_dir
+        }
+    }
+
+    fn ensure-bundle {
+        if (~ $#* 0) {
+            echo 'ai: missing bundle input' >[1=2]
+            return 1
+        }
+        _in=$1 _req='' _sv=() _one=() _title=() _summary=() _kind=() _k='' _items=() _i='1' _item=() _sess=() _prov=() _rep=() _wrapped={{}} _out_item=() _id='' _raw_id=() _has_lbl=no _raw_lbl=() _lbl='' _raw_path=() _cnt=() _cnt_s='' _pwd='' _bundle=() {
+            if (~ **{':dict?' $_in} true) {
+                for (_req in schema_version title summary kind items) {
+                    if (! ~ **{':has?' $_req $_in} true) {
+                        echo 'ai: bundle missing required field "'^$_req^'"' >[1=2]
+                        return 1
+                    }
+                }
+                _sv={:get schema_version $_in}
+                _one={:to-integer 1}
+                if (! ~ **{':integer?' $_sv} true || ! ~ **{':eq?' $_sv $_one} true) {
+                    echo 'ai: bundle schema_version must be integer 1' >[1=2]
+                    return 1
+                }
+                _title={:get title $_in}
+                if (! ~ **{':string?' $_title} true) {
+                    echo 'ai: bundle field "title" must be a string' >[1=2]
+                    return 1
+                }
+                _summary={:get summary $_in}
+                if (! ~ **{':string?' $_summary} true) {
+                    echo 'ai: bundle field "summary" must be a string' >[1=2]
+                    return 1
+                }
+                _kind={:get kind $_in}
+                if (! ~ **{':string?' $_kind} true || ! ~ $_kind decisions review explore files options generic) {
+                    echo 'ai: bundle field "kind" must be one of decisions, review, explore, files, options, generic' >[1=2]
+                    return 1
+                }
+                for (_k in cwd created_at source script) {
+                    _check_opt_string $_in $_k 'bundle' || return 1
+                }
+                if (~ **{':has?' session $_in} true) {
+                    _sess={:get session $_in}
+                    _validate_session $_sess 'bundle' || return 1
+                }
+                if (~ **{':has?' provenance $_in} true) {
+                    _prov={:get provenance $_in}
+                    if (! ~ **{':null?' $_prov} true && ! ~ **{':dict?' $_prov} true) {
+                        echo 'ai: bundle field "provenance" must be a dictionary or null' >[1=2]
+                        return 1
+                    }
+                }
+                if (~ **{':has?' reply_to $_in} true) {
+                    _rep={:get reply_to $_in}
+                    if (! ~ **{':null?' $_rep} true && ! ~ **{':dict?' $_rep} true) {
+                        echo 'ai: bundle field "reply_to" must be a dictionary or null' >[1=2]
+                        return 1
+                    }
+                }
+                _items={:get items $_in}
+                if (! ~ **{':vector?' $_items} true) {
+                    echo 'ai: bundle field "items" must be a vector' >[1=2]
+                    return 1
+                }
+                for (_item in *{$_items}) {
+                    _validate_item $_item $_i $_kind || return 1
+                    _i={_inc_str $_i}
+                }
+                yield $_in
+            }
+            if (~ **{':vector?' $_in} true) {
+                for (_item in *{$_in}) {
+                    if (! ~ **{':dict?' $_item} true) {
+                        echo 'ai: bare vector item '^$_i^' must be a dictionary' >[1=2]
+                        return 1
+                    }
+                    _out_item=$_item
+                    _id=''
+                    if (~ **{':has?' id $_out_item} true) {
+                        _raw_id={:get id $_out_item}
+                        if (~ **{':string?' $_raw_id} true && ! ~ $_raw_id '') {
+                            _id=$_raw_id
+                        }
+                    }
+                    if (~ $_id '') {
+                        _id=$_i
+                        _out_item={:assoc id $_id $_out_item}
+                    }
+                    _has_lbl=no
+                    if (~ **{':has?' label $_out_item} true) {
+                        _raw_lbl={:get label $_out_item}
+                        if (~ **{':string?' $_raw_lbl} true && ! ~ $_raw_lbl '') {
+                            _has_lbl=yes
+                        }
+                    }
+                    if (~ $_has_lbl no) {
+                        _lbl=$_id
+                        if (~ **{':has?' decision $_out_item} true) {
+                            _dec={:get decision $_out_item}
+                            if (~ **{':dict?' $_dec} true && ~ **{':has?' prompt $_dec} true) {
+                                _raw_lbl={:get prompt $_dec}
+                                if (~ **{':string?' $_raw_lbl} true && ! ~ $_raw_lbl '') {
+                                    _lbl=$_raw_lbl
+                                }
+                            }
+                        } else if (~ **{':has?' path $_out_item} true) {
+                            _raw_path={:get path $_out_item}
+                            if (~ **{':string?' $_raw_path} true && ! ~ $_raw_path '') {
+                                _lbl=$_raw_path
+                            }
+                        }
+                        _out_item={:assoc label $_lbl $_out_item}
+                    }
+                    _wrapped={:conj $_out_item $_wrapped}
+                    _i={_inc_str $_i}
+                }
+                _cnt={:count $_wrapped}
+                _cnt_s={:to-string $_cnt}
+                _pwd={_pwd} || return 1
+                _one={:to-integer 1}
+                _bundle={{
+                    schema_version: $_one,
+                    title: 'Items',
+                    summary: 'Auto-wrapped vector of '^$_cnt_s^' item(s).',
+                    kind: 'explore',
+                    cwd: $_pwd,
+                    source: 'local',
+                    items: $_wrapped
+                }}
+                yield $_bundle
+            }
+            echo 'ai: expected bundle dictionary or vector of dictionaries' >[1=2]
+            return 1
+        }
+    }
+
+    fn ensure-turn {
+        if (~ $#* 0) {
+            echo 'ai: missing turn input' >[1=2]
+            return 1
+        }
+        _in=$1 _sv=() _one=() _cmt=() _de=() _src=() _br=() _b=() _sess=() {
+            if (! ~ **{':dict?' $_in} true) {
+                echo 'ai: turn must be a dictionary' >[1=2]
+                return 1
+            }
+            if (! ~ **{':has?' schema_version $_in} true || ! ~ **{':has?' comment $_in} true) {
+                echo 'ai: turn missing required field "schema_version" or "comment"' >[1=2]
+                return 1
+            }
+            _sv={:get schema_version $_in}
+            _one={:to-integer 1}
+            if (! ~ **{':integer?' $_sv} true || ! ~ **{':eq?' $_sv $_one} true) {
+                echo 'ai: turn schema_version must be integer 1' >[1=2]
+                return 1
+            }
+            _cmt={:get comment $_in}
+            if (! ~ **{':string?' $_cmt} true) {
+                echo 'ai: turn field "comment" must be a string' >[1=2]
+                return 1
+            }
+            if (~ **{':has?' draft_edit $_in} true) {
+                _de={:get draft_edit $_in}
+                if (! ~ **{':null?' $_de} true) {
+                    if (! ~ **{':dict?' $_de} true || ! ~ **{':has?' source $_de} true) {
+                        echo 'ai: turn field "draft_edit" must be a dict with "source"' >[1=2]
+                        return 1
+                    }
+                    _src={:get source $_de}
+                    if (! ~ **{':string?' $_src} true) {
+                        echo 'ai: turn draft_edit "source" must be a string' >[1=2]
+                        return 1
+                    }
+                    if (~ **{':has?' base_revision $_de} true) {
+                        _br={:get base_revision $_de}
+                        if (! ~ **{':null?' $_br} true && ! ~ **{':integer?' $_br} true) {
+                            echo 'ai: turn draft_edit "base_revision" must be an integer or null' >[1=2]
+                            return 1
+                        }
+                    }
+                    _check_opt_string $_de summary 'turn draft_edit' || return 1
+                }
+            }
+            if (~ **{':has?' bundle $_in} true) {
+                _b={:get bundle $_in}
+                if (! ~ **{':null?' $_b} true) {
+                    _b_chk={ensure-bundle $_b} || return 1
+                }
+            }
+            if (~ **{':has?' session $_in} true) {
+                _sess={:get session $_in}
+                _validate_session $_sess 'turn' || return 1
+            }
+            yield $_in
+        }
+    }
+
+    fn _resolve_bundle_arg {
+        if (~ $#* 0) {
+            ensure-bundle $last
+        } else {
+            ensure-bundle $1
+        }
+    }
+
+    fn save {
+        _slug_raw=() _raw_bundle=() _bundle=() _dir='' _slug='' _ts=() _iso=() _to_save=() _need_ts=yes _ca=() _kind='' _ext='.bundle.json' _out='' _sout='' _n='2' _tmp='' {
+            if (~ $#* 0) {
+                _raw_bundle=$last
+            } else if (~ $#* 1) {
+                if (~ **{':dict?' $1} true || ~ **{':vector?' $1} true) {
+                    _raw_bundle=$1
+                } else {
+                    _slug_raw=$1
+                    _raw_bundle=$last
+                }
+            } else if (~ $#* 2) {
+                _slug_raw=$1
+                _raw_bundle=$2
+            } else {
+                echo 'usage: ai:save [SLUG] [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _bundle={ensure-bundle $_raw_bundle} || return 1
+            _dir={store-dir} || return 1
+            if (~ $#_slug_raw 0 || ~ $_slug_raw '') {
+                _slug_raw={:get title $_bundle}
+            }
+            _slug={_sanitize_slug $_slug_raw}
+            ifs=$nl { _ts=`{date -u '+%Y%m%d-%H%M%S'} }
+            ifs=$nl { _iso=`{date -u '+%Y-%m-%dT%H:%M:%SZ'} }
+            _to_save=$_bundle
+            if (~ **{':has?' created_at $_to_save} true) {
+                _ca={:get created_at $_to_save}
+                if (~ **{':string?' $_ca} true && ! ~ $_ca '') {
+                    _need_ts=no
+                }
+            }
+            if (~ $_need_ts yes) {
+                _to_save={:assoc created_at $_iso $_to_save}
+            }
+            _kind={:get kind $_to_save}
+            if (~ $_kind 'decisions') {
+                _ext='.decisions.json'
+            }
+
+            _out=$_dir^'/'^$_ts^'-'^$_slug^$_ext
+            _sout={_safe_path $_out}
+            while (test -e $_sout) {
+                _out=$_dir^'/'^$_ts^'-'^$_slug^'-'^$_n^$_ext
+                _sout={_safe_path $_out}
+                _n={_inc_str $_n}
+            }
+            _tmp=$_dir^'/.tmp-'^$_ts^'-'^$_slug^'-'^$pid^'.tmp'
+            :to json $_to_save > $_tmp || {
+                rm -f -- $_tmp
+                echo 'ai: failed to serialize bundle to '^$_tmp >[1=2]
+                return 1
+            }
+            mv -- $_tmp $_out || {
+                rm -f -- $_tmp
+                echo 'ai: failed to move bundle into '^$_out >[1=2]
+                return 1
+            }
+            yield $_bundle
+        }
+    }
+
+    fn list {
+        _all=no _dir='' _sdir='' _here='' _files=() _rows={{}} _file='' _doc=() _bundle=() _bcwd='' _raw_cwd=() _created='' _raw_ca=() _slug='' _kind='' _title='' _items=() _count=() _row=() {
+            if (~ $#* 1 && ~ $1 '--all') {
+                _all=yes
+            } else if (! ~ $#* 0) {
+                echo 'usage: ai:list [--all]' >[1=2]
+                return 1
+            }
+            _dir={store-dir} || return 1
+            _sdir={_safe_path $_dir}
+            _here={_pwd} || return 1
+            ifs=$nl {
+                _files=`{
+                    find $_sdir -maxdepth 1 -type f '(' -name '*.bundle.json' -o -name '*.decisions.json' -o -name '*.apkg.json' ')' ! -name '.tmp-*' | sort -r
+                }
+            }
+            for (_file in $_files) {
+                if (! _doc={:read json $_file >[2]/dev/null}) {
+                    echo 'ai: skipping unreadable bundle: '^$_file >[1=2]
+                    continue
+                }
+                if (! _bundle={ensure-bundle $_doc >[2]/dev/null}) {
+                    echo 'ai: skipping invalid bundle: '^$_file >[1=2]
+                    continue
+                }
+                _bcwd=''
+                if (~ **{':has?' cwd $_bundle} true) {
+                    _raw_cwd={:get cwd $_bundle}
+                    if (~ **{':string?' $_raw_cwd} true) {
+                        _bcwd=$_raw_cwd
+                    }
+                }
+                if (~ $_all no) {
+                    _path_related $_here $_bcwd || continue
+                }
+                _created=''
+                if (~ **{':has?' created_at $_bundle} true) {
+                    _raw_ca={:get created_at $_bundle}
+                    if (~ **{':string?' $_raw_ca} true) {
+                        _created=$_raw_ca
+                    }
+                }
+                _slug={_slug_from_filename $_file}
+                _kind={:get kind $_bundle}
+                _title={:get title $_bundle}
+                _items={:get items $_bundle}
+                _count={:count $_items}
+                _row={{
+                    slug: $_slug,
+                    path: $_file,
+                    created_at: $_created,
+                    kind: $_kind,
+                    title: $_title,
+                    count: $_count,
+                    cwd: $_bcwd
+                }}
+                _rows={:conj $_row $_rows}
+            }
+            yield $_rows
+        }
+    }
+
+    fn load {
+        _target='latest' _file=() _target_safe='' _entries=() _first=() _dir='' _cand_file='' _cand_safe='' _row=() _rslug='' _all_entries=() _raw=() _bundle=() _sess=() _sp='' {
+            if (~ $#* 1) {
+                _target=$1
+            } else if (! ~ $#* 0) {
+                echo 'usage: ai:load [latest|SLUG|PATH]' >[1=2]
+                return 1
+            }
+
+            _target_safe={_safe_path $_target}
+            if (~ $_target 'latest') {
+                _entries={list} || return 1
+                if (~ **{':empty?' $_entries} true) {
+                    echo 'ai: no bundles found for current workspace (try ai:list --all)' >[1=2]
+                    return 1
+                }
+                _first={:first $_entries}
+                _file={:get path $_first}
+            } else if (test -f $_target_safe) {
+                _file=$_target
+            } else {
+                _dir={store-dir} || return 1
+                _cand_file=$_dir^'/'^$_target
+                _cand_safe={_safe_path $_cand_file}
+                if (test -f $_cand_safe) {
+                    _file=$_cand_file
+                } else {
+                    _entries={list} || return 1
+                    for (_row in *{$_entries}) {
+                        _rslug={:get slug $_row}
+                        if (~ $_rslug $_target) {
+                            _file={:get path $_row}
+                            break
+                        }
+                    }
+                    if (~ $#_file 0) {
+                        _all_entries={list --all} || return 1
+                        for (_row in *{$_all_entries}) {
+                            _rslug={:get slug $_row}
+                            if (~ $_rslug $_target) {
+                                _file={:get path $_row}
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (~ $#_file 0) {
+                echo 'ai: bundle not found: '^$_target >[1=2]
+                return 1
+            }
+
+            if (~ $_file *.rcrsdata *.rcrs) {
+                _raw={:read rcrs $_file} || return 1
+            } else {
+                _raw={:read json $_file} || return 1
+            }
+            _bundle={ensure-bundle $_raw} || return 1
+            last=$_bundle
+            if (~ **{':has?' session $_bundle} true) {
+                _sess={:get session $_bundle}
+                if (~ **{':dict?' $_sess} true && ~ **{':has?' provider $_sess} true) {
+                    _sp={:get provider $_sess}
+                    sessions={:assoc $_sp $_sess $sessions}
+                }
+            }
+            yield $_bundle
+        }
+    }
+
+    fn summary {
+        _bundle=() _title='' _kind='' _sum='' _items=() _cnt=() _cnt_s='' _noun='items' _scr=() _sess=() _sp='' _sid='' {
+            _bundle={_resolve_bundle_arg $*} || return 1
+            _title={:get title $_bundle}
+            _kind={:get kind $_bundle}
+            _sum={:get summary $_bundle}
+            _items={:get items $_bundle}
+            _cnt={:count $_items}
+            _cnt_s={:to-string $_cnt}
+            if (~ $_cnt_s '1') {
+                _noun='item'
+            }
+            printf '%s [%s, %s %s]\n' $_title $_kind $_cnt_s $_noun >[1=2]
+            printf '%s\n' $_sum >[1=2]
+            if (~ **{':has?' session $_bundle} true) {
+                _sess={:get session $_bundle}
+                if (~ **{':dict?' $_sess} true && ~ **{':has?' provider $_sess} true && ~ **{':has?' id $_sess} true) {
+                    _sp={:get provider $_sess}
+                    _sid={:get id $_sess}
+                    printf 'session: %s (%s)\n' $_sp $_sid >[1=2]
+                }
+            }
+            if (~ **{':has?' script $_bundle} true) {
+                _scr={:get script $_bundle}
+                if (~ **{':string?' $_scr} true && ! ~ $_scr '') {
+                    printf 'script: %s\n' $_scr >[1=2]
+                }
+            }
+            yield $_bundle
+        }
+    }
+
+    fn filter {
+        if (~ $#* 0) {
+            echo 'usage: ai:filter FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last _b=() {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: ai:filter FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            :update items lam{ :filter $_fn $1 } $_b
+        }
+    }
+
+    fn map {
+        if (~ $#* 0) {
+            echo 'usage: ai:map FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last _b=() {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: ai:map FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            :update items lam{ :map $_fn $1 } $_b
+        }
+    }
+
+    fn sort-by {
+        if (~ $#* 0) {
+            echo 'usage: ai:sort-by FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last _b=() {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: ai:sort-by FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            :update items lam{ :sort-by $_fn $1 } $_b
+        }
+    }
+
+    fn merge {
+        if (~ $#* 0 1) {
+            echo 'usage: ai:merge BUNDLE BUNDLE ...' >[1=2]
+            return 1
+        }
+        _seen={{:}} _out_items={{}} _bidx='1' _first_title='' _first_kind='' _same_kind=yes _cwd='' _yes=() _raw=() _b=() _btitle='' _bkind='' _raw_cwd=() _bsrc='' _raw_src=() _items=() _item=() _isrc='' _has_isrc=no _raw_isrc=() _orig_id='' _cid='' _n='2' _total=() _total_s='' _rest_count=() _kind='generic' _one=() _merged=() {
+            _yes={:to-boolean true}
+            for (_raw in $*) {
+                _b={ensure-bundle $_raw} || return 1
+                _btitle={:get title $_b}
+                _bkind={:get kind $_b}
+                if (~ $_bidx '1') {
+                    _first_title=$_btitle
+                    _first_kind=$_bkind
+                    if (~ **{':has?' cwd $_b} true) {
+                        _raw_cwd={:get cwd $_b}
+                        if (~ **{':string?' $_raw_cwd} true && ! ~ $_raw_cwd '') {
+                            _cwd=$_raw_cwd
+                        }
+                    }
+                } else {
+                    if (! ~ $_bkind $_first_kind) {
+                        _same_kind=no
+                    }
+                }
+                _bsrc='bundle-'^$_bidx
+                if (~ **{':has?' source $_b} true) {
+                    _raw_src={:get source $_b}
+                    if (~ **{':string?' $_raw_src} true && ! ~ $_raw_src '') {
+                        _bsrc=$_raw_src
+                    }
+                }
+                _items={:get items $_b}
+                for (_item in *{$_items}) {
+                    _isrc=$_bsrc
+                    _has_isrc=no
+                    if (~ **{':has?' source $_item} true) {
+                        _raw_isrc={:get source $_item}
+                        if (~ **{':string?' $_raw_isrc} true && ! ~ $_raw_isrc '') {
+                            _isrc=$_raw_isrc
+                            _has_isrc=yes
+                        }
+                    }
+                    if (~ $_has_isrc no) {
+                        _item={:assoc source $_isrc $_item}
+                    }
+                    _orig_id={:get id $_item}
+                    _cid=$_orig_id
+                    if (~ **{':has?' $_cid $_seen} true) {
+                        _cid=$_isrc^':'^$_orig_id
+                        _n='2'
+                        while (~ **{':has?' $_cid $_seen} true) {
+                            _cid=$_isrc^':'^$_orig_id^'-'^$_n
+                            _n={_inc_str $_n}
+                        }
+                        _item={:assoc id $_cid $_item}
+                    }
+                    _seen={:assoc $_cid $_yes $_seen}
+                    _out_items={:conj $_item $_out_items}
+                }
+                _bidx={_inc_str $_bidx}
+            }
+            _total={:count $_out_items}
+            _total_s={:to-string $_total}
+            ifs=$nl {
+                _rest_count=`{env 'AI_N='^$#* awk 'BEGIN { print ENVIRON["AI_N"] - 1 }'}
+            }
+            if (~ $_same_kind yes) {
+                _kind=$_first_kind
+            }
+            _one={:to-integer 1}
+            _merged={{
+                schema_version: $_one,
+                title: 'Merged: '^$_first_title^' (+'^$_rest_count^')',
+                summary: 'Merged '^$_total_s^' item(s) from '^$#*^' bundles.',
+                kind: $_kind,
+                source: 'merged',
+                items: $_out_items
+            }}
+            if (! ~ $_cwd '') {
+                _merged={:assoc cwd $_cwd $_merged}
+            }
+            yield $_merged
+        }
+    }
+
+    fn each {
+        if (~ $#* 0) {
+            echo 'usage: ai:each FN [BUNDLE]' >[1=2]
+            return 1
+        }
+        _fn=$1 _raw=$last _b=() _items=() _item=() {
+            if (~ $#* 2) {
+                _raw=$2
+            } else if (! ~ $#* 1) {
+                echo 'usage: ai:each FN [BUNDLE]' >[1=2]
+                return 1
+            }
+            if (! ~ **{':function?' $_fn} true) {
+                echo 'ai: each expects a callable function' >[1=2]
+                return 1
+            }
+            _b={ensure-bundle $_raw} || return 1
+            _items={:get items $_b}
+            for (_item in *{$_items}) {
+                $_fn $_item || return $status
+            }
+            return 0
+        }
+    }
+
+    fn preview-actions {
+        _b=() _items=() _found=no _item=() _act=() _id='' _lbl='' _op='' _raw_op=() _rendered=no _from=() _to=() _argv=() _argv_json='' _act_json='' {
+            _b={_resolve_bundle_arg $*} || return 1
+            _items={:get items $_b}
+            for (_item in *{$_items}) {
+                if (~ **{':has?' action $_item} true) {
+                    _act={:get action $_item}
+                    if (~ **{':dict?' $_act} true) {
+                        _found=yes
+                        _id={:get id $_item}
+                        _lbl={:get label $_item}
+                        _op=''
+                        if (~ **{':has?' op $_act} true) {
+                            _raw_op={:get op $_act}
+                            if (~ **{':string?' $_raw_op} true) {
+                                _op=$_raw_op
+                            }
+                        }
+                        _rendered=no
+                        if (~ $_op 'move' && ~ **{':has?' from $_act} true && ~ **{':has?' to $_act} true) {
+                            _from={:get from $_act}
+                            _to={:get to $_act}
+                            if (~ **{':string?' $_from} true && ~ **{':string?' $_to} true) {
+                                printf '[%s] %s: %s %s -> %s\n' $_id $_lbl $_op $_from $_to
+                                _rendered=yes
+                            }
+                        } else if (~ $_op 'command' && ~ **{':has?' argv $_act} true) {
+                            _argv={:get argv $_act}
+                            if (~ **{':vector?' $_argv} true) {
+                                _argv_json={:encode json $_argv}
+                                printf '[%s] %s: %s %s\n' $_id $_lbl $_op $_argv_json
+                                _rendered=yes
+                            }
+                        }
+                        if (~ $_rendered no) {
+                            _act_json={:encode json $_act}
+                            printf '[%s] %s: %s\n' $_id $_lbl $_act_json
+                        }
+                    }
+                }
+            }
+            if (~ $_found no) {
+                printf 'No passive actions in bundle.\n'
+            }
+            return 0
+        }
+    }
+
+    fn inspect-script {
+        _b=() _scr='' _raw_scr=() _script_path='' _base='' _raw_cwd=() _sp='' _bin='' {
+            _b={_resolve_bundle_arg $*} || return 1
+            if (~ **{':has?' script $_b} true) {
+                _raw_scr={:get script $_b}
+                if (~ **{':string?' $_raw_scr} true) {
+                    _scr=$_raw_scr
+                }
+            }
+            if (~ $_scr '') {
+                echo 'ai: bundle has no attached companion script' >[1=2]
+                return 1
+            }
+            _script_path=$_scr
+            if (! ~ $_script_path /*) {
+                _base={_pwd} || return 1
+                if (~ **{':has?' cwd $_b} true) {
+                    _raw_cwd={:get cwd $_b}
+                    if (~ **{':string?' $_raw_cwd} true && ! ~ $_raw_cwd '') {
+                        _base=$_raw_cwd
+                    }
+                }
+                _script_path=$_base^'/'^$_script_path
+            }
+            _sp={_safe_path $_script_path}
+            if (! test -f $_sp) {
+                echo 'ai: companion script not found: '^$_script_path >[1=2]
+                return 1
+            }
+            printf '# %s (read-only inspection; not executed)\n' $_script_path
+            awk '{ printf "%4d  %s\n", NR, $0 }' < $_script_path || return 1
+            _bin={_rcrs_bin}
+            $_bin --check $_sp || {
+                echo 'ai: syntax check failed for '^$_script_path >[1=2]
+                return 1
+            }
+            printf 'rcrs --check: ok\n'
+            return 0
+        }
+    }
+
+    fn _escape_control_chars {
+        _raw=$1 _out=() {
+            if (ifs='' {
+                _out=`{
+                    env 'AI_TXT='^$_raw awk 'BEGIN {
+                        s = ENVIRON["AI_TXT"]
+                        n = length(s)
+                        for (i = 1; i <= n; i++) {
+                            c = substr(s, i, 1)
+                            if (c == "\033") {
+                                printf "\\e"
+                            } else if (c == "\r") {
+                                printf "\\r"
+                            } else if (c == "\007") {
+                                printf "\\a"
+                            } else if (c == "\010") {
+                                printf "\\b"
+                            } else if (c == "\014") {
+                                printf "\\f"
+                            } else if (c == "\013") {
+                                printf "\\v"
+                            } else if (c ~ /[\001-\010\016-\037\177]/) {
+                                printf "<ctrl>"
+                            } else {
+                                printf "%s", c
+                            }
+                        }
+                    }'
+                }
+            }) {
+                if (~ $#_out 1) {
+                    yield $_out
+                }
+            }
+            yield $_raw
+        }
+    }
+
+    fn preview-draft {
+        # Safe parse-only preview of a proposed rcrs command (Turn, draft_edit dict, or string).
+        # Never evaluates substitutions, pipelines, or redirections.
+        _has_base=no _base_src='' _show_raw=no _expect='' _end_opts=no _pos=() _arg=() _in=() _src='' _de=() _summary='' _bin='' _dir='' _src_file='' _base_file='' _fmt_out=() _fmt_ok=no _ana_raw=() _ana_doc=() _diags={{}} _d=() _sev='' _code='' _msg='' _vis='' _diff_out=() {
+            for (_arg in $*) {
+                if (~ $_expect 'base') {
+                    if (! ~ **{':string?' $_arg} true) {
+                        echo 'ai: --base expects a string' >[1=2]
+                        return 1
+                    }
+                    _has_base=yes
+                    _base_src=$_arg
+                    _expect=''
+                    continue
+                }
+                if (~ $_end_opts no && ~ **{':string?' $_arg} true) {
+                    if (~ $_arg '--') {
+                        _end_opts=yes
+                        continue
+                    } else if (~ $_arg '--base') {
+                        _expect='base'
+                        continue
+                    } else if (~ $_arg '--raw') {
+                        _show_raw=yes
+                        continue
+                    } else if (~ $_arg -*) {
+                        echo 'ai: unknown preview-draft option: '^$_arg >[1=2]
+                        echo 'usage: ai:preview-draft [--base SOURCE] [--raw] [TURN|DRAFT_EDIT|SOURCE]' >[1=2]
+                        return 1
+                    }
+                }
+                _pos=($_pos $_arg)
+            }
+            if (! ~ $_expect '') {
+                echo 'ai: missing value for --'^$_expect >[1=2]
+                return 1
+            }
+            if (~ $#_pos 0) {
+                _in=$last_turn
+            } else if (~ $#_pos 1) {
+                _in=$_pos(1)
+            } else {
+                echo 'usage: ai:preview-draft [--base SOURCE] [--raw] [TURN|DRAFT_EDIT|SOURCE]' >[1=2]
+                return 1
+            }
+
+            if (~ **{':string?' $_in} true) {
+                _src=$_in
+            } else if (~ **{':dict?' $_in} true) {
+                if (~ **{':has?' draft_edit $_in} true) {
+                    _de={:get draft_edit $_in}
+                    if (! ~ **{':dict?' $_de} true || ! ~ **{':has?' source $_de} true) {
+                        echo 'ai: turn contains no draft_edit proposal' >[1=2]
+                        return 1
+                    }
+                    _src={:get source $_de}
+                    if (~ **{':has?' summary $_de} true) {
+                        _summary={:get summary $_de}
+                        if (! ~ **{':string?' $_summary} true) {
+                            _summary=''
+                        }
+                    }
+                } else if (~ **{':has?' source $_in} true) {
+                    _src={:get source $_in}
+                    if (~ **{':has?' summary $_in} true) {
+                        _summary={:get summary $_in}
+                        if (! ~ **{':string?' $_summary} true) {
+                            _summary=''
+                        }
+                    }
+                } else {
+                    echo 'ai: expected a Turn, draft_edit dict, or source string' >[1=2]
+                    return 1
+                }
+            } else {
+                echo 'ai: expected a Turn, draft_edit dict, or source string' >[1=2]
+                return 1
+            }
+
+            if (! ~ **{':string?' $_src} true) {
+                echo 'ai: draft_edit source must be a string' >[1=2]
+                return 1
+            }
+
+            _bin={_rcrs_bin}
+            _dir={store-dir} || return 1
+            _src_file={_mktemp $_dir 'draft-src'} || return 1
+            printf '%s' $_src > $_src_file || {
+                _cleanup $_src_file
+                return 1
+            }
+
+            if (ifs='' { _fmt_out=`{$_bin --format - < $_src_file >[2]/dev/null} }) {
+                if (~ $#_fmt_out 1) {
+                    _fmt_ok=yes
+                }
+            }
+
+            if (ifs='' { _ana_raw=`{$_bin --analyze - < $_src_file >[2]/dev/null; true} }) {
+                if (~ $#_ana_raw 1 && ! ~ $_ana_raw '') {
+                    if (_ana_doc={:parse json $_ana_raw >[2]/dev/null}) {
+                        if (~ **{':dict?' $_ana_doc} true && ~ **{':has?' diagnostics $_ana_doc} true) {
+                            _diags={:get diagnostics $_ana_doc}
+                        }
+                    }
+                }
+            }
+
+            printf 'Proposed command (read-only preview; not executed)\n'
+            if (! ~ $_summary '') {
+                _vis={_escape_control_chars $_summary}
+                printf 'Summary: %s\n' $_vis
+            }
+            printf '\n'
+            if (~ $_fmt_ok yes && ~ $_show_raw no) {
+                _vis={_escape_control_chars $_fmt_out}
+                printf '%s' $_vis
+                if (! ~ $_vis *^$nl) {
+                    printf '\n'
+                }
+            } else {
+                if (~ $_fmt_ok no) {
+                    printf '(formatter unavailable or parse error; showing exact source)\n'
+                }
+                _vis={_escape_control_chars $_src}
+                printf '%s' $_vis
+                if (! ~ $_vis *^$nl) {
+                    printf '\n'
+                }
+            }
+
+            if (~ $_has_base yes) {
+                _base_file={_mktemp $_dir 'draft-base'} || {
+                    _cleanup $_src_file
+                    return 1
+                }
+                printf '%s' $_base_src > $_base_file || {
+                    _cleanup $_src_file $_base_file
+                    return 1
+                }
+                if (ifs='' { _diff_out=`{diff -u --label 'current' --label 'proposed' $_base_file $_src_file; true} }) {
+                    if (~ $#_diff_out 1 && ! ~ $_diff_out '') {
+                        _vis={_escape_control_chars $_diff_out}
+                        printf '\nDiff:\n%s' $_vis
+                        if (! ~ $_vis *^$nl) {
+                            printf '\n'
+                        }
+                    }
+                }
+                _cleanup $_base_file
+            }
+
+            if (~ **{':vector?' $_diags} true && ! ~ **{':empty?' $_diags} true) {
+                printf '\nDiagnostics:\n'
+                for (_d in *{$_diags}) {
+                    _sev={:get severity 'warning' $_d}
+                    _code={:get code 'lint' $_d}
+                    _msg={:get message '' $_d}
+                    _vis={_escape_control_chars $_msg}
+                    printf '  [%s] (%s) %s\n' $_sev $_code $_vis
+                }
+            }
+
+            _cleanup $_src_file
+            return 0
+        }
+    }
+
+    fn _init_root {
+        _cand=() _rcand='' _scand='' _abs=() {
+            if (~ $#RCRS_AI_ROOT 1 && ! ~ $RCRS_AI_ROOT '') {
+                _rcand={_safe_path $RCRS_AI_ROOT^'/core.rc'}
+                if (test -f $_rcand) {
+                    _cand=$RCRS_AI_ROOT
+                }
+            }
+            if (~ $#_cand 0 && test -f ./examples/ai/core.rc) {
+                _cand=./examples/ai
+            }
+            if (~ $#_cand 0 && test -f ./core.rc) {
+                _cand=.
+            }
+            if (~ $#_cand 0) {
+                echo 'ai: could not locate examples/ai/core.rc; set RCRS_AI_ROOT' >[1=2]
+                return 1
+            }
+            _scand={_safe_path $_cand}
+            if (! ifs='' {
+                _abs=`{
+                    cd $_scand && pwd -P | awk '{
+                        if (NR > 1) printf "\n"
+                        printf "%s", $0
+                    }'
+                }
+            }) {
+                echo 'ai: failed to canonicalize ai:root from '^$_cand >[1=2]
+                return 1
+            }
+            root=$_abs
+            return 0
+        }
+    }
+
+    if (~ $#root 0) {
+        _init_root
+    } else {
+        true
+    }
+}

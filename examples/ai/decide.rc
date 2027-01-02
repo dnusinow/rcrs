@@ -1,0 +1,535 @@
+# Agnostic Yes/No decision queue (`ai:decide`) and pluggable inbox adapter (`ai:inbox`).
+# Expects examples/ai/core.rc to be sourced first.
+
+namespace ai {
+    fn _dec_read_line {
+        # Reads line N from a scripted file or reads one line from /dev/tty / stdin.
+        _in_file=$1 _line_no=$2 _line=() {
+            if (! ~ $_in_file '') {
+                if (! ifs='' {
+                    _line=`{
+                        env 'AI_LN='^$_line_no awk 'NR == ENVIRON["AI_LN"] + 0 { sub(/\r$/, ""); printf "%s", $0; found=1; exit } END { if (!found) exit 1 }' < $_in_file
+                    }
+                }) {
+                    return 1
+                }
+                yield $_line
+            }
+            if (test -r /dev/tty) {
+                if (ifs='' { _line=`{awk 'NR==1 { sub(/\r$/, ""); printf "%s", $0; exit }' < /dev/tty} }) {
+                    yield $_line
+                }
+                return 1
+            }
+            if (ifs='' { _line=`{awk 'NR==1 { sub(/\r$/, ""); printf "%s", $0; exit }'} }) {
+                yield $_line
+            }
+            return 1
+        }
+    }
+
+    fn _dec_render_card {
+        _item=$1 _idx=$2 _total=$3 _expanded=$4 _cwd=$5 _lbl='' _dec=() _prompt='' _cy='' _cn='' _risk='' _agent='' _task='' _path='' _line='' _end='' _det='' _act=() _val=() _vj='' {
+            _lbl={:get label '' $_item}
+            _prompt=$_lbl
+            if (~ **{':has?' decision $_item} true) {
+                _dec={:get decision $_item}
+                if (~ **{':dict?' $_dec} true) {
+                    _prompt={:get prompt $_lbl $_dec}
+                    _cy={:get consequence_yes '' $_dec}
+                    _cn={:get consequence_no '' $_dec}
+                    _risk={:get risk '' $_dec}
+                    _agent={:get agent '' $_dec}
+                    _task={:get task '' $_dec}
+                }
+            }
+            printf '\nDecision %s of %s' $_idx $_total >[1=2]
+            if (! ~ $_risk '') {
+                printf '  [%s risk]' $_risk >[1=2]
+            }
+            if (! ~ $_agent '') {
+                printf '  agent: %s' $_agent >[1=2]
+            }
+            if (! ~ $_task '') {
+                printf '  task: %s' $_task >[1=2]
+            }
+            if (! ~ $_cwd '') {
+                printf '  cwd: %s' $_cwd >[1=2]
+            }
+            printf '\n\n  %s\n\n' $_prompt >[1=2]
+            if (! ~ $_cy '') {
+                printf '  Consequence (yes): %s\n' $_cy >[1=2]
+            }
+            if (! ~ $_cn '') {
+                printf '  Consequence (no):  %s\n' $_cn >[1=2]
+            }
+            if (~ **{':has?' path $_item} true) {
+                _path={:get path '' $_item}
+                if (! ~ $_path '') {
+                    printf '  Source:            %s' $_path >[1=2]
+                    if (~ **{':has?' line $_item} true) {
+                        _line={:get line $_item |> :to-string}
+                        printf ':%s' $_line >[1=2]
+                        if (~ **{':has?' end_line $_item} true) {
+                            _end={:get end_line $_item |> :to-string}
+                            printf '-%s' $_end >[1=2]
+                        }
+                    }
+                    printf '\n' >[1=2]
+                }
+            }
+            if (~ $_expanded yes) {
+                if (~ **{':has?' detail $_item} true) {
+                    _det={:get detail '' $_item}
+                    if (! ~ $_det '') {
+                        printf '\n  Detail:\n  %s\n' $_det >[1=2]
+                    }
+                }
+                if (~ **{':has?' action $_item} true) {
+                    _act={:get action $_item}
+                    if (~ **{':dict?' $_act} true) {
+                        _vj={:encode json $_act}
+                        printf '  Action (passive): %s\n' $_vj >[1=2]
+                    }
+                }
+                if (~ **{':has?' value $_item} true) {
+                    _val={:get value $_item}
+                    if (! ~ **{':null?' $_val} true) {
+                        _vj={:encode json $_val}
+                        printf '  Value: %s\n' $_vj >[1=2]
+                    }
+                }
+            }
+            printf '\n  [y] Yes   [n] No   [d] Defer   [c] Comment   [o] Open   [?] Detail   [q] Quit\n' >[1=2]
+        }
+    }
+
+    fn decide {
+        if (! whatis 'ai:ensure-bundle' >/dev/null >[2]/dev/null) {
+            echo 'ai: core.rc must be sourced before decide.rc' >[1=2]
+            return 1
+        }
+
+        _d_note='' _d_in_file='' _d_expect='' _d_end_opts=no _d_pos=() _d_arg=() _d_raw=() _d_bundle=() _d_items=() _d_total=() _d_total_s='' _d_cwd='' _d_idx='1' _d_lno='1' _d_selected={{}} _d_decisions={{}} _d_quit=no _d_item=() _d_done=no _d_expanded=no _d_pending_note='' _d_key='' _d_verdict='' _d_ts=() _d_id='' _d_one_b=() _d_null=() _d_one=() _d_title='' _d_kind='' _d_bcwd=() _d_bsource=() _d_out=() {
+            if (~ $#RCRS_AI_DECIDE_INPUT 1 && ! ~ $RCRS_AI_DECIDE_INPUT '') {
+                _d_in_file=$RCRS_AI_DECIDE_INPUT
+            }
+            for (_d_arg in $*) {
+                if (~ $_d_expect 'note') {
+                    if (! ~ **{':string?' $_d_arg} true) {
+                        echo 'ai: --note expects a string' >[1=2]
+                        return 1
+                    }
+                    _d_note=$_d_arg
+                    _d_expect=''
+                    continue
+                }
+                if (~ $_d_expect 'input') {
+                    if (! ~ **{':string?' $_d_arg} true || ~ $_d_arg '') {
+                        echo 'ai: --input expects a file path' >[1=2]
+                        return 1
+                    }
+                    _d_in_file=$_d_arg
+                    _d_expect=''
+                    continue
+                }
+                if (~ $_d_end_opts no && ~ **{':string?' $_d_arg} true) {
+                    if (~ $_d_arg '--') {
+                        _d_end_opts=yes
+                        continue
+                    } else if (~ $_d_arg '--note') {
+                        _d_expect='note'
+                        continue
+                    } else if (~ $_d_arg '--input') {
+                        _d_expect='input'
+                        continue
+                    } else if (~ $_d_arg -*) {
+                        echo 'ai: unknown decide option: '^$_d_arg >[1=2]
+                        echo 'usage: ai:decide [--note TEXT] [--input FILE] [BUNDLE]' >[1=2]
+                        return 1
+                    }
+                }
+                _d_pos=($_d_pos $_d_arg)
+            }
+            if (! ~ $_d_expect '') {
+                echo 'ai: missing value for --'^$_d_expect >[1=2]
+                return 1
+            }
+            if (~ $#_d_pos 0) {
+                _d_raw=$last
+            } else if (~ $#_d_pos 1) {
+                _d_raw=$_d_pos(1)
+            } else {
+                echo 'usage: ai:decide [--note TEXT] [--input FILE] [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            _d_bundle={ensure-bundle $_d_raw} || return 1
+            _d_items={:get items $_d_bundle}
+            _d_total={:count $_d_items}
+            _d_total_s={:to-string $_d_total}
+            if (~ $_d_total_s '0') {
+                echo 'ai: decide received empty bundle (0 items)' >[1=2]
+                return 1
+            }
+            _d_cwd={:get cwd '' $_d_bundle}
+
+            for (_d_item in *{$_d_items}) {
+                if (~ $_d_quit yes) {
+                    break
+                }
+                _d_done=no
+                _d_expanded=no
+                _d_pending_note=''
+                _d_id={:get id $_d_item}
+                while (~ $_d_done no) {
+                    _dec_render_card $_d_item $_d_idx $_d_total_s $_d_expanded $_d_cwd
+                    printf 'Choice [y/n/d/c/o/?/q]: ' >[1=2]
+                    if (! _d_key={_dec_read_line $_d_in_file $_d_lno}) {
+                        _d_quit=yes
+                        break
+                    }
+                    _d_lno={_inc_str $_d_lno}
+                    if (~ $_d_key 'y' 'Y' 'yes') {
+                        _d_verdict='yes'
+                        _d_done=yes
+                    } else if (~ $_d_key 'n' 'N' 'no') {
+                        _d_verdict='no'
+                        _d_done=yes
+                    } else if (~ $_d_key 'd' 'D' 'defer') {
+                        _d_verdict='defer'
+                        _d_done=yes
+                    } else if (~ $_d_key 'c' 'C' 'comment') {
+                        printf 'Note: ' >[1=2]
+                        if (! _d_pending_note={_dec_read_line $_d_in_file $_d_lno}) {
+                            _d_quit=yes
+                            break
+                        }
+                        _d_lno={_inc_str $_d_lno}
+                    } else if (~ $_d_key 'o' 'O' 'open') {
+                        _d_one_b={:assoc items {{ $_d_item }} $_d_bundle}
+                        if (whatis 'ai:jump' >/dev/null >[2]/dev/null) {
+                            ai:jump $_d_one_b || true
+                        } else {
+                            echo 'ai: open requires ai:jump (source examples/ai/endpoints.rc)' >[1=2]
+                        }
+                    } else if (~ $_d_key '?') {
+                        if (~ $_d_expanded yes) {
+                            _d_expanded=no
+                        } else {
+                            _d_expanded=yes
+                        }
+                    } else if (~ $_d_key 'q' 'Q' 'quit') {
+                        _d_quit=yes
+                        break
+                    } else {
+                        echo 'ai: unrecognized choice (use y, n, d, c, o, ?, or q)' >[1=2]
+                    }
+                }
+                if (~ $_d_done yes) {
+                    ifs=$nl { _d_ts=`{date -u '+%Y-%m-%dT%H:%M:%SZ'} }
+                    if (~ $_d_verdict 'yes') {
+                        _d_selected={:conj $_d_item $_d_selected}
+                    }
+                    _d_decisions={:conj {{
+                        id: $_d_id,
+                        verdict: $_d_verdict,
+                        note: $_d_pending_note,
+                        decided_at: $_d_ts
+                    }} $_d_decisions}
+                }
+                _d_idx={_inc_str $_d_idx}
+            }
+
+            _d_null={:parse json 'null'}
+            _d_one={:to-integer 1}
+            _d_title={:get title $_d_bundle}
+            _d_kind={:get kind $_d_bundle}
+            _d_bcwd={:get cwd $_d_null $_d_bundle}
+            _d_bsource={:get source $_d_null $_d_bundle}
+            _d_out={{
+                schema_version: $_d_one,
+                note: $_d_note,
+                source_bundle: {{
+                    title: $_d_title,
+                    kind: $_d_kind,
+                    cwd: $_d_bcwd,
+                    source: $_d_bsource
+                }},
+                selected_items: $_d_selected,
+                decisions: $_d_decisions
+            }}
+            if (~ **{':has?' session $_d_bundle} true) {
+                _d_tmp={:get session $_d_bundle}
+                _d_out={:assoc session $_d_tmp $_d_out}
+            }
+            if (~ **{':has?' provenance $_d_bundle} true) {
+                _d_tmp={:get provenance $_d_bundle}
+                _d_out={:assoc provenance $_d_tmp $_d_out}
+            }
+            yield $_d_out
+        }
+    }
+
+    fn _inbox_state_path {
+        _dir='' {
+            _dir={store-dir} || return 1
+            yield $_dir^'/.inbox-state.json'
+        }
+    }
+
+    fn _inbox_read_state {
+        _p='' _sp='' _doc=() {
+            _p={_inbox_state_path} || {
+                yield {{:}}
+            }
+            _sp={_safe_path $_p}
+            if (! test -f $_sp) {
+                yield {{:}}
+            }
+            if (_doc={:read json $_sp >[2]/dev/null}) {
+                if (~ **{':dict?' $_doc} true) {
+                    yield $_doc
+                }
+            }
+            yield {{:}}
+        }
+    }
+
+    fn _inbox_write_state {
+        _state=$1 _p='' _dir='' _tmp='' {
+            _p={_inbox_state_path} || return 1
+            _dir={store-dir} || return 1
+            _tmp=$_dir^'/.inbox-state-'^$pid^'.tmp'
+            :to json $_state > $_tmp || {
+                rm -f -- $_tmp >[2]/dev/null
+                return 1
+            }
+            mv -- $_tmp $_p || {
+                rm -f -- $_tmp >[2]/dev/null
+                return 1
+            }
+            return 0
+        }
+    }
+
+    fn _inbox_collect_local {
+        _all=$1 _include_deferred=$2 _dir='' _sdir='' _here='' _state=() _files=() _file='' _doc=() _b=() _kind='' _bcwd='' _items=() _item=() _id='' _key='' _st='' _out_items={{}} _meta={{:}} _one=() _cnt=() _cnt_s='' {
+            _dir={store-dir} || return 1
+            _sdir={_safe_path $_dir}
+            _here={_pwd} || return 1
+            _state={_inbox_read_state}
+            ifs=$nl {
+                _files=`{
+                    find $_sdir -maxdepth 1 -type f '(' -name '*.decisions.json' -o -name '*.bundle.json' -o -name '*.apkg.json' ')' ! -name '.tmp-*' | sort
+                }
+            }
+            for (_file in $_files) {
+                if (! _doc={:read json $_file >[2]/dev/null}) {
+                    continue
+                }
+                if (! _b={ensure-bundle $_doc >[2]/dev/null}) {
+                    continue
+                }
+                _kind={:get kind $_b}
+                if (! ~ $_kind 'decisions') {
+                    continue
+                }
+                _bcwd={:get cwd '' $_b}
+                if (~ $_all no) {
+                    _path_related $_here $_bcwd || continue
+                }
+                _items={:get items $_b}
+                for (_item in *{$_items}) {
+                    _id={:get id $_item}
+                    _key=$_file^'#'^$_id
+                    _st={:get $_key 'pending' $_state}
+                    if (~ $_st 'resolved') {
+                        continue
+                    }
+                    if (~ $_st 'deferred' && ~ $_include_deferred no) {
+                        continue
+                    }
+                    _item={:assoc _inbox_key $_key $_item}
+                    _item={:assoc _inbox_file $_file $_item}
+                    if (~ **{':has?' reply_to $_b} true && ! ~ **{':has?' reply_to $_item} true) {
+                        _rep={:get reply_to $_b}
+                        _item={:assoc reply_to $_rep $_item}
+                    }
+                    if (~ **{':has?' source $_b} true && ! ~ **{':has?' source $_item} true) {
+                        _src={:get source $_b}
+                        _item={:assoc source $_src $_item}
+                    }
+                    _out_items={:conj $_item $_out_items}
+                }
+            }
+            _cnt={:count $_out_items}
+            _cnt_s={:to-string $_cnt}
+            _one={:to-integer 1}
+            yield {{
+                schema_version: $_one,
+                title: 'AI Decision Inbox',
+                summary: $_cnt_s^' pending decision(s).',
+                kind: 'decisions',
+                cwd: $_here,
+                source: 'inbox',
+                items: $_out_items
+            }}
+        }
+    }
+
+    fn inbox {
+        _all=no _deferred=no _count_only=no _in_file='' _expect='' _arg='' _src_vec=() _src_bin='' _src_args=() _first=yes _t='' _raw_json=() _parsed=() _bundle=() _items=() _cnt=() _cnt_s='' _verdicts=() _decs=() _d=() _did='' _dv='' _state=() _item_map={{:}} _it=() _ikey='' _ifile='' _per_file={{:}} _f_list=() _f='' _out_v=() _dir='' _ts=() _slug='' _vout='' _vtmp='' _sink_vec=() _sink_bin='' _sink_args=() {
+            for (_arg in $*) {
+                if (~ $_expect 'input') {
+                    _in_file=$_arg
+                    _expect=''
+                    continue
+                }
+                if (~ $_arg '--all') {
+                    _all=yes
+                } else if (~ $_arg '--deferred') {
+                    _deferred=yes
+                } else if (~ $_arg '--count') {
+                    _count_only=yes
+                } else if (~ $_arg '--input') {
+                    _expect='input'
+                } else {
+                    echo 'usage: ai:inbox [--all] [--deferred] [--count] [--input FILE]' >[1=2]
+                    return 1
+                }
+            }
+            if (! ~ $_expect '') {
+                echo 'ai: missing value for --'^$_expect >[1=2]
+                return 1
+            }
+
+            if (~ $#RCRS_AI_INBOX_SOURCE 1 && ! _is_blank $RCRS_AI_INBOX_SOURCE) {
+                _src_vec={_parse_cmd $RCRS_AI_INBOX_SOURCE} || return 1
+                _src_bin={:first $_src_vec}
+                for (_t in *{$_src_vec}) {
+                    if (~ $_first yes) {
+                        _first=no
+                    } else {
+                        _src_args=($_src_args $_t)
+                    }
+                }
+                if (! ifs='' { _raw_json=`{$_src_bin $_src_args} }) {
+                    echo 'ai: inbox source failed: '^$RCRS_AI_INBOX_SOURCE >[1=2]
+                    return 1
+                }
+                if (~ $#_raw_json 0 || ~ $_raw_json '') {
+                    if (~ $_count_only yes) {
+                        printf '0\n'
+                        return 0
+                    }
+                    echo 'ai: no pending decisions' >[1=2]
+                    return 0
+                }
+                _parsed={:parse json $_raw_json} || return 1
+                _bundle={ensure-bundle $_parsed} || return 1
+            } else {
+                _bundle={_inbox_collect_local $_all $_deferred} || return 1
+            }
+
+            _items={:get items $_bundle}
+            _cnt={:count $_items}
+            _cnt_s={:to-string $_cnt}
+            if (~ $_count_only yes) {
+                printf '%s\n' $_cnt_s
+                return 0
+            }
+            if (~ $_cnt_s '0') {
+                printf 'No pending decisions.\n' >[1=2]
+                _one={:to-integer 1}
+                _bcwd={:get cwd '' $_bundle}
+                yield {{
+                    schema_version: $_one,
+                    note: '',
+                    source_bundle: {{title: 'AI Decision Inbox', kind: 'decisions', cwd: $_bcwd, source: 'inbox'}},
+                    selected_items: {{}},
+                    decisions: {{}}
+                }}
+            }
+
+            if (! ~ $_in_file '') {
+                _verdicts={decide --input $_in_file $_bundle} || return 1
+            } else {
+                _verdicts={decide $_bundle} || return 1
+            }
+
+            if (~ $#RCRS_AI_INBOX_SINK 1 && ! _is_blank $RCRS_AI_INBOX_SINK) {
+                _first=yes
+                _sink_vec={_parse_cmd $RCRS_AI_INBOX_SINK} || return 1
+                _sink_bin={:first $_sink_vec}
+                for (_t in *{$_sink_vec}) {
+                    if (~ $_first yes) {
+                        _first=no
+                    } else {
+                        _sink_args=($_sink_args $_t)
+                    }
+                }
+                :to json $_verdicts | $_sink_bin $_sink_args || {
+                    echo 'ai: inbox sink failed: '^$RCRS_AI_INBOX_SINK >[1=2]
+                    return 1
+                }
+                yield $_verdicts
+            }
+
+            # Local store state update + per-bundle verdict fan-out.
+            _state={_inbox_read_state}
+            for (_it in *{$_items}) {
+                _did={:get id $_it}
+                _item_map={:assoc $_did $_it $_item_map}
+            }
+            _decs={:get decisions $_verdicts}
+            for (_d in *{$_decs}) {
+                _did={:get id $_d}
+                _dv={:get verdict $_d}
+                if (~ **{':has?' $_did $_item_map} true) {
+                    _it={:get $_did $_item_map}
+                    _ikey={:get _inbox_key '' $_it}
+                    _ifile={:get _inbox_file '' $_it}
+                    if (! ~ $_ikey '') {
+                        if (~ $_dv 'defer') {
+                            _state={:assoc $_ikey 'deferred' $_state}
+                        } else {
+                            _state={:assoc $_ikey 'resolved' $_state}
+                        }
+                    }
+                    if (! ~ $_ifile '') {
+                        _f_list={:get $_ifile {{}} $_per_file}
+                        _f_list={:conj $_d $_f_list}
+                        _per_file={:assoc $_ifile $_f_list $_per_file}
+                    }
+                }
+            }
+            _inbox_write_state $_state || return 1
+
+            _dir={store-dir} || return 1
+            ifs=$nl { _ts=`{date -u '+%Y%m%d-%H%M%S'} }
+            for (_f in *{:keys $_per_file}) {
+                _slug={_slug_from_filename $_f}
+                _vout=$_dir^'/'^$_ts^'-'^$_slug^'.verdicts.json'
+                _vtmp=$_dir^'/.tmp-'^$_ts^'-'^$_slug^'-'^$pid^'.verdicts.tmp'
+                _one={:to-integer 1}
+                _f_decs={:get $_f $_per_file}
+                _out_v={{
+                    schema_version: $_one,
+                    source_file: $_f,
+                    decisions: $_f_decs
+                }}
+                :to json $_out_v > $_vtmp || {
+                    rm -f -- $_vtmp >[2]/dev/null
+                    return 1
+                }
+                mv -- $_vtmp $_vout || {
+                    rm -f -- $_vtmp >[2]/dev/null
+                    return 1
+                }
+            }
+
+            yield $_verdicts
+        }
+    }
+}

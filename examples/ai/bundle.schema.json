@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rcrs.local/schemas/ai/bundle.schema.json",
+  "title": "rcrs ai Bundle",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "title",
+    "summary",
+    "kind",
+    "items"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "decisions",
+        "review",
+        "explore",
+        "files",
+        "options",
+        "generic"
+      ]
+    },
+    "cwd": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "script": {
+      "type": "string"
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "provider",
+        "id"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source_revision": {
+          "type": "integer"
+        },
+        "command_prefix": {
+          "type": "string"
+        },
+        "stage_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "captured_at": {
+          "type": "string"
+        }
+      }
+    },
+    "reply_to": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "session",
+            "file",
+            "handback"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "session": {
+          "type": "object",
+          "required": [
+            "provider",
+            "id"
+          ],
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "path_b64": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "type": "object"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "value": {},
+          "decision": {
+            "type": "object",
+            "required": [
+              "prompt"
+            ],
+            "additionalProperties": true,
+            "properties": {
+              "prompt": {
+                "type": "string"
+              },
+              "consequence_yes": {
+                "type": "string"
+              },
+              "consequence_no": {
+                "type": "string"
+              },
+              "risk": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "task": {
+                "type": "string"
+              },
+              "agent": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "resolved",
+                  "deferred"
+                ]
+              },
+              "reply_to": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,875 @@
+# Unified resumable responder runtime (`ai:ask`) for `namespace ai`.
+# Supports headless --resume, Turn/Bundle envelopes, harness profiles, cross-provider session guards,
+# strict read-only defaults, and local rcrs callable responders.
+# Expects core.rc and config.rc to be sourced first.
+
+namespace ai {
+    fn _ask_is_bundle_like {
+        _d=$1 {
+            if (! ~ **{':dict?' $_d} true) {
+                return 1
+            }
+            if (~ **{':has?' schema_version $_d} true && ~ **{':has?' summary $_d} true && ~ **{':has?' items $_d} true) {
+                return 0
+            }
+            return 1
+        }
+    }
+
+    fn _ask_is_turn_like {
+        _d=$1 {
+            if (! ~ **{':dict?' $_d} true) {
+                return 1
+            }
+            if (~ **{':has?' schema_version $_d} true && ~ **{':has?' comment $_d} true) {
+                return 0
+            }
+            return 1
+        }
+    }
+
+    fn _ask_extract_session_id {
+        _doc=$1 _s=() _v=() {
+            if (! ~ **{':dict?' $_doc} true) {
+                yield ''
+            }
+            if (~ **{':has?' session $_doc} true) {
+                _s={:get session $_doc}
+                if (~ **{':dict?' $_s} true && ~ **{':has?' id $_s} true) {
+                    _v={:get id $_s}
+                    if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                        yield $_v
+                    }
+                }
+            }
+            for (_k in session_id thread_id conversation_id) {
+                if (~ **{':has?' $_k $_doc} true) {
+                    _v={:get $_k $_doc}
+                    if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                        yield $_v
+                    }
+                }
+            }
+            yield ''
+        }
+    }
+
+    fn _ask_unwrap_envelope {
+        _cur=$1 _want_turn=$2 _hop='0' _found=no _k='' _cand=() _parsed=() _err_v=() _true=() _sid='' _tmp_sid='' {
+            _true={:to-boolean true}
+            while (~ $_hop '0' '1' '2' '3') {
+                if (! ~ **{':dict?' $_cur} true) {
+                    echo 'ai: provider output must be a JSON object' >[1=2]
+                    return 1
+                }
+                if (~ $_sid '') {
+                    _tmp_sid={_ask_extract_session_id $_cur}
+                    if (! ~ $_tmp_sid '') {
+                        _sid=$_tmp_sid
+                    }
+                }
+                if (~ $_want_turn yes) {
+                    if (_ask_is_turn_like $_cur) {
+                        yield {{payload: $_cur, session_id: $_sid}}
+                    }
+                } else {
+                    if (_ask_is_bundle_like $_cur) {
+                        yield {{payload: $_cur, session_id: $_sid}}
+                    }
+                }
+                if (~ **{':has?' is_error $_cur} true) {
+                    _err_v={:get is_error $_cur}
+                    if (~ **{':boolean?' $_err_v} true && ~ **{':eq?' $_err_v $_true} true) {
+                        echo 'ai: provider returned an error envelope' >[1=2]
+                        return 1
+                    }
+                }
+                _found=no
+                for (_k in structured_output result response) {
+                    if (~ **{':has?' $_k $_cur} true) {
+                        _cand={:get $_k $_cur}
+                        if (~ **{':null?' $_cand} true) {
+                            continue
+                        }
+                        if (~ **{':dict?' $_cand} true) {
+                            _cur=$_cand
+                            _found=yes
+                            break
+                        }
+                        if (~ **{':string?' $_cand} true) {
+                            if (! _parsed={:parse json $_cand >[2]/dev/null}) {
+                                echo 'ai: failed to parse JSON inside provider envelope field "'^$_k^'"' >[1=2]
+                                return 1
+                            }
+                            _cur=$_parsed
+                            _found=yes
+                            break
+                        }
+                    }
+                }
+                if (~ $_found no) {
+                    echo 'ai: provider output missing required fields or recognized envelope' >[1=2]
+                    return 1
+                }
+                _hop={_inc_str $_hop}
+            }
+            echo 'ai: provider output exceeded envelope nesting limit' >[1=2]
+            return 1
+        }
+    }
+
+    fn _ask_strip_nulls_dict {
+        _d=$1 _k='' _v=() {
+            for (_k in *{:keys $_d}) {
+                _v={:get $_k $_d}
+                if (~ **{':null?' $_v} true) {
+                    _d={:dissoc $_k $_d}
+                }
+            }
+            yield $_d
+        }
+    }
+
+    fn _ask_normalize_bundle {
+        _doc=$1 _provider=$2 _sid=$3 _b=() _k='' _v=() _pwd_v='' _items=() _new_items={{}} _item=() _act=() _dec=() _vj=() _parsed_v=() {
+            if (! ~ **{':dict?' $_doc} true) {
+                yield $_doc
+            }
+            _b=$_doc
+            for (_k in cwd created_at source script session provenance reply_to) {
+                if (~ **{':has?' $_k $_b} true) {
+                    _v={:get $_k $_b}
+                    if (~ **{':null?' $_v} true) {
+                        _b={:dissoc $_k $_b}
+                    }
+                }
+            }
+            if (! ~ **{':has?' source $_b} true) {
+                _b={:assoc source $_provider $_b}
+            }
+            if (! ~ **{':has?' cwd $_b} true) {
+                _pwd_v={_pwd} || return 1
+                _b={:assoc cwd $_pwd_v $_b}
+            }
+            if (! ~ $_sid '' && ! ~ **{':has?' session $_b} true) {
+                _b={:assoc session {{provider: $_provider, id: $_sid}} $_b}
+            }
+            if (~ **{':has?' items $_b} true) {
+                _items={:get items $_b}
+                if (~ **{':vector?' $_items} true) {
+                    for (_item in *{$_items}) {
+                        if (~ **{':dict?' $_item} true) {
+                            for (_k in group detail path path_b64 line end_line action tags value_json decision) {
+                                if (~ **{':has?' $_k $_item} true) {
+                                    _v={:get $_k $_item}
+                                    if (~ **{':null?' $_v} true) {
+                                        _item={:dissoc $_k $_item}
+                                    }
+                                }
+                            }
+                            if (~ **{':has?' value_json $_item} true) {
+                                _vj={:get value_json $_item}
+                                _item={:dissoc value_json $_item}
+                                if (~ **{':string?' $_vj} true && ! ~ $_vj '') {
+                                    if (_parsed_v={:parse json $_vj >[2]/dev/null}) {
+                                        _item={:assoc value $_parsed_v $_item}
+                                    } else {
+                                        _item={:assoc value $_vj $_item}
+                                    }
+                                }
+                            }
+                            if (~ **{':has?' action $_item} true) {
+                                _act={:get action $_item}
+                                if (~ **{':dict?' $_act} true) {
+                                    _act={_ask_strip_nulls_dict $_act}
+                                    if (~ **{':empty?' $_act} true) {
+                                        _item={:dissoc action $_item}
+                                    } else {
+                                        _item={:assoc action $_act $_item}
+                                    }
+                                }
+                            }
+                            if (~ **{':has?' decision $_item} true) {
+                                _dec={:get decision $_item}
+                                if (~ **{':dict?' $_dec} true) {
+                                    _dec={_ask_strip_nulls_dict $_dec}
+                                    if (~ **{':empty?' $_dec} true) {
+                                        _item={:dissoc decision $_item}
+                                    } else {
+                                        _item={:assoc decision $_dec $_item}
+                                    }
+                                }
+                            }
+                        }
+                        _new_items={:conj $_item $_new_items}
+                    }
+                    _b={:assoc items $_new_items $_b}
+                }
+            }
+            yield $_b
+        }
+    }
+
+    fn _ask_normalize_turn {
+        _doc=$1 _provider=$2 _sid=$3 _t=() _k='' _v=() _de=() _b=() {
+            _t=$_doc
+            for (_k in draft_edit bundle session) {
+                if (~ **{':has?' $_k $_t} true) {
+                    _v={:get $_k $_t}
+                    if (~ **{':null?' $_v} true) {
+                        _t={:dissoc $_k $_t}
+                    }
+                }
+            }
+            if (~ **{':has?' draft_edit $_t} true) {
+                _de={:get draft_edit $_t}
+                if (~ **{':dict?' $_de} true) {
+                    _de={_ask_strip_nulls_dict $_de}
+                    _t={:assoc draft_edit $_de $_t}
+                }
+            }
+            if (~ **{':has?' bundle $_t} true) {
+                _b={:get bundle $_t}
+                if (~ **{':dict?' $_b} true) {
+                    _b={_ask_normalize_bundle $_b $_provider $_sid} || return 1
+                    _t={:assoc bundle $_b $_t}
+                }
+            }
+            if (! ~ $_sid '' && ! ~ **{':has?' session $_t} true) {
+                _t={:assoc session {{provider: $_provider, id: $_sid}} $_t}
+            }
+            yield $_t
+        }
+    }
+
+    fn _ask_run_provider {
+        _provider=$1 _bin=$2 _argv_vec=$3 _prompt_file=$4 _out_file=$5 _want_turn=$6 _resume_sid=$7 _argv=() _a=() _rc='' _s_out='' _raw_doc=() _unwrapped=() _payload=() _sid='' _norm=() _res=() {
+            for (_a in *{$_argv_vec}) {
+                _argv=($_argv $_a)
+            }
+            if (~ $_provider 'codex') {
+                $_bin $_argv < $_prompt_file > /dev/null
+                _rc=$status
+            } else if (~ $_provider 'custom' && ! ~ $_resume_sid '') {
+                env 'RCRS_AI_SESSION_ID='^$_resume_sid $_bin $_argv < $_prompt_file > $_out_file
+                _rc=$status
+            } else {
+                $_bin $_argv < $_prompt_file > $_out_file
+                _rc=$status
+            }
+            _exit_code $_rc || {
+                echo 'ai: provider "'^$_provider^'" exited nonzero' >[1=2]
+                return 1
+            }
+            _s_out={_safe_path $_out_file}
+            if (! test -s $_s_out) {
+                echo 'ai: provider "'^$_provider^'" returned empty output' >[1=2]
+                return 1
+            }
+            if (! _raw_doc={:read json $_s_out}) {
+                echo 'ai: provider "'^$_provider^'" returned invalid JSON' >[1=2]
+                return 1
+            }
+            _unwrapped={_ask_unwrap_envelope $_raw_doc $_want_turn} || return 1
+            _payload={:get payload $_unwrapped}
+            _sid={:get session_id '' $_unwrapped}
+            if (~ $_want_turn yes) {
+                _norm={_ask_normalize_turn $_payload $_provider $_sid} || return 1
+                _res={ensure-turn $_norm} || return 1
+            } else {
+                _norm={_ask_normalize_bundle $_payload $_provider $_sid} || return 1
+                _res={ensure-bundle $_norm} || return 1
+            }
+            yield $_res
+        }
+    }
+
+    fn ask {
+        if (! whatis 'ai:ensure-bundle' >/dev/null >[2]/dev/null || ! whatis 'ai:_cfg_resolve' >/dev/null >[2]/dev/null) {
+            echo 'ai: core.rc and config.rc must be sourced before ask.rc' >[1=2]
+            return 1
+        }
+
+        _quiet=no _use_stdin=no _want_turn=no _do_resume=no _new_sess=no _ephemeral=no _has_explicit_sid=no _explicit_sid='' _has_slug=no _slug='' _has_draft=no _draft_src='' _has_rev=no _base_rev='' _has_resp_fn=no _resp_fn=() _ov={{:}} _expect='' _end_opts=no _pos=() _arg=() _cfg=() _provider='' _model='' _policy='' _prompt='' _has_in=no _raw_in=() _in_bundle=() _in_json='' _resume_sid='' _schema='' _bin='' _argv_vec={{}} _extra_args={{}} _tmps=() _result=() _saved=() {
+            for (_arg in $*) {
+                if (! ~ $_expect '') {
+                    switch ($_expect) {
+                    case 'profile'
+                        _ov={:assoc profile $_arg $_ov}
+                    case 'provider'
+                        _ov={:assoc provider $_arg $_ov}
+                    case 'model'
+                        _ov={:assoc model $_arg $_ov}
+                    case 'transport'
+                        _ov={:assoc transport $_arg $_ov}
+                    case 'policy'
+                        _ov={:assoc policy $_arg $_ov}
+                    case 'session'
+                        if (! ~ **{':string?' $_arg} true || ~ $_arg '') {
+                            echo 'ai: --session expects a non-empty session ID' >[1=2]
+                            return 1
+                        }
+                        _has_explicit_sid=yes
+                        _explicit_sid=$_arg
+                        _do_resume=yes
+                    case 'slug'
+                        if (! ~ **{':string?' $_arg} true || ~ $_arg '') {
+                            echo 'ai: --slug expects a non-empty string' >[1=2]
+                            return 1
+                        }
+                        _has_slug=yes
+                        _slug=$_arg
+                    case 'draft'
+                        _has_draft=yes
+                        _draft_src=$_arg
+                    case 'base-revision'
+                        _has_rev=yes
+                        _base_rev=$_arg
+                    case 'responder'
+                        if (! ~ **{':function?' $_arg} true) {
+                            echo 'ai: --responder expects a callable function' >[1=2]
+                            return 1
+                        }
+                        _has_resp_fn=yes
+                        _resp_fn=$_arg
+                    }
+                    _expect=''
+                    continue
+                }
+                if (~ $_end_opts no && ~ **{':string?' $_arg} true) {
+                    switch ($_arg) {
+                    case '--'
+                        _end_opts=yes
+                        continue
+                    case '-q' '--quiet'
+                        _quiet=yes
+                        continue
+                    case '--stdin'
+                        _use_stdin=yes
+                        continue
+                    case '--turn'
+                        _want_turn=yes
+                        continue
+                    case '--resume'
+                        _do_resume=yes
+                        continue
+                    case '--new-session'
+                        _new_sess=yes
+                        continue
+                    case '--ephemeral'
+                        _ephemeral=yes
+                        continue
+                    case '--inherit-config'
+                        _ov={:assoc policy 'inherit-config' $_ov}
+                        continue
+                    case '--no-tools'
+                        _ov={:assoc policy 'no-tools' $_ov}
+                        continue
+                    case '--profile'
+                        _expect='profile'
+                        continue
+                    case '-p' '--provider'
+                        _expect='provider'
+                        continue
+                    case '-m' '--model'
+                        _expect='model'
+                        continue
+                    case '--transport'
+                        _expect='transport'
+                        continue
+                    case '--policy'
+                        _expect='policy'
+                        continue
+                    case '--session'
+                        _expect='session'
+                        continue
+                    case '--slug'
+                        _expect='slug'
+                        continue
+                    case '--draft'
+                        _expect='draft'
+                        continue
+                    case '--base-revision'
+                        _expect='base-revision'
+                        continue
+                    case '--responder'
+                        _expect='responder'
+                        continue
+                    case -*
+                        echo 'ai: unknown ask option: '^$_arg >[1=2]
+                        echo 'usage: ai:ask [OPTIONS] [PROVIDER] PROMPT [BUNDLE]' >[1=2]
+                        return 1
+                    }
+                }
+                _pos=($_pos $_arg)
+            }
+
+            if (! ~ $_expect '') {
+                echo 'ai: missing value for --'^$_expect >[1=2]
+                return 1
+            }
+            if (~ $#_pos 0) {
+                echo 'usage: ai:ask [OPTIONS] [PROVIDER] PROMPT [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            # Allow optional leading positional provider (`ai:ask codex 'prompt' [bundle]`)
+            # OR omit provider to use active harness (`ai:ask 'prompt' [bundle]`).
+            if (~ $#_pos 3) {
+                if (~ **{':string?' $_pos(1)} true && ~ $_pos(1) codex agy claude custom) {
+                    _ov={:assoc provider $_pos(1) $_ov}
+                    _prompt=$_pos(2)
+                    _has_in=yes
+                    _raw_in=$_pos(3)
+                } else {
+                    echo 'usage: ai:ask [OPTIONS] [PROVIDER] PROMPT [BUNDLE]' >[1=2]
+                    return 1
+                }
+            } else if (~ $#_pos 2) {
+                if (~ **{':string?' $_pos(1)} true && ~ $_pos(1) codex agy claude custom && ~ **{':string?' $_pos(2)} true) {
+                    _ov={:assoc provider $_pos(1) $_ov}
+                    _prompt=$_pos(2)
+                } else {
+                    _prompt=$_pos(1)
+                    _has_in=yes
+                    _raw_in=$_pos(2)
+                }
+            } else if (~ $#_pos 1) {
+                _prompt=$_pos(1)
+            } else {
+                echo 'usage: ai:ask [OPTIONS] [PROVIDER] PROMPT [BUNDLE]' >[1=2]
+                return 1
+            }
+
+            if (! ~ **{':string?' $_prompt} true) {
+                echo 'ai: prompt must be a string' >[1=2]
+                return 1
+            }
+            if (~ $_prompt '' && ~ $_use_stdin no && ~ $_has_in no && ~ $_has_draft no) {
+                echo 'ai: prompt cannot be empty without --stdin, --draft, or incoming bundle' >[1=2]
+                return 1
+            }
+
+            # Resolve harness configuration (flags > session > profile > env > auto-detect).
+            _cfg={_cfg_resolve $_ov} || return 1
+            _provider={:get provider $_cfg}
+            _model={:get model $_cfg}
+            _transport={:get transport $_cfg}
+            _policy={:get policy $_cfg}
+            _extra_args={:get extra_args {{}} $_cfg}
+
+            if (~ $_has_resp_fn no && ~ **{':has?' cmd $_cfg} true) {
+                _cmd_tok={:get cmd $_cfg}
+                if (~ **{':function?' $_cmd_tok} true) {
+                    _has_resp_fn=yes
+                    _resp_fn=$_cmd_tok
+                    if (~ $_provider '') {
+                        _provider='custom'
+                    }
+                }
+            }
+            if (~ $_has_resp_fn yes && ~ $_provider '') {
+                _provider='custom'
+            }
+            if (~ $_provider '') {
+                echo 'ai: no AI harness configured or detected on PATH (run ai:use or ai:define)' >[1=2]
+                return 1
+            }
+            if (! ~ $_provider codex agy claude custom) {
+                echo 'ai: unknown provider (expected codex, agy, claude, or custom): '^$_provider >[1=2]
+                return 1
+            }
+
+            # Resolve incoming bundle/verdicts if present.
+            if (~ $_has_in yes) {
+                if (~ **{':dict?' $_raw_in} true && ~ **{':has?' selected_items $_raw_in} true && ~ **{':has?' source_bundle $_raw_in} true) {
+                    _in_bundle=$_raw_in
+                } else {
+                    _in_bundle={ensure-bundle $_raw_in} || return 1
+                }
+                _in_json={:encode json $_in_bundle} || return 1
+            }
+
+            # Cross-provider session guard: never forward a session ID from a different provider!
+            if (~ $_new_sess no && ~ $_ephemeral no && ~ $_do_resume yes) {
+                if (~ $_has_explicit_sid yes) {
+                    _resume_sid=$_explicit_sid
+                } else {
+                    if (~ $_has_in yes && ~ **{':has?' session $_in_bundle} true) {
+                        _cand_sess={:get session $_in_bundle}
+                        if (~ **{':dict?' $_cand_sess} true) {
+                            _cand_prov={:get provider '' $_cand_sess}
+                            if (~ $_cand_prov $_provider) {
+                                _resume_sid={:get id '' $_cand_sess}
+                            } else if (! ~ $_cand_prov '') {
+                                printf 'ai: note: incoming session belongs to "%s"; starting fresh thread on "%s"\n' $_cand_prov $_provider >[1=2]
+                            }
+                        }
+                    }
+                    if (~ $_resume_sid '' && ~ **{':has?' $_provider $sessions} true) {
+                        _cand_sess={:get $_provider $sessions}
+                        if (~ **{':dict?' $_cand_sess} true) {
+                            _resume_sid={:get id '' $_cand_sess}
+                        }
+                    }
+                }
+            }
+
+            # In-process callable responder path (local helpers & fixture tests).
+            if (~ $_has_resp_fn yes) {
+                _pwd_v={_pwd} || return 1
+                _one={:to-integer 1}
+                _req={{
+                    schema_version: $_one,
+                    question: $_prompt,
+                    cwd: $_pwd_v,
+                    policy: {{mode: $_policy}}
+                }}
+                if (~ $_has_draft yes) {
+                    _req={:assoc draft {{source: $_draft_src, base_revision: $_base_rev}} $_req}
+                }
+                if (~ $_has_in yes) {
+                    _req={:assoc selection $_in_bundle $_req}
+                }
+                if (! ~ $_resume_sid '') {
+                    _req={:assoc session {{provider: $_provider, id: $_resume_sid}} $_req}
+                }
+                _result={$_resp_fn $_req} || return 1
+                if (~ $_want_turn yes) {
+                    _result={ensure-turn $_result} || return 1
+                    last_turn=$_result
+                    if (~ **{':has?' session $_result} true) {
+                        _ret_sess={:get session $_result}
+                        if (~ **{':dict?' $_ret_sess} true && ~ **{':has?' provider $_ret_sess} true) {
+                            _rsp={:get provider $_ret_sess}
+                            sessions={:assoc $_rsp $_ret_sess $sessions}
+                        }
+                    }
+                    if (~ **{':has?' bundle $_result} true) {
+                        _ret_b={:get bundle $_result}
+                        if (~ **{':dict?' $_ret_b} true) {
+                            if (~ $_has_slug yes) {
+                                _saved={save $_slug $_ret_b} || return 1
+                            } else {
+                                _saved={save $_ret_b} || return 1
+                            }
+                            last=$_saved
+                        }
+                    }
+                    if (~ $_quiet no) {
+                        _cmt={:get comment $_result}
+                        printf '%s\n' $_cmt >[1=2]
+                    }
+                    yield $_result
+                } else {
+                    _result={ensure-bundle $_result} || return 1
+                    if (~ $_has_slug yes) {
+                        _saved={save $_slug $_result} || return 1
+                    } else {
+                        _saved={save $_result} || return 1
+                    }
+                    last=$_saved
+                    if (~ **{':has?' session $_saved} true) {
+                        _ret_sess={:get session $_saved}
+                        if (~ **{':dict?' $_ret_sess} true && ~ **{':has?' provider $_ret_sess} true) {
+                            _rsp={:get provider $_ret_sess}
+                            sessions={:assoc $_rsp $_ret_sess $sessions}
+                        }
+                    }
+                    if (~ $_quiet no) {
+                        _s_ign={summary $_saved}
+                    }
+                    yield $_saved
+                }
+            }
+
+            # Fail closed on --no-tools when provider cannot enforce it natively.
+            if (~ $_policy 'no-tools') {
+                if (~ $_provider 'codex') {
+                    echo 'ai: --no-tools cannot be enforced natively on codex' >[1=2]
+                    return 1
+                }
+                if (~ $_provider 'agy') {
+                    echo 'ai: --no-tools cannot be enforced natively on agy' >[1=2]
+                    return 1
+                }
+                if (~ $_provider 'custom') {
+                    echo 'ai: --no-tools cannot be enforced on custom provider' >[1=2]
+                    return 1
+                }
+            }
+
+            # Select schema and binary.
+            if (~ $_provider 'codex') {
+                if (~ $_want_turn yes) {
+                    _schema=$root^'/turn.strict.schema.json'
+                } else {
+                    _schema=$root^'/bundle.strict.schema.json'
+                }
+                if (~ **{':has?' bin $_cfg} true) {
+                    _bin={:get bin $_cfg}
+                } else if (~ $#RCRS_AI_CODEX_BIN 1 && ! _is_blank $RCRS_AI_CODEX_BIN) {
+                    _bin=$RCRS_AI_CODEX_BIN
+                } else if (~ $#RCRS_APKG_CODEX_BIN 1 && ! _is_blank $RCRS_APKG_CODEX_BIN) {
+                    _bin=$RCRS_APKG_CODEX_BIN
+                } else {
+                    _bin='codex'
+                }
+            } else if (~ $_provider 'agy') {
+                if (~ $_want_turn yes) {
+                    _schema=$root^'/turn.schema.json'
+                } else {
+                    _schema=$root^'/bundle.schema.json'
+                }
+                if (~ **{':has?' bin $_cfg} true) {
+                    _bin={:get bin $_cfg}
+                } else if (~ $#RCRS_AI_AGY_BIN 1 && ! _is_blank $RCRS_AI_AGY_BIN) {
+                    _bin=$RCRS_AI_AGY_BIN
+                } else if (~ $#RCRS_APKG_AGY_BIN 1 && ! _is_blank $RCRS_APKG_AGY_BIN) {
+                    _bin=$RCRS_APKG_AGY_BIN
+                } else {
+                    _bin='agy'
+                }
+            } else if (~ $_provider 'claude') {
+                if (~ $_want_turn yes) {
+                    _schema=$root^'/turn.schema.json'
+                } else {
+                    _schema=$root^'/bundle.schema.json'
+                }
+                if (~ **{':has?' bin $_cfg} true) {
+                    _bin={:get bin $_cfg}
+                } else if (~ $#RCRS_AI_CLAUDE_BIN 1 && ! _is_blank $RCRS_AI_CLAUDE_BIN) {
+                    _bin=$RCRS_AI_CLAUDE_BIN
+                } else if (~ $#RCRS_APKG_CLAUDE_BIN 1 && ! _is_blank $RCRS_APKG_CLAUDE_BIN) {
+                    _bin=$RCRS_APKG_CLAUDE_BIN
+                } else {
+                    _bin='claude'
+                }
+            } else {
+                if (~ **{':has?' cmd $_cfg} true) {
+                    _cmd_tok={:get cmd $_cfg}
+                    if (~ **{':vector?' $_cmd_tok} true) {
+                        _cmd_vec=$_cmd_tok
+                    } else if (~ **{':string?' $_cmd_tok} true) {
+                        _cmd_vec={_parse_cmd $_cmd_tok} || return 1
+                    } else {
+                        echo 'ai: profile cmd must be a string, vector, or callable' >[1=2]
+                        return 1
+                    }
+                } else if (~ $#RCRS_AI_CUSTOM_CMD 1 && ! _is_blank $RCRS_AI_CUSTOM_CMD) {
+                    _cmd_vec={_parse_cmd $RCRS_AI_CUSTOM_CMD} || return 1
+                } else if (~ $#RCRS_APKG_CUSTOM_CMD 1 && ! _is_blank $RCRS_APKG_CUSTOM_CMD) {
+                    _cmd_vec={_parse_cmd $RCRS_APKG_CUSTOM_CMD} || return 1
+                } else {
+                    echo 'ai: RCRS_AI_CUSTOM_CMD is not set (or define a profile with cmd)' >[1=2]
+                    return 1
+                }
+                _bin={:first $_cmd_vec}
+                for (_cmd_tok in *{$_cmd_vec}) {
+                    if (~ $_cmd_first yes) {
+                        _cmd_first=no
+                    } else {
+                        _argv_vec={:conj $_cmd_tok $_argv_vec}
+                    }
+                }
+            }
+
+            if (! ~ $_provider 'custom') {
+                _s_schema={_safe_path $_schema}
+                if (! test -f $_s_schema) {
+                    echo 'ai: schema file not found: '^$_schema >[1=2]
+                    return 1
+                }
+            }
+
+            _dir={store-dir} || return 1
+            _prompt_file={_mktemp $_dir 'prompt'} || return 1
+            _tmps=($_prompt_file)
+            _out_file={_mktemp $_dir 'out'} || {
+                _cleanup $_tmps
+                return 1
+            }
+            _tmps=($_tmps $_out_file)
+
+            if (~ $_use_stdin yes) {
+                _stdin_file={_mktemp $_dir 'stdin'} || {
+                    _cleanup $_tmps
+                    return 1
+                }
+                _tmps=($_tmps $_stdin_file)
+                cat > $_stdin_file || {
+                    _cleanup $_tmps
+                    echo 'ai: failed to read stdin for --stdin' >[1=2]
+                    return 1
+                }
+            }
+
+            printf '%s' $_prompt > $_prompt_file || {
+                _cleanup $_tmps
+                return 1
+            }
+            if (~ $_has_draft yes) {
+                printf '\n\n<draft revision="%s">\n%s\n</draft>' $_base_rev $_draft_src >> $_prompt_file || {
+                    _cleanup $_tmps
+                    return 1
+                }
+            }
+            if (~ $_use_stdin yes) {
+                printf '\n\n<stdin>\n' >> $_prompt_file || {
+                    _cleanup $_tmps
+                    return 1
+                }
+                cat < $_stdin_file >> $_prompt_file || {
+                    _cleanup $_tmps
+                    return 1
+                }
+                printf '\n</stdin>' >> $_prompt_file || {
+                    _cleanup $_tmps
+                    return 1
+                }
+            }
+            if (~ $_has_in yes) {
+                printf '\n\n<input_bundle>\n%s\n</input_bundle>' $_in_json >> $_prompt_file || {
+                    _cleanup $_tmps
+                    return 1
+                }
+            }
+
+            # Build provider-specific argv.
+            if (~ $_provider 'codex') {
+                if (! ~ $_resume_sid '') {
+                    _argv_vec={{'exec', 'resume', $_resume_sid}}
+                } else {
+                    _argv_vec={{'exec'}}
+                }
+                _argv_vec={:conj '--sandbox' $_argv_vec}
+                _argv_vec={:conj 'read-only' $_argv_vec}
+                if (~ $_ephemeral yes) {
+                    _argv_vec={:conj '--ephemeral' $_argv_vec}
+                }
+                _argv_vec={:conj '--skip-git-repo-check' $_argv_vec}
+                if (~ $_policy 'read-only') {
+                    for (_arg in '--ignore-user-config' '--ignore-rules' '--disable' 'apps' '--disable' 'plugins' '--disable' 'hooks' '--disable' 'multi_agent_v2' '--web-search' 'disabled' '-c' 'approval_policy="never"' '-c' 'mcp_servers={}') {
+                        _argv_vec={:conj $_arg $_argv_vec}
+                    }
+                }
+                if (! ~ $_model '') {
+                    _argv_vec={:conj '-m' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+                for (_arg in *{$_extra_args}) {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+                for (_arg in '--output-schema' $_schema '-o' $_out_file '--color' 'never' '-') {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+            } else if (~ $_provider 'agy') {
+                _argv_vec={{'--print', '--sandbox', '--mode', 'plan'}}
+                if (~ $_policy 'read-only') {
+                    _argv_vec={:conj '--disable-slash-commands' $_argv_vec}
+                }
+                if (! ~ $_resume_sid '') {
+                    _argv_vec={:conj '--resume' $_argv_vec}
+                    _argv_vec={:conj $_resume_sid $_argv_vec}
+                }
+                if (! ~ $_model '') {
+                    _argv_vec={:conj '--model' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+                for (_arg in *{$_extra_args}) {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+                for (_arg in '--output-format' 'json' '--json-schema' $_schema) {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+            } else if (~ $_provider 'claude') {
+                _argv_vec={{'--print', '--permission-mode', 'plan'}}
+                if (~ $_policy 'read-only' 'no-tools') {
+                    for (_arg in '--bare' '--disallowedTools' 'mcp__*,WebFetch,WebSearch') {
+                        _argv_vec={:conj $_arg $_argv_vec}
+                    }
+                }
+                if (~ $_ephemeral yes) {
+                    _argv_vec={:conj '--no-session-persistence' $_argv_vec}
+                } else if (! ~ $_resume_sid '') {
+                    _argv_vec={:conj '--resume' $_argv_vec}
+                    _argv_vec={:conj $_resume_sid $_argv_vec}
+                }
+                if (~ $_policy 'no-tools') {
+                    _argv_vec={:conj '--tools' $_argv_vec}
+                    _argv_vec={:conj '' $_argv_vec}
+                }
+                if (! ~ $_model '') {
+                    _argv_vec={:conj '--model' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+                for (_arg in *{$_extra_args}) {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+                for (_arg in '--output-format' 'json' '--json-schema' $_schema) {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+            } else {
+                if (! ~ $_model '') {
+                    _argv_vec={:conj '--model' $_argv_vec}
+                    _argv_vec={:conj $_model $_argv_vec}
+                }
+                for (_arg in *{$_extra_args}) {
+                    _argv_vec={:conj $_arg $_argv_vec}
+                }
+            }
+
+            _result={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file $_want_turn $_resume_sid}
+            _rc=$status
+            _cleanup $_tmps
+            if (! ~ $_rc '' || ~ $#_result 0) {
+                return 1
+            }
+
+            if (~ $_want_turn yes) {
+                last_turn=$_result
+                if (~ **{':has?' session $_result} true) {
+                    _ret_sess={:get session $_result}
+                    if (~ **{':dict?' $_ret_sess} true && ~ **{':has?' provider $_ret_sess} true) {
+                        _rsp={:get provider $_ret_sess}
+                        sessions={:assoc $_rsp $_ret_sess $sessions}
+                    }
+                }
+                if (~ **{':has?' bundle $_result} true) {
+                    _ret_b={:get bundle $_result}
+                    if (~ **{':dict?' $_ret_b} true) {
+                        if (~ $_has_slug yes) {
+                            _saved={save $_slug $_ret_b} || return 1
+                        } else {
+                            _saved={save $_ret_b} || return 1
+                        }
+                        last=$_saved
+                    }
+                }
+                if (~ $_quiet no) {
+                    _cmt={:get comment $_result}
+                    printf '%s\n' $_cmt >[1=2]
+                }
+                yield $_result
+            } else {
+                if (~ $_has_slug yes) {
+                    _saved={save $_slug $_result} || return 1
+                } else {
+                    _saved={save $_result} || return 1
+                }
+                last=$_saved
+                if (~ **{':has?' session $_saved} true) {
+                    _ret_sess={:get session $_saved}
+                    if (~ **{':dict?' $_ret_sess} true && ~ **{':has?' provider $_ret_sess} true) {
+                        _rsp={:get provider $_ret_sess}
+                        sessions={:assoc $_rsp $_ret_sess $sessions}
+                    }
+                }
+                if (~ $_quiet no) {
+                    _s_ign={summary $_saved}
+                }
+                yield $_saved
+            }
+        }
+    }
+}
