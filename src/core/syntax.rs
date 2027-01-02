@@ -465,7 +465,7 @@ fn lex_into(
                 Op::SplitSubstitute
             }
             b'`' => Op::Substitute,
-            b'\'' => {
+            b'\'' | b'"' if ch == b'\'' || structured_data => {
                 let mut word = Vec::new();
                 loop {
                     let Some(&byte) = source.get(i) else {
@@ -479,8 +479,8 @@ fn lex_into(
                         ));
                     };
                     i += 1;
-                    if byte == b'\'' {
-                        if source.get(i) != Some(&b'\'') {
+                    if byte == ch {
+                        if source.get(i) != Some(&ch) {
                             break;
                         }
                         i += 1;
@@ -573,6 +573,7 @@ fn lex_into(
                         var_byte(source[i])
                     } else {
                         !word_delimiter(source[i])
+                            && !(structured_data && source[i] == b'"')
                             && !(collection_punctuation && source[i] == b',')
                             && !(collection_colon && source[i] == b':')
                             && !(source[i] == b'\\' && source.get(i + 1) == Some(&b'\n'))

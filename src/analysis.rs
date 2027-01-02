@@ -325,7 +325,9 @@ fn syntax_topic(source: &str, cursor: usize, options: Options) -> Option<(Entry,
         {
             "functions"
         }
-        TokenKind::Word(_, true) if source.as_bytes().get(token.span.start) == Some(&b'\'') => {
+        TokenKind::Word(_, true)
+            if matches!(source.as_bytes().get(token.span.start), Some(b'\'' | b'"')) =>
+        {
             "quoting"
         }
         _ => return None,

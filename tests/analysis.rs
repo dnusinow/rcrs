@@ -1,9 +1,11 @@
+mod common;
+
 use serde_json::Value;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn analyze(args: &[&str], source: &[u8]) -> (i32, Value) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcrs"))
+    let mut child = common::rcrs_command()
         .args(args)
         .args(["--analyze", "-"])
         .stdin(Stdio::piped())
@@ -183,5 +185,48 @@ fn native_syntax_analysis_roundtrip() {
         let start = range["start"].as_u64().unwrap() as usize;
         let end = range["end"].as_u64().unwrap() as usize;
         assert_eq!(&source[start..end], "collect");
+    }
+}
+
+#[test]
+fn unfinished_double_quotes_report_incomplete_source_only_in_native_mode() {
+    let source = b"echo \"one two";
+    let (status, result) = analyze(&[], source);
+    assert_eq!(status, 1);
+    assert_eq!(result["diagnostics"][0]["code"], "incomplete-syntax");
+    let (status, _) = analyze(&["--rc-compat"], source);
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn completion_context_preserves_an_open_double_quoted_argument() {
+    let source = "git commit -m \"Phase 2";
+    let context =
+        rcrs::core::cursor::context(source, source.len(), rcrs::core::Dialect::Plan9Port).unwrap();
+    assert_eq!(context.prefix, "Phase 2");
+    assert_eq!(&source[context.replace], "\"Phase 2");
+    assert!(context.quoted);
+}
+
+#[test]
+fn path_component_edit_respects_quote_boundaries_at_the_cursor() {
+    use rcrs::core::{Dialect, cursor::path_component_edit};
+
+    for (before, after, native, expected) in [
+        (r#"cat /a/"foo""#, "", false, "cat /a/"),
+        (r#"cat "/a/foo""#, r#""tail""#, true, r#"cat "/a/tail""#),
+        (
+            r#"cat "/a/foo"bar"#,
+            r#""tail""#,
+            true,
+            r#"cat "/a/"^"tail""#,
+        ),
+        (r#"cat "/a/"bar"#, r#""tail""#, true, r#"cat "/a/"^"tail""#),
+    ] {
+        let mut source = format!("{before}{after}");
+        let (range, replacement) =
+            path_component_edit(&source, before.len(), Dialect::Plan9Port, native).unwrap();
+        source.replace_range(range, &replacement);
+        assert_eq!(source, expected);
     }
 }

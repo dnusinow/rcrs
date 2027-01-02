@@ -386,3 +386,21 @@ fn normalizes_collection_punctuation_across_bare_newlines() {
         b"echo {{\n    a: # keep \n    b # trailing\n    ,\n    c: \\\nd\n}}\n",
     );
 }
+
+#[test]
+fn preserves_double_quoted_literal_bytes_and_concatenation() {
+    let source = b"echo  pre\"one  two\"post  \"say \"\"yes\"\"\"\n";
+    for dialect in [Dialect::Plan9Port, Dialect::Rakitzis] {
+        let formatted = format_source(source, dialect, true).unwrap();
+        assert_eq!(
+            formatted.bytes,
+            b"echo pre\"one  two\"post \"say \"\"yes\"\"\"\n"
+        );
+        assert!(
+            format_source(&formatted.bytes, dialect, true)
+                .unwrap()
+                .edits
+                .is_empty()
+        );
+    }
+}

@@ -839,3 +839,33 @@ fn closed_stdout_substitutions_do_not_clobber_pipe_descriptors() {
         assert_eq!(proc_sub.stderr, b"ok\n", "{dialect} proc_sub: {proc_sub:?}");
     }
 }
+
+#[test]
+fn double_quotes_group_literal_arguments_only_in_native_mode() {
+    let script = r#"printf '<%s>\n' "Phase 2" pre"one two"post "" "say ""yes""" "$HOME\path""#;
+    for dialect in ["--dialect=plan9port", "--dialect=rakitzis"] {
+        let result = common::rcrs_command()
+            .args([dialect, "-c", script])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            b"<Phase 2>\n<preone twopost>\n<>\n<say \"yes\">\n<$HOME\\path>\n"
+        );
+
+        let result = common::rcrs_command()
+            .args(["--rc-compat", dialect, "-c", r#"printf '<%s>\n' "Phase 2""#])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"<\"Phase>\n<2\">\n");
+    }
+
+    let result = common::rcrs_command()
+        .args(["-c", r#"words=(Phase 2); printf '<%s>\n' $"words"#])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"<Phase 2>\n");
+}

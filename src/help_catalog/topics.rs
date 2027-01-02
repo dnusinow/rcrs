@@ -433,7 +433,7 @@ pub(super) const SYNTAX: &[Topic] = &[
     syntax(
         "quoting",
         "Use single quotes for text that should be taken literally.",
-        "Double an apostrophe inside a quoted word. A caret joins words and expansions. Quote wildcard characters to keep them literal.",
+        "Double an apostrophe inside a single-quoted word. Native rcrs also accepts double quotes for literal words, with two double quotes spelling one inside the word. Dollar signs and backslashes stay literal inside either kind of quote. A caret joins words and expansions. Quote wildcard characters to keep them literal.",
         &[
             "echo 'How''s your father?'",
             "name=world; echo 'hello, '^$name",

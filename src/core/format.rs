@@ -25,7 +25,7 @@ pub(super) fn quote_word(word: &[u8]) -> Vec<u8> {
         )
         || word
             .iter()
-            .any(|b| b" \t\r\n'`{}()<>|=;!@~^$#&*?[".contains(b));
+            .any(|b| b" \t\r\n'\"`{}()<>|=;!@~^$#&*?[".contains(b));
     if !quote {
         return word.to_vec();
     }

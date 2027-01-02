@@ -368,29 +368,16 @@ impl State {
     }
 
     pub(super) fn kill(&mut self, range: Range<usize>) {
+        self.kill_and_replace(range, "");
+    }
+
+    pub(super) fn kill_and_replace(&mut self, range: Range<usize>, replacement: &str) {
         if !range.is_empty() {
             const MAX_KILLS: usize = 16;
             self.kill_ring
                 .push_front(self.text[range.clone()].to_owned());
             self.kill_ring.truncate(MAX_KILLS);
-            self.replace(range, "");
-        }
-    }
-
-    pub(super) fn delete_path_component(&mut self, context: Option<crate::core::cursor::Context>) {
-        let Some(context) = context else { return };
-        let word = &self.text[context.replace.start..self.cursor];
-        let closes_quote = context.quoted
-            && self.cursor == context.replace.end
-            && word.bytes().rev().take_while(|&byte| byte == b'\'').count() % 2 == 1;
-        let end = self.cursor - usize::from(closes_quote);
-        let prefix = &self.text[context.replace.start..end];
-        if let Some(slash) = prefix.trim_end_matches('/').rfind('/') {
-            let mut start = context.replace.start + slash + 1;
-            if closes_quote && self.text[start..end].starts_with('\'') {
-                start += 1;
-            }
-            self.kill(start..end);
+            self.replace(range, replacement);
         }
     }
 
@@ -681,15 +668,22 @@ mod tests {
         for (source, expected) in [
             ("cat src/editor/input.rs", "cat src/editor/"),
             ("cat '/a b/input.rs'", "cat '/a b/'"),
+            (r#"cat "/a b/input.rs""#, r#"cat "/a b/""#),
+            (r#"cat "/a/fi""le/""#, r#"cat "/a/""#),
+            (r#"cat "/a/"file"#, r#"cat "/a/""#),
+            (r#"cat "/a/fi"le"#, r#"cat "/a/""#),
+            (r#"cat /a/"fi"#, r#"cat /a/""#),
             ("cat /", "cat /"),
         ] {
             state.load(source.into());
-            let context = crate::core::cursor::context(
+            if let Some((range, replacement)) = crate::core::cursor::path_component_edit(
                 state.source(),
                 state.cursor(),
                 crate::core::Dialect::Plan9Port,
-            );
-            state.delete_path_component(context);
+                true,
+            ) {
+                state.kill_and_replace(range, &replacement);
+            }
             assert_eq!(state.source(), expected);
         }
     }

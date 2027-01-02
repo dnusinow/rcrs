@@ -57,6 +57,12 @@ References: [Duff's rc paper](https://9p.io/sources/plan9/sys/doc/rc.ms) ·
 
 - **Tokens and words.** Preserve source spans and quoted fragments. Apostrophes
   quote literal text, with doubled apostrophes representing one apostrophe.
+  Native rcrs also accepts double quotes for literal text, with doubled double
+  quotes representing one double quote. For example, `git commit -m "Fix startup"`
+  passes one message argument. Dollar signs and backslashes inside either kind
+  of quotes are literal. The plan9port list join `$"name` keeps its meaning.
+  To pass literal double quotes from older scripts, enclose them in apostrophes,
+  as in `echo '"hello"'`. Classic mode keeps the original quoting rules.
   An empty quoted word is an empty string in rcrs and contributes one empty
   element to a classic rc word list.
   Handle comments, escaped newlines, significant newlines, reserved words in

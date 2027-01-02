@@ -153,6 +153,15 @@ pub trait EditingHooks {
         crate::core::cursor::context(source, cursor, crate::core::Dialect::Plan9Port)
     }
 
+    fn path_component_edit(&self, source: &str, cursor: usize) -> Option<(Range<usize>, String)> {
+        crate::core::cursor::path_component_edit(
+            source,
+            cursor,
+            crate::core::Dialect::Plan9Port,
+            true,
+        )
+    }
+
     fn abbreviation(&self, _source: &str, _cursor: usize) -> Option<(Range<usize>, String)> {
         None
     }

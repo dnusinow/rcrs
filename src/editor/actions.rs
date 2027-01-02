@@ -279,8 +279,11 @@ pub(super) fn apply_editor_action(
         SetMark => state.mark = state.mark.is_none().then_some(state.cursor),
         QuoteRegion => state.quote_region(),
         DeletePathComponent => {
-            let context = hooks.word_context(state.source(), state.cursor());
-            state.delete_path_component(context);
+            if let Some((range, replacement)) =
+                hooks.path_component_edit(state.source(), state.cursor())
+            {
+                state.kill_and_replace(range, &replacement);
+            }
         }
         InsertLiteralSpace => state.insert(" "),
         FormatDraft => state.format_draft(hooks),

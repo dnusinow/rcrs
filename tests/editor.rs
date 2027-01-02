@@ -284,7 +284,7 @@ fn wait_for_pty_child(
 }
 
 #[test]
-fn interactive_backslash_newline_continues_the_command() {
+fn interactive_continuation_handles_escaped_newlines_and_quoted_words() {
     let (mut tty, slave) = editor_pty();
     let mut child = common::rcrs_command()
         .args(["-p", "-i"])
@@ -336,6 +336,17 @@ fn interactive_backslash_newline_continues_the_command() {
         read_until(&mut tty, &mut received, "\x1b[?2004l");
         read_until(&mut tty, &mut received, "ready> ");
 
+        tty.write_all(b"printf '<%s>\\n' \"Phase\r").unwrap();
+        read_until(&mut tty, &mut received, "more> ");
+        tty.write_all(b"2\"\r").unwrap();
+        read_until(&mut tty, &mut received, "\x1b[?2004l");
+        read_until(&mut tty, &mut received, "ready> ");
+
+        tty.write_all(b"printf '<%s>\\n' \"/a b/input.rs\"\x1b/\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "\x1b[?2004l");
+        read_until(&mut tty, &mut received, "ready> ");
+
         tty.write_all(b"\x04").unwrap();
         assert!(wait_for_pty_child(&mut child, &mut tty, &mut received).success());
         let mut stdout = String::new();
@@ -345,7 +356,10 @@ fn interactive_backslash_newline_continues_the_command() {
             .unwrap()
             .read_to_string(&mut stdout)
             .unwrap();
-        assert_eq!(stdout, "one two three\nblank\ncomment\nliteral\\\nvalue\n");
+        assert_eq!(
+            stdout,
+            "one two three\nblank\ncomment\nliteral\\\nvalue\n<Phase\n2>\n</a b/>\n"
+        );
     }));
     if let Err(error) = result {
         let _ = child.kill();

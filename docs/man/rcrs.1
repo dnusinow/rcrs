@@ -49,6 +49,9 @@ Otherwise it reads a script file, command string, or standard input.
 Words are separated by whitespace.
 Single quotes preserve literal text, and a doubled single quote inside
 a quoted word represents a literal single quote.
+Native mode also accepts literal double-quoted words, with doubled double
+quotes representing one double quote inside the word.
+Dollar signs and backslashes are literal inside both kinds of quotes.
 Variables hold lists of words and are expanded using a dollar sign.
 The caret joins adjacent words.
 The vertical bar connects commands using a byte stream.

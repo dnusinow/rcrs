@@ -1116,6 +1116,19 @@ impl EditingHooks for EditSession<'_> {
         )
     }
 
+    fn path_component_edit(
+        &self,
+        source: &str,
+        cursor: usize,
+    ) -> Option<(std::ops::Range<usize>, String)> {
+        core::cursor::path_component_edit(
+            source,
+            cursor,
+            self.shell.dialect(),
+            self.shell.structured_data(),
+        )
+    }
+
     fn abbreviation(
         &self,
         source: &str,

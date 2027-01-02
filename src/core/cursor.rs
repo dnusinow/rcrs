@@ -31,7 +31,16 @@ fn tolerant(source: &str, dialect: Dialect, structured: bool) -> Option<Vec<Toke
         Err(error) if error.is_incomplete() && error.message.contains("quote") => {
             let mut closed = source.to_owned();
             closed.push('\'');
-            let mut tokens = lex_with_data(closed.as_bytes(), dialect, structured).ok()?;
+            let mut tokens = lex_with_data(closed.as_bytes(), dialect, structured)
+                .or_else(|error| {
+                    if !structured {
+                        return Err(error);
+                    }
+                    closed.pop();
+                    closed.push('"');
+                    lex_with_data(closed.as_bytes(), dialect, structured)
+                })
+                .ok()?;
             tokens.last_mut()?.span.end = source.len();
             Some(tokens)
         }
@@ -234,13 +243,92 @@ pub fn context_with_mode(
 pub fn quote(value: &str) -> String {
     if !value.is_empty()
         && value.bytes().all(|byte| {
-            !byte.is_ascii_whitespace() && !b"\0;{}()&|^=<>`#!@~$'\\*?[".contains(&byte)
+            !byte.is_ascii_whitespace() && !b"\0;{}()&|^=<>`#!@~$'\"\\*?[".contains(&byte)
         })
     {
         value.to_owned()
     } else {
         format!("'{}'", value.replace('\'', "''"))
     }
+}
+
+/// Source edit that removes the path component before the cursor.
+pub fn path_component_edit(
+    source: &str,
+    cursor: usize,
+    dialect: Dialect,
+    structured: bool,
+) -> Option<(Range<usize>, String)> {
+    let context = context_with_mode(source, cursor, dialect, structured)?;
+    // Delimiters are absent from the decoded prefix, so a trailing slash
+    // counts as trailing even when followed by a closing quote in the draft.
+    let slash_number = context.prefix.trim_end_matches('/').matches('/').count();
+    let word_start = context.replace.start;
+    let (slash, _) = source[word_start..cursor]
+        .match_indices('/')
+        .nth(slash_number.checked_sub(1)?)?;
+    let mut start = word_start + slash + 1;
+    let mut end = cursor;
+    let tokens = tolerant(source, dialect, structured)?;
+    let mut replacement = String::new();
+    let mut retained_close = None;
+    for token in tokens.iter().filter(|token| {
+        token.span.start < cursor
+            && token.span.end > word_start + slash
+            && matches!(token.kind, TokenKind::Word(_, true))
+            && matches!(source.as_bytes()[token.span.start], b'\'' | b'"')
+    }) {
+        let opening = token.span.start;
+        let delimiter = source.as_bytes()[opening] as char;
+        let literal = &source.as_bytes()[token.span.clone()];
+        // Tolerant lexing can synthesize the last closing quote. A standalone
+        // check of the original fragment distinguishes it from a real one.
+        let closed = lex_with_data(literal, dialect, structured).is_ok();
+        let content_end = token.span.end - usize::from(closed);
+        if (opening + 1..content_end).contains(&cursor)
+            && source.as_bytes()[cursor] == delimiter as u8
+            && source.as_bytes()[opening + 1..cursor]
+                .iter()
+                .rev()
+                .take_while(|&&byte| byte == delimiter as u8)
+                .count()
+                % 2
+                == 1
+        {
+            end += 1;
+        }
+        if start == opening {
+            start += 1;
+        }
+        if opening < start && closed && (content_end..token.span.end).contains(&start) {
+            start = token.span.end;
+            retained_close = Some(delimiter);
+        }
+        if opening < start && closed && content_end < end && start < token.span.end {
+            if end == token.span.end {
+                end = content_end;
+            } else {
+                replacement.push(delimiter);
+                retained_close = Some(delimiter);
+            }
+        } else if opening >= start && cursor < token.span.end {
+            if retained_close == Some(delimiter) {
+                replacement.push('^');
+            }
+            replacement.push(delimiter);
+            retained_close = None;
+        }
+    }
+    if retained_close.is_some_and(|delimiter| {
+        tokens.iter().any(|token| {
+            token.span.start == end
+                && matches!(token.kind, TokenKind::Word(_, true))
+                && source.as_bytes()[end] == delimiter as u8
+        })
+    }) {
+        replacement.push('^');
+    }
+    (start < end).then_some((start..end, replacement))
 }
 
 pub fn picker_replacement(
