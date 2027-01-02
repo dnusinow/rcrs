@@ -381,8 +381,7 @@ fn dispatch_editor(
     rest: &[Argument],
     _terminal: bool,
 ) -> Option<i32> {
-    let arguments = word_args(rest)?;
-    Some(match session.keys.editor(shell, &arguments) {
+    Some(match session.keys.editor(shell, rest) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("editor: {error}");

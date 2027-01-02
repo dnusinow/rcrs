@@ -648,9 +648,9 @@ namespace ai {
             # Select schema and binary.
             if (~ $_provider 'codex') {
                 if (~ $_want_turn yes) {
-                    _schema=$root^'/turn.strict.schema.json'
+                    _schema={_asset_path 'turn.strict.schema.json'} || return 1
                 } else {
-                    _schema=$root^'/bundle.strict.schema.json'
+                    _schema={_asset_path 'bundle.strict.schema.json'} || return 1
                 }
                 if (~ **{':has?' bin $_cfg} true) {
                     _bin={:get bin $_cfg}
@@ -663,9 +663,9 @@ namespace ai {
                 }
             } else if (~ $_provider 'agy') {
                 if (~ $_want_turn yes) {
-                    _schema=$root^'/turn.schema.json'
+                    _schema={_asset_path 'turn.schema.json'} || return 1
                 } else {
-                    _schema=$root^'/bundle.schema.json'
+                    _schema={_asset_path 'bundle.schema.json'} || return 1
                 }
                 if (~ **{':has?' bin $_cfg} true) {
                     _bin={:get bin $_cfg}
@@ -678,9 +678,9 @@ namespace ai {
                 }
             } else if (~ $_provider 'claude') {
                 if (~ $_want_turn yes) {
-                    _schema=$root^'/turn.schema.json'
+                    _schema={_asset_path 'turn.schema.json'} || return 1
                 } else {
-                    _schema=$root^'/bundle.schema.json'
+                    _schema={_asset_path 'bundle.schema.json'} || return 1
                 }
                 if (~ **{':has?' bin $_cfg} true) {
                     _bin={:get bin $_cfg}

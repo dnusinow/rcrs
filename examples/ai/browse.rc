@@ -336,11 +336,7 @@ namespace ai {
                 return 1
             }
 
-            if (! ~ $#root 1 || ~ $root '') {
-                echo 'ai: ai:root is not set; source core.rc first' >[1=2]
-                return 1
-            }
-            _br_preview_rc=$root^'/preview.rc'
+            _br_preview_rc={_asset_path 'preview.rc'} || return 1
             _br_safe_prc={_safe_path $_br_preview_rc}
             if (! test -f $_br_safe_prc) {
                 echo 'ai: preview helper not found: '^$_br_preview_rc >[1=2]

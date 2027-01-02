@@ -1,11 +1,13 @@
 use super::{
     BindingMap, BindingRun, Bindings, CategorizedCompletion, Completion, DEFAULT_CHORD_TIMEOUT,
-    EditorAction, Highlight, Keymap, Mode, PickerKind, Prompt, ResolvedMenu, Validation,
+    EditorAction, Highlight, Keymap, Mode, PickerKind, Prompt, ResolvedMenu, State, Validation,
+    WatchEvent,
 };
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io;
 use std::ops::Range;
+use std::os::fd::RawFd;
 use std::time::Duration;
 
 pub trait PromptHooks {
@@ -182,7 +184,12 @@ pub trait BindingHooks {
         }
     }
 
-    fn run_binding(&mut self, _words: &[OsString], _map: BindingMap) -> io::Result<BindingRun> {
+    fn run_binding(
+        &mut self,
+        _state: Option<&mut State>,
+        _words: &[OsString],
+        _map: BindingMap,
+    ) -> io::Result<BindingRun> {
         Ok(BindingRun::default())
     }
 }
@@ -204,6 +211,10 @@ pub trait SessionHooks {
         Ok(None)
     }
 
+    fn inspect_through_cursor(&mut self, _state: &mut State) -> io::Result<()> {
+        Ok(())
+    }
+
     fn help_at_cursor(&mut self, _source: &str, _cursor: usize) -> io::Result<()> {
         Ok(())
     }
@@ -218,6 +229,26 @@ pub trait SessionHooks {
 
     fn navigate_directory(&mut self, _older: bool) -> io::Result<bool> {
         Ok(false)
+    }
+
+    fn watch_fds(&self) -> Vec<RawFd> {
+        Vec::new()
+    }
+
+    /// Invoke watched-FD callbacks strictly between keystrokes. Returns true if
+    /// the prompt should be refreshed in place.
+    fn handle_watch_events(&mut self, _state: &mut State, _events: &[WatchEvent]) -> bool {
+        false
+    }
+
+    /// Invoke any registered job-completion callback for finished/stopped job notices.
+    /// Returns true if the prompt should be refreshed in place.
+    fn handle_job_notices(&mut self, _state: &mut State, _notices: &[String]) -> bool {
+        false
+    }
+
+    fn take_redraw_request(&mut self) -> bool {
+        false
     }
 }
 

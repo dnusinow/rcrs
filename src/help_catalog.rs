@@ -608,6 +608,41 @@ const SUBTOPICS: &[Doc] = &[
         "List named editing actions.",
     ),
     doc(
+        "editor state",
+        "editor state",
+        "Yield the active or suspended draft as a structured dictionary.",
+    ),
+    doc(
+        "editor replace",
+        "editor replace --if-revision REV SOURCE",
+        "Replace the suspended draft as one undoable edit when revision matches.",
+    ),
+    doc(
+        "editor meta",
+        "editor meta [get|set|clear|list] [KEY] [VALUE]",
+        "Read or update opaque draft-scoped metadata carried across push-line.",
+    ),
+    doc(
+        "editor watch",
+        "editor watch add|remove|list|job [ARG ...]",
+        "Watch readable file descriptors or job completions in the single-threaded editor loop.",
+    ),
+    doc(
+        "editor redraw",
+        "editor redraw",
+        "Refresh the active prompt in place without disturbing the current draft.",
+    ),
+    doc(
+        "editor inspect",
+        "editor inspect",
+        "Evaluate the finite native |> prefix through the cursor once and yield its captured value.",
+    ),
+    doc(
+        "editor inspection",
+        "editor inspection [--draft | clear]",
+        "Return or clear the captured inspect-through-cursor value and provenance.",
+    ),
+    doc(
         "help browse",
         "help browse [WORD ...]",
         "Open the searchable help browser.",

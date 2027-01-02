@@ -575,6 +575,14 @@ pub(super) fn annotations(name: &str) -> (&'static str, &'static str, Links) {
             "edit draft external editor",
             &[("setting", "VISUAL"), ("setting", "EDITOR")],
         ),
+        "editor inspect-through-cursor" => (
+            "Evaluates the complete finite native |> prefix up to the cursor once in the live shell without submitting the draft.",
+            "inspect pipeline stage preview capture cursor value",
+            &[
+                ("command", "editor inspection"),
+                ("command", "editor state"),
+            ],
+        ),
         "editor browse-help" => (
             "",
             "discover documentation editor commands",

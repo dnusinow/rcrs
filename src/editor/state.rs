@@ -1,5 +1,6 @@
 use super::{Completion, EditingHooks, Keymap, Mode};
-use std::collections::{HashSet, VecDeque};
+use crate::data::Value;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,15 +16,53 @@ pub(super) struct YankCycle {
     pub(super) index: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inspection {
+    pub value: Value,
+    pub source_revision: u64,
+    pub command_prefix: String,
+    pub stage_index: usize,
+    pub cwd: Value,
+    pub captured_at: String,
+}
+
+impl Inspection {
+    pub fn to_value(&self) -> Value {
+        Value::Dict(vec![
+            ("value".into(), self.value.clone()),
+            (
+                "source_revision".into(),
+                Value::Number(self.source_revision.to_string()),
+            ),
+            (
+                "command_prefix".into(),
+                Value::String(self.command_prefix.clone()),
+            ),
+            (
+                "stage_index".into(),
+                Value::Number(self.stage_index.to_string()),
+            ),
+            ("cwd".into(), self.cwd.clone()),
+            (
+                "captured_at".into(),
+                Value::String(self.captured_at.clone()),
+            ),
+        ])
+    }
+}
+
 pub struct State {
     pub(super) text: String,
     pub(super) cursor: usize,
     pub(super) mode: Mode,
+    revision: u64,
     undo: Vec<Snapshot>,
     pub(super) mark: Option<usize>,
     pub(super) kill_ring: VecDeque<String>,
     pub(super) yank_cycle: Option<YankCycle>,
     pub(super) pending_syntax: Option<String>,
+    meta: BTreeMap<String, Value>,
+    inspection: Option<Inspection>,
 }
 
 impl State {
@@ -35,11 +74,14 @@ impl State {
                 Keymap::Emacs => Mode::Emacs,
                 Keymap::Vi => Mode::ViInsert,
             },
+            revision: 0,
             undo: Vec::new(),
             mark: None,
             kill_ring: VecDeque::new(),
             yank_cycle: None,
             pending_syntax: None,
+            meta: BTreeMap::new(),
+            inspection: None,
         }
     }
 
@@ -55,6 +97,50 @@ impl State {
         self.mode
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn meta(&self, key: &str) -> Option<&Value> {
+        self.meta.get(key)
+    }
+
+    pub fn set_meta(&mut self, key: String, value: Value) {
+        self.meta.insert(key, value);
+    }
+
+    pub fn clear_meta(&mut self, key: &str) -> bool {
+        self.meta.remove(key).is_some()
+    }
+
+    pub fn meta_entries(&self) -> &BTreeMap<String, Value> {
+        &self.meta
+    }
+
+    pub fn inspection(&self) -> Option<&Inspection> {
+        self.inspection.as_ref()
+    }
+
+    pub fn set_inspection(&mut self, inspection: Inspection) {
+        self.inspection = Some(inspection);
+    }
+
+    pub fn clear_inspection(&mut self) {
+        self.inspection = None;
+    }
+
+    /// Replace the entire draft as one undoable edit iff `self.revision == expected`.
+    /// Never triggers submission. Returns `Err(current_revision)` on mismatch.
+    pub fn replace_if_revision(&mut self, expected: u64, value: &str) -> Result<(), u64> {
+        if self.revision != expected {
+            return Err(self.revision);
+        }
+        if self.text != value {
+            self.replace(0..self.text.len(), value);
+        }
+        Ok(())
+    }
+
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             text: self.text.clone(),
@@ -64,6 +150,9 @@ impl State {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
+        if self.text != snapshot.text {
+            self.revision = self.revision.wrapping_add(1);
+        }
         self.text = snapshot.text;
         self.cursor = snapshot.cursor;
         self.mark = snapshot.mark;
@@ -97,6 +186,9 @@ impl State {
             return;
         };
         self.record();
+        if self.text != text {
+            self.revision = self.revision.wrapping_add(1);
+        }
         self.text = text;
         self.cursor = cursor;
         self.mark = mark;
@@ -243,6 +335,7 @@ impl State {
         self.mark = None;
         self.cursor = range.start + value.len();
         self.text.replace_range(range, value);
+        self.revision = self.revision.wrapping_add(1);
         // Combining marks may have joined the inserted text to a neighbor.
         if self.cursor < self.text.len()
             && !self
@@ -301,7 +394,7 @@ impl State {
         }
     }
 
-    pub(super) fn selection(&self) -> Option<Range<usize>> {
+    pub fn selection(&self) -> Option<Range<usize>> {
         let mark = self.mark.filter(|&mark| mark != self.cursor)?;
         Some(mark.min(self.cursor)..mark.max(self.cursor))
     }
@@ -356,6 +449,9 @@ impl State {
     pub(super) fn load(&mut self, text: String) {
         self.mark = None;
         self.cursor = text.len();
+        if self.text != text {
+            self.revision = self.revision.wrapping_add(1);
+        }
         self.text = text;
     }
 }
@@ -684,5 +780,33 @@ mod tests {
         assert_eq!(word_state.source(), "second");
         word_history.insert_last_word(&mut word_state, &mut hooks);
         assert_eq!(word_state.source(), "first");
+    }
+
+    #[test]
+    fn replace_if_revision_is_guarded_undoable_and_preserves_meta() {
+        let mut state = State::new(Keymap::Emacs);
+        assert_eq!(state.revision(), 0);
+        state.set_meta("session".into(), Value::String("sess-1".into()));
+        state.insert("echo a");
+        let rev = state.revision();
+        assert_eq!(rev, 1);
+
+        // Stale revision fails without changing text or revision.
+        assert_eq!(state.replace_if_revision(0, "echo stale"), Err(1));
+        assert_eq!(state.source(), "echo a");
+        assert_eq!(state.revision(), 1);
+
+        // Matching revision replaces in one undoable edit (even with trailing newline).
+        assert_eq!(state.replace_if_revision(rev, "echo b\n"), Ok(()));
+        assert_eq!(state.source(), "echo b\n");
+        assert_eq!(state.revision(), 2);
+        assert_eq!(state.meta("session"), Some(&Value::String("sess-1".into())));
+
+        // One undo reverts cleanly and advances revision.
+        state.undo();
+        assert_eq!(state.source(), "echo a");
+        assert_eq!(state.revision(), 3);
+        assert!(state.clear_meta("session"));
+        assert!(state.meta("session").is_none());
     }
 }

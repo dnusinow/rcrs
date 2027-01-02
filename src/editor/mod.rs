@@ -22,6 +22,7 @@ pub use help_browser::{
 pub use hooks::{
     BindingHooks, CompletionHooks, EditingHooks, Hooks, MenuHooks, PromptHooks, SessionHooks,
 };
+pub use input::WatchEvent;
 pub use picker::PickerKind;
 pub use preferences::{
     PreferenceControl, PreferenceEdit, PreferencePreview, PreferenceRow, PreferenceTextKind,
@@ -29,8 +30,8 @@ pub use preferences::{
 };
 pub use prompt::{PromptLayout, PromptNode, render_prompt_nodes};
 pub use render::render_prompt;
-pub use state::State;
 use state::{History, Search};
+pub use state::{Inspection, State};
 pub use theme_browser::{ThemePreview, browse_themes, browse_themes_with_bindings};
 
 use std::collections::VecDeque;

@@ -332,6 +332,9 @@ fn run(executable: OsString, args: &[OsString]) -> Result<i32, (u8, String)> {
             .set_interactive(true)
             .map_err(|error| (1, error.to_string()))?;
         let session = session::Session::new(&mut shell, editing);
+        if !opts.clean && !opts.flags.contains(&b'p') {
+            session.load_bundled_ai(&mut shell);
+        }
         if editing && !opts.clean && !opts.flags.contains(&b'p') {
             session.startup(&mut shell);
         }

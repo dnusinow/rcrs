@@ -58,6 +58,7 @@ editor_actions! {
     DirectoryBack, "directory-back", "Visit the previous directory on an empty draft or move back a word.";
     DirectoryForward, "directory-forward", "Visit the next directory on an empty draft or move forward a word.";
     EditBuffer, "edit-buffer", "Open the draft in an external editor and read it back.";
+    InspectThroughCursor, "inspect-through-cursor", "Evaluate the finite native |> prefix through the cursor once and capture its value.";
     HelpAtCursor, "help-at-cursor", "Show documentation for the command at the cursor.";
     BrowseHelp, "browse-help", "Open the help browser.";
     Preferences, "preferences", "Open the preferences browser while keeping the current draft.";

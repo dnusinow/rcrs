@@ -52,7 +52,7 @@ impl BrowserHooks for Adapter<'_, '_> {
     }
 
     fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {
-        BindingHooks::run_binding(self.edit, words, map)
+        BindingHooks::run_binding(self.edit, None, words, map)
     }
 }
 

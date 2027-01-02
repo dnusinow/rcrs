@@ -4,9 +4,9 @@ Pure-`rcrs` implementation of Ring 2 from [docs/specs/agent-interaction.md](../.
 
 ## Quickstart
 
-```rc
-. ./examples/ai/ai.rc
+In interactive `rcrs` sessions, `namespace ai` is **loaded by default** (pass `--clean` to opt out):
 
+```rc
 # Qualified out of the box (never pollutes bare commands):
 ai:git status |> ai:browse |> ai:jump
 
@@ -14,10 +14,34 @@ ai:git status |> ai:browse |> ai:jump
 import ai ask browse jump decide use model
 ```
 
-From any other directory:
+For batch scripts or overriding with a local checkout:
 
 ```rc
+. ./examples/ai/ai.rc
+# or from any directory:
 . /abs/path/to/examples/ai/ai.rc /abs/path/to/examples/ai
+```
+
+## Editor Panel (`ai:panel`), Inspect Through Cursor & Live Inbox Badge
+
+Bind `ai:panel` in `~/.config/rcrs/rc` to open the suspended draft panel (using `editor state`, `editor meta`, `editor inspection`, `ai:ask --turn`, `ai:preview-draft`, and `editor replace --if-revision`):
+
+```rc
+bind emacs 'ctrl-x a' ai:panel
+```
+
+Press `Alt-I` (`editor inspect-through-cursor`) while editing any finite native `|>` pipeline to capture its typed value and provenance once without submitting the draft, then press `Ctrl-X a` to ask about it or browse rows (`b`) in `ai:panel`.
+
+Add a live pending-inbox badge to a programmable prompt theme (updated asynchronously via `editor watch` + `editor redraw` with zero polling):
+
+```rc
+fn prompt_ai_inbox {
+    ai:inbox-badge
+}
+# Watch a notification pipe/FIFO on FD 8 for instant badge redraws:
+# ai:watch-inbox 8
+# Or connect an ACP / Unix-socket JSON-RPC transport:
+# ai:transport-connect --socket /tmp/agent.sock
 ```
 
 ## Harness Profiles & Fast In-Session Switching

@@ -1,4 +1,5 @@
 mod buffer_editor;
+mod bundled_ai;
 mod capture;
 pub(crate) mod commands;
 mod completion_host;
@@ -16,6 +17,7 @@ mod starship;
 mod terminal_integration;
 mod terminal_policy;
 mod theme_browser;
+mod watch;
 
 use self::capture::Capture;
 use self::completion_host::CompletionHost;
@@ -34,7 +36,7 @@ use rcrs::data::Value;
 use rcrs::editor::{
     BindingHooks, BindingMap, BindingRun, Bindings, CategorizedCompletion, CompletionHooks,
     EditingHooks, Editor, EditorAction, Highlight, Keymap, MenuHooks, Mode, Outcome, PickerKind,
-    Prompt, PromptHooks, SessionHooks, Validation, terminal_viewport,
+    Prompt, PromptHooks, SessionHooks, State, Validation, WatchEvent, terminal_viewport,
 };
 use rcrs::history::{History, HistoryConfig};
 use rcrs::themes::{EditorMode, PromptContext, Slot, ThemeManager, ansi, git_branch};
@@ -136,6 +138,10 @@ impl Session {
                 .as_ref()
                 .map_or("auto", Preferences::integration_policy),
         )
+    }
+
+    pub fn load_bundled_ai(&self, shell: &mut Shell) {
+        bundled_ai::load(shell);
     }
 
     pub fn startup(&self, shell: &mut Shell) {
@@ -802,6 +808,16 @@ impl SessionHooks for EditSession<'_> {
         buffer_editor::edit(self.shell, source, cursor).map(Some)
     }
 
+    fn inspect_through_cursor(&mut self, state: &mut State) -> io::Result<()> {
+        match self.session.keys.inspect_draft(self.shell, state) {
+            Ok(inspection) => {
+                keymap::print_inspection_preview(&inspection);
+                Ok(())
+            }
+            Err(error) => Err(io::Error::other(error)),
+        }
+    }
+
     fn help_at_cursor(&mut self, source: &str, cursor: usize) -> io::Result<()> {
         help_host::help_at_cursor(self.shell, &self.session.keys, source, cursor)
     }
@@ -827,6 +843,89 @@ impl SessionHooks for EditSession<'_> {
         }
         self.refresh_directory()?;
         Ok(true)
+    }
+
+    fn watch_fds(&self) -> Vec<std::os::fd::RawFd> {
+        self.session.keys.watches.borrow().fds()
+    }
+
+    fn handle_watch_events(&mut self, state: &mut State, events: &[WatchEvent]) -> bool {
+        let mut redraw = false;
+        for event in events {
+            let command = if event.eof {
+                self.session
+                    .keys
+                    .watches
+                    .borrow_mut()
+                    .take_callback_for(event.fd)
+            } else {
+                self.session.keys.watches.borrow().callback_for(event.fd)
+            };
+            let Some(mut words) = command else {
+                continue;
+            };
+            words.push(OsString::from(event.fd.to_string()));
+            words.push(OsString::from(if event.eof { "eof" } else { "readable" }));
+            let status = self.shell.status();
+            let status_words = self.shell.variable(b"status").unwrap_or_default();
+            let _ = self.session.keys.run_in_draft(self.shell, state, &words);
+            let _ = self.shell.take_data_result();
+            self.shell.restore_status(status, status_words);
+            if self.session.keys.watches.borrow_mut().take_redraw_request() {
+                redraw = true;
+            }
+        }
+        if redraw {
+            self.refresh_prompt_in_place();
+        }
+        redraw
+    }
+
+    fn handle_job_notices(&mut self, state: &mut State, notices: &[String]) -> bool {
+        let Some(base_words) = self.session.keys.watches.borrow().job_callback() else {
+            return false;
+        };
+        let mut redraw = false;
+        for notice in notices {
+            if !notice.starts_with('[') {
+                continue;
+            }
+            let mut words = base_words.clone();
+            words.push(OsString::from(notice));
+            let status = self.shell.status();
+            let status_words = self.shell.variable(b"status").unwrap_or_default();
+            let _ = self.session.keys.run_in_draft(self.shell, state, &words);
+            let _ = self.shell.take_data_result();
+            self.shell.restore_status(status, status_words);
+            if self.session.keys.watches.borrow_mut().take_redraw_request() {
+                redraw = true;
+            }
+        }
+        if redraw {
+            self.refresh_prompt_in_place();
+        }
+        redraw
+    }
+
+    fn take_redraw_request(&mut self) -> bool {
+        if self.session.keys.watches.borrow_mut().take_redraw_request() {
+            self.refresh_prompt_in_place();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl EditSession<'_> {
+    fn refresh_prompt_in_place(&mut self) {
+        self.prompt_host.reset();
+        self.context = prompt_context(
+            self.shell,
+            self.context.status,
+            self.session.previous_duration.get(),
+        );
+        self.appearance = self.session.appearance(self.shell);
     }
 }
 
@@ -898,7 +997,12 @@ impl BindingHooks for EditSession<'_> {
         binding_action(self.shell, words)
     }
 
-    fn run_binding(&mut self, words: &[OsString], map: BindingMap) -> io::Result<BindingRun> {
+    fn run_binding(
+        &mut self,
+        state: Option<&mut State>,
+        words: &[OsString],
+        map: BindingMap,
+    ) -> io::Result<BindingRun> {
         self.editing_map(map);
         self.cancel_completion();
         self.prompt_host.reset();
@@ -907,7 +1011,7 @@ impl BindingHooks for EditSession<'_> {
         }
         let previous_path = self.shell.variable(b"path");
         let start = Instant::now();
-        let (result, actions) = self.session.keys.run(self.shell, words, map);
+        let (result, actions) = self.session.keys.run(self.shell, state, words, map);
         self.session.previous_duration.set(Some(start.elapsed()));
         let status = match result {
             Ok(status) => {

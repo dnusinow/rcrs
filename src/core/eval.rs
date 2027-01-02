@@ -638,6 +638,10 @@ impl Shell {
         self.handler_names = names.into_iter().map(OsStringExt::into_vec).collect();
     }
 
+    pub fn flag(&self, flag: u8) -> bool {
+        self.flags.contains(&flag)
+    }
+
     pub fn set_flag(&mut self, flag: u8, enabled: bool) {
         if enabled {
             self.flags.insert(flag);

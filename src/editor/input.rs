@@ -2,9 +2,16 @@ use std::io::{self, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::RawFd;
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct WatchEvent {
+    pub fd: RawFd,
+    pub eof: bool,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Event {
     Tick,
+    Watch(Vec<WatchEvent>),
     End,
     Enter,
     Interrupt,
@@ -29,6 +36,7 @@ pub(super) enum Event {
 
 enum Byte {
     Value(u8),
+    Watch(Vec<WatchEvent>),
     Tick,
     End,
 }
@@ -118,12 +126,25 @@ impl Terminal {
     }
 
     fn byte(&self, timeout_ms: i32) -> io::Result<Byte> {
-        let mut poll = libc::pollfd {
+        self.byte_with_watches(timeout_ms, &[])
+    }
+
+    fn byte_with_watches(&self, timeout_ms: i32, watch_fds: &[RawFd]) -> io::Result<Byte> {
+        let mut polls = Vec::with_capacity(1 + watch_fds.len());
+        polls.push(libc::pollfd {
             fd: self.fd,
             events: libc::POLLIN,
             revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut poll, 1, timeout_ms) };
+        });
+        for &fd in watch_fds {
+            polls.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        let ready =
+            unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, timeout_ms) };
         if ready == 0 {
             return Ok(Byte::Tick);
         }
@@ -134,6 +155,20 @@ impl Terminal {
             } else {
                 Err(error)
             };
+        }
+        if polls[0].revents == 0 {
+            let mut events = Vec::new();
+            for entry in &polls[1..] {
+                if entry.revents == 0 {
+                    continue;
+                }
+                let eof = classify_watch_eof(entry.fd, entry.revents);
+                events.push(WatchEvent { fd: entry.fd, eof });
+            }
+            if !events.is_empty() {
+                return Ok(Byte::Watch(events));
+            }
+            return Ok(Byte::Tick);
         }
         let mut value = 0u8;
         // The read length equals the size of the single byte buffer.
@@ -160,14 +195,23 @@ impl Terminal {
         &self,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<Event> {
+        self.read_event_watching(deadline, &[])
+    }
+
+    pub(super) fn read_event_watching(
+        &self,
+        deadline: Option<std::time::Instant>,
+        watch_fds: &[RawFd],
+    ) -> io::Result<Event> {
         let timeout = deadline.map_or(50, |deadline| {
             let nanos = deadline
                 .saturating_duration_since(std::time::Instant::now())
                 .as_nanos();
             nanos.div_ceil(1_000_000).min(50) as i32
         });
-        Ok(match self.byte(timeout)? {
+        Ok(match self.byte_with_watches(timeout, watch_fds)? {
             Byte::Tick => Event::Tick,
+            Byte::Watch(events) => Event::Watch(events),
             Byte::End => Event::End,
             Byte::Value(b'\r' | b'\n') => Event::Enter,
             Byte::Value(3) => Event::Interrupt,
@@ -193,7 +237,7 @@ impl Terminal {
         for _ in 1..count {
             match self.byte(50)? {
                 Byte::Value(byte) => bytes.push(byte),
-                Byte::Tick | Byte::End => break,
+                Byte::Tick | Byte::End | Byte::Watch(_) => break,
             }
         }
         Ok(display_bytes(&bytes))
@@ -248,7 +292,7 @@ impl Terminal {
                         break;
                     }
                 }
-                Byte::Tick => break,
+                Byte::Tick | Byte::Watch(_) => break,
                 Byte::End => return Ok(Event::End),
             }
         }
@@ -258,6 +302,34 @@ impl Terminal {
                 .replace('\r', "\n"),
         ))
     }
+}
+
+fn classify_watch_eof(fd: RawFd, revents: libc::c_short) -> bool {
+    if (revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+        return true;
+    }
+    let mut avail: libc::c_int = 0;
+    let fionread_ok = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut avail) } == 0;
+    if (revents & libc::POLLHUP) != 0 {
+        // Keep delivering `readable` while unread bytes remain in a pipe/socket buffer.
+        return !fionread_ok || avail <= 0;
+    }
+    if (revents & libc::POLLIN) != 0 && fionread_ok && avail == 0 {
+        // Detect clean peer shutdown on stream Unix sockets where POLLIN fires without POLLHUP.
+        let mut probe = 0u8;
+        let peek = unsafe {
+            libc::recv(
+                fd,
+                (&mut probe as *mut u8).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if peek == 0 {
+            return true;
+        }
+    }
+    false
 }
 
 impl Drop for Terminal {

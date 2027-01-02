@@ -1487,6 +1487,53 @@ namespace ai {
         }
     }
 
+    fn _asset_path {
+        if (! ~ $#* 1) {
+            echo 'usage: ai:_asset_path NAME' >[1=2]
+            return 1
+        }
+        _ap_name=$1 _ap_cand='' _ap_scand='' _ap_dir='' _ap_bdir='' _ap_sbdir='' _ap_dst='' _ap_sdst='' _ap_tmp='' _ap_body=() {
+            if (~ $#root 1 && ! ~ $root '') {
+                _ap_cand=$root^'/'^$_ap_name
+                _ap_scand={_safe_path $_ap_cand}
+                if (test -f $_ap_scand) {
+                    yield $_ap_cand
+                }
+            }
+            if (! ~ $#RCRS_AI_ROOT 1 || ~ $RCRS_AI_ROOT '') {
+                if (_ap_body={_bundled_asset $_ap_name >[2]/dev/null}) {
+                    _ap_dir={store-dir} || return 1
+                    _ap_bdir=$_ap_dir^'/bundled'
+                    _ap_sbdir={_safe_path $_ap_bdir}
+                    if (! test -d $_ap_sbdir) {
+                        mkdir -p -m 700 -- $_ap_bdir || {
+                            echo 'ai: failed to create bundled asset directory: '^$_ap_bdir >[1=2]
+                            return 1
+                        }
+                    }
+                    _ap_dst=$_ap_bdir^'/'^$_ap_name
+                    _ap_sdst={_safe_path $_ap_dst}
+                    if (! test -f $_ap_sdst) {
+                        _ap_tmp=$_ap_bdir^'/.'^$_ap_name^'-'^$pid^'.tmp'
+                        printf '%s' $_ap_body > $_ap_tmp || {
+                            rm -f -- $_ap_tmp >[2]/dev/null
+                            echo 'ai: failed to materialize bundled asset: '^$_ap_name >[1=2]
+                            return 1
+                        }
+                        mv -- $_ap_tmp $_ap_dst || {
+                            rm -f -- $_ap_tmp >[2]/dev/null
+                            echo 'ai: failed to install bundled asset: '^$_ap_dst >[1=2]
+                            return 1
+                        }
+                    }
+                    yield $_ap_dst
+                }
+            }
+            echo 'ai: asset not found: '^$_ap_name >[1=2]
+            return 1
+        }
+    }
+
     fn _init_root {
         _cand=() _rcand='' _scand='' _abs=() {
             if (~ $#RCRS_AI_ROOT 1 && ! ~ $RCRS_AI_ROOT '') {
@@ -1494,6 +1541,10 @@ namespace ai {
                 if (test -f $_rcand) {
                     _cand=$RCRS_AI_ROOT
                 }
+            }
+            if (~ $#_cand 0 && ~ $#_bundled 1 && ~ $_bundled 'yes') {
+                root=''
+                return 0
             }
             if (~ $#_cand 0 && test -f ./examples/ai/core.rc) {
                 _cand=./examples/ai

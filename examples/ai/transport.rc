@@ -1,0 +1,263 @@
+# Prompt-theme inbox badge, live `editor watch` inbox listener, and optional
+# ACP / Unix-socket JSON-RPC transport prototype over `editor watch`.
+# Pure Ring 2 module built strictly on timeless Ring 1 primitives (`editor watch`, `editor redraw`).
+
+namespace ai {
+    if (~ $#_inbox_count_cached 0) {
+        _inbox_count_cached=''
+    }
+    if (~ $#_transport_fd 0) {
+        _transport_fd=''
+    }
+    if (~ $#_transport_dir 0) {
+        _transport_dir=''
+    }
+    if (~ $#_transport_pid 0) {
+        _transport_pid=''
+    }
+    if (~ $#_transport_req_id 0) {
+        _transport_req_id=0
+    }
+    if (~ $#_transport_events 0) {
+        _transport_events={{}}
+    }
+
+    # Fast prompt-theme segment helper: returns `ai: N` when pending > 0, else empty.
+    fn inbox-badge {
+        _n='' {
+            if (~ $#_inbox_count_cached 1 && ! ~ $_inbox_count_cached '') {
+                _n=$_inbox_count_cached
+            } else {
+                _n=`{inbox --count >[2]/dev/null}
+            }
+            if (~ $_n '' '0') {
+                printf ''
+            } else {
+                printf 'ai: %s' $_n
+            }
+            return 0
+        }
+    }
+
+    # Callback invoked by `editor watch add FD ai:_on_inbox_event`.
+    # Reads one newline-delimited payload (either a bare count integer or a JSON
+    # notification object `{count: N}` / ACP `session/request_permission` / `session/update`),
+    # updates `ai:_inbox_count_cached` and `ai:_transport_events`, and calls `editor redraw`.
+    fn _on_inbox_event {
+        _fd=$1 _ev=$2 _line='' _doc=() _method='' _params=() _card=() _bundle=() _n='' {
+            if (~ $_ev 'eof') {
+                if (~ $_fd $_transport_fd) {
+                    _transport_fd=''
+                }
+                return 0
+            }
+            if (! ifs='' {
+                _line=`{
+                    eval 'head -n 1 <[0='^$_fd^']'
+                }
+            }) {
+                return 0
+            }
+            if (~ $_line '') {
+                return 0
+            }
+            if (_doc={printf '%s\n' $_line | :read json - >[2]/dev/null}) {
+                if (~ **{':dict?' $_doc} true) {
+                    _transport_events={:conj $_doc $_transport_events}
+                    if (~ **{':has?' count $_doc} true) {
+                        _inbox_count_cached={:to-string **{:get count 0 $_doc}}
+                        editor redraw >[2]/dev/null
+                        return 0
+                    }
+                    _method={:get method '' $_doc}
+                    if (~ $_method 'session/request_permission') {
+                        _params={:get params {{:}} $_doc}
+                        _card={{
+                            id: **{:to-string **{:get id 'perm' $_doc}},
+                            label: **{:get title 'Permission request' $_params},
+                            detail: **{:get detail '' $_params},
+                            decision: {{
+                                prompt: **{:get prompt **{:get title 'Approve permission request?' $_params} $_params},
+                                risk: **{:get risk 'medium' $_params},
+                                state: 'pending',
+                            }},
+                        }}
+                        _bundle={{
+                            schema_version: 1,
+                            title: 'Agent permission request',
+                            summary: **{:get title 'Pending approval from connected agent transport' $_params},
+                            kind: 'decisions',
+                            cwd: $PWD,
+                            items: {{$_card}},
+                        }}
+                        save 'transport-'^**{:to-string **{:get id $pid $_doc}} $_bundle >[2]/dev/null
+                        _inbox_count_cached=`{inbox --count >[2]/dev/null}
+                        editor redraw >[2]/dev/null
+                        return 0
+                    }
+                    editor redraw >[2]/dev/null
+                    return 0
+                }
+            }
+            # Fallback: plain integer line (e.g. `3`).
+            _n={printf '%s' $_line | tr -d ' \t\r\n'}
+            if (! ~ $_n '') {
+                _inbox_count_cached=$_n
+                editor redraw >[2]/dev/null
+            }
+            return 0
+        }
+    }
+
+    fn watch-inbox {
+        if (! ~ $#* 1) {
+            echo 'usage: ai:watch-inbox FD' >[1=2]
+            return 1
+        }
+        editor watch add $1 'ai:_on_inbox_event'
+    }
+
+    # Optional ACP / Unix-socket JSON-RPC 2.0 prototype over `editor watch`.
+    # Spawns an external python3 line bridge connected via FIFOs on FD 8 (read)
+    # and registers FD 8 with `editor watch add` so incoming JSON-RPC notifications
+    # update `ai:_transport_events` and `ai:inbox-badge` asynchronously without threads.
+    fn transport-connect {
+        _mode='' _target='' _cmd=() _dir='' _tdir='' _in_fifo='' _out_fifo='' _bridge='' _py='' {
+            if (~ $#* 2 && ~ $1 '--socket') {
+                _mode='unix'
+                _target=$2
+            } else if (~ $1 '--cmd' && ! ~ $#* 1) {
+                _mode='stdio'
+                shift
+                _cmd=($*)
+            } else {
+                echo 'usage: ai:transport-connect --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                return 1
+            }
+
+            if (! ~ $_transport_fd '') {
+                transport-close >[2]/dev/null
+            }
+
+            _py={_find_in_path 'python3'} || {
+                echo 'ai:transport-connect requires python3 on PATH' >[1=2]
+                return 1
+            }
+            _dir={store-dir} || return 1
+            _tdir=$_dir^'/transport-'^$pid
+            rm -rf -- $_tdir >[2]/dev/null
+            mkdir -p -m 700 -- $_tdir || return 1
+            _in_fifo=$_tdir^'/in.fifo'
+            _out_fifo=$_tdir^'/out.fifo'
+            mkfifo -m 600 -- $_in_fifo $_out_fifo || {
+                rm -rf -- $_tdir >[2]/dev/null
+                return 1
+            }
+            _bridge=$_tdir^'/bridge.py'
+            cat <<'EOF' > $_bridge
+import os, select, socket, subprocess, sys
+
+mode, in_fifo, out_fifo = sys.argv[1], sys.argv[2], sys.argv[3]
+# Open output FIFO for writing first (matches shell opening it read-write).
+out_f = open(out_fifo, 'wb', buffering=0)
+in_fd = os.open(in_fifo, os.O_RDWR | os.O_NONBLOCK)
+
+if mode == 'unix':
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(sys.argv[4])
+    sock.setblocking(False)
+    r_fd = sock.fileno()
+    w_fd = r_fd
+    proc = None
+else:
+    proc = subprocess.Popen(sys.argv[4:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    os.set_blocking(proc.stdout.fileno(), False)
+    r_fd = proc.stdout.fileno()
+    w_fd = proc.stdin.fileno()
+
+try:
+    while True:
+        readable, _, _ = select.select([in_fd, r_fd], [], [], 0.25)
+        if in_fd in readable:
+            data = os.read(in_fd, 65536)
+            if not data:
+                break
+            os.write(w_fd, data)
+        if r_fd in readable:
+            chunk = os.read(r_fd, 65536)
+            if not chunk:
+                break
+            out_f.write(chunk)
+        if proc is not None and proc.poll() is not None:
+            break
+finally:
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+    out_f.close()
+    os.close(in_fd)
+EOF
+
+            # Open output FIFO read-write on FD 8 so open never blocks, then start bridge.
+            exec <>[8] $_out_fifo || {
+                rm -rf -- $_tdir >[2]/dev/null
+                return 1
+            }
+            if (~ $_mode 'unix') {
+                $_py $_bridge unix $_in_fifo $_out_fifo $_target >/dev/null >[2]/dev/null &
+            } else {
+                $_py $_bridge stdio $_in_fifo $_out_fifo $_cmd >/dev/null >[2]/dev/null &
+            }
+            _transport_pid=$apid
+            _transport_dir=$_tdir
+            _transport_fd=8
+            _transport_events={{}}
+            editor watch add 8 'ai:_on_inbox_event' || {
+                transport-close >[2]/dev/null
+                return 1
+            }
+            return 0
+        }
+    }
+
+    fn transport-send {
+        if (! ~ $#* 2) {
+            echo 'usage: ai:transport-send METHOD PARAMS_DICT' >[1=2]
+            return 1
+        }
+        if (~ $_transport_dir '' || ~ $_transport_fd '') {
+            echo 'ai:transport-send: no active transport (call ai:transport-connect first)' >[1=2]
+            return 1
+        }
+        _method=$1 _params=$2 _req=() {
+            _transport_req_id=`{expr $_transport_req_id + 1}
+            _req={{
+                jsonrpc: '2.0',
+                id: $_transport_req_id,
+                method: $_method,
+                params: $_params,
+            }}
+            :to json $_req > $_transport_dir^'/in.fifo'
+        }
+    }
+
+    fn transport-events {
+        yield $_transport_events
+    }
+
+    fn transport-close {
+        if (! ~ $_transport_fd '') {
+            editor watch remove $_transport_fd >[2]/dev/null
+            eval 'exec <['^$_transport_fd^'=]' >[2]/dev/null
+            _transport_fd=''
+        }
+        if (! ~ $_transport_pid '') {
+            kill $_transport_pid >[2]/dev/null
+            _transport_pid=''
+        }
+        if (! ~ $_transport_dir '') {
+            rm -rf -- $_transport_dir >[2]/dev/null
+            _transport_dir=''
+        }
+        return 0
+    }
+}

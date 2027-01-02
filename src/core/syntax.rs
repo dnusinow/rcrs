@@ -991,6 +991,327 @@ fn validate_profile_blocks(
     Ok(())
 }
 
+/// Pipe operator joining two stages in a pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagePipe {
+    Data,
+    Byte,
+}
+
+/// Byte span and completeness of a single pipeline stage in a draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipelineStage {
+    pub index: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub complete: bool,
+    pub pipe_before: Option<StagePipe>,
+    pub operator_start: Option<usize>,
+    pub operator_end: Option<usize>,
+}
+
+/// Compute pipeline stage spans for the statement containing `cursor_byte` using
+/// the real lexer/parser so quotes, heredocs, blocks, and `lam{...}` bodies never
+/// split stages falsely. Also returns the stage index containing `cursor_byte`.
+pub fn pipeline_stages(
+    source: &str,
+    cursor_byte: usize,
+    dialect: Dialect,
+    structured_data: bool,
+) -> (Vec<PipelineStage>, Option<usize>) {
+    let cursor = cursor_byte.min(source.len());
+    let tokens = tokens_for_analysis(source.as_bytes(), dialect, structured_data);
+    if tokens.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    struct RawStatement {
+        tokens: Vec<Token>,
+        region_start: usize,
+        region_end: usize,
+    }
+
+    let mut statements: Vec<RawStatement> = Vec::new();
+    let mut current: Vec<Token> = Vec::new();
+    let mut region_start = 0usize;
+    let mut depth = 0usize;
+
+    for token in tokens {
+        let is_sep = depth == 0
+            && match &token.kind {
+                TokenKind::Op(Op::Semi | Op::Background | Op::And | Op::Or) => true,
+                TokenKind::Op(Op::Newline) => {
+                    let prev_continues = current
+                        .iter()
+                        .rev()
+                        .find(|t| !matches!(t.kind, TokenKind::Op(Op::Newline)))
+                        .is_some_and(|t| {
+                            matches!(
+                                t.kind,
+                                TokenKind::Pipe(..)
+                                    | TokenKind::DataPipe
+                                    | TokenKind::Op(Op::And | Op::Or | Op::Not | Op::Match)
+                            )
+                        });
+                    !prev_continues
+                }
+                _ => false,
+            };
+
+        if is_sep {
+            if current
+                .iter()
+                .any(|t| !matches!(t.kind, TokenKind::Op(Op::Newline)))
+            {
+                let end = if matches!(token.kind, TokenKind::Op(Op::Newline)) {
+                    token.span.end
+                } else {
+                    token.span.start
+                };
+                statements.push(RawStatement {
+                    tokens: std::mem::take(&mut current),
+                    region_start,
+                    region_end: end,
+                });
+            } else {
+                current.clear();
+            }
+            region_start = token.span.end;
+            continue;
+        }
+
+        match &token.kind {
+            TokenKind::Op(Op::LeftBrace | Op::LeftParen) => depth += 1,
+            TokenKind::Op(Op::RightBrace | Op::RightParen) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        current.push(token);
+    }
+
+    if current
+        .iter()
+        .any(|t| !matches!(t.kind, TokenKind::Op(Op::Newline)))
+    {
+        statements.push(RawStatement {
+            tokens: current,
+            region_start,
+            region_end: source.len(),
+        });
+    }
+
+    if statements.is_empty() {
+        return (Vec::new(), None);
+    }
+
+    let chosen_index = statements
+        .iter()
+        .position(|stmt| stmt.region_start <= cursor && cursor <= stmt.region_end)
+        .unwrap_or(statements.len() - 1);
+    let chosen = &statements[chosen_index];
+
+    let stmt_first = chosen
+        .tokens
+        .iter()
+        .find(|t| !matches!(t.kind, TokenKind::Op(Op::Newline)))
+        .map_or(0, |t| t.span.start);
+    let stmt_last = chosen
+        .tokens
+        .iter()
+        .rfind(|t| !matches!(t.kind, TokenKind::Op(Op::Newline)))
+        .map_or(stmt_first, |t| t.span.end)
+        .min(source.len());
+    // Include any heredoc body consumed on the newline after this statement.
+    let stmt_check_end = statements
+        .get(chosen_index + 1)
+        .and_then(|next| {
+            next.tokens
+                .iter()
+                .find(|t| !matches!(t.kind, TokenKind::Op(Op::Newline)))
+                .map(|t| t.span.start)
+        })
+        .unwrap_or(source.len())
+        .max(stmt_last)
+        .min(source.len());
+    let check_end = if statements.get(chosen_index + 1).is_some()
+        && chosen.region_end < stmt_check_end
+        && source.as_bytes().get(chosen.region_end.saturating_sub(1)) != Some(&b'\n')
+    {
+        chosen.region_end.min(source.len()).max(stmt_last)
+    } else {
+        stmt_check_end
+    };
+    let stmt_slice = &source[stmt_first..check_end];
+    let whole_complete = check_with_data(stmt_slice.as_bytes(), dialect, structured_data).is_ok();
+
+    struct RawStage {
+        first_token: Option<usize>,
+        last_token: Option<usize>,
+        pipe_before: Option<StagePipe>,
+        operator_start: Option<usize>,
+        operator_end: Option<usize>,
+    }
+
+    let mut raw_stages = vec![RawStage {
+        first_token: None,
+        last_token: None,
+        pipe_before: None,
+        operator_start: None,
+        operator_end: None,
+    }];
+    let mut stage_depth = 0usize;
+
+    for token in &chosen.tokens {
+        if stage_depth == 0 && matches!(token.kind, TokenKind::Pipe(..) | TokenKind::DataPipe) {
+            let pipe = match token.kind {
+                TokenKind::DataPipe => StagePipe::Data,
+                TokenKind::Pipe(..) => StagePipe::Byte,
+                _ => unreachable!(),
+            };
+            raw_stages.push(RawStage {
+                first_token: None,
+                last_token: None,
+                pipe_before: Some(pipe),
+                operator_start: Some(token.span.start),
+                operator_end: Some(token.span.end),
+            });
+            continue;
+        }
+        match &token.kind {
+            TokenKind::Op(Op::LeftBrace | Op::LeftParen) => stage_depth += 1,
+            TokenKind::Op(Op::RightBrace | Op::RightParen) => {
+                stage_depth = stage_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        if !matches!(token.kind, TokenKind::Op(Op::Newline)) {
+            let current_stage = raw_stages.last_mut().expect("stage exists");
+            if current_stage.first_token.is_none() {
+                current_stage.first_token = Some(token.span.start);
+            }
+            current_stage.last_token = Some(token.span.end.min(source.len()));
+        }
+    }
+
+    let mut stages = Vec::with_capacity(raw_stages.len());
+    for (index, raw) in raw_stages.iter().enumerate() {
+        let (start_byte, end_byte, non_empty) = match (raw.first_token, raw.last_token) {
+            (Some(start), Some(end)) => (start, end, true),
+            _ => {
+                let anchor = raw
+                    .operator_end
+                    .map(|end| {
+                        let rest = &source[end.min(source.len())..];
+                        let ws = rest
+                            .bytes()
+                            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                            .count();
+                        (end + ws).min(source.len())
+                    })
+                    .unwrap_or(source.len());
+                (anchor, anchor, false)
+            }
+        };
+        let complete = if !non_empty {
+            false
+        } else if whole_complete {
+            true
+        } else {
+            source.get(start_byte..end_byte).is_some_and(|slice| {
+                check_with_data(slice.as_bytes(), dialect, structured_data).is_ok()
+            })
+        };
+        stages.push(PipelineStage {
+            index,
+            start_byte,
+            end_byte,
+            complete,
+            pipe_before: raw.pipe_before,
+            operator_start: raw.operator_start,
+            operator_end: raw.operator_end,
+        });
+    }
+
+    let stage_index = stages
+        .iter()
+        .rposition(|stage| stage.operator_end.is_none_or(|end| cursor >= end))
+        .or(Some(0));
+
+    (stages, stage_index)
+}
+
+/// Extract and validate a complete, finite native `|>` prefix through the stage
+/// containing `cursor_byte`. Rejects classic mode, incomplete prefixes, byte
+/// pipes, I/O redirections, and compound/control-flow commands.
+pub fn inspectable_data_pipeline_prefix(
+    source: &str,
+    cursor_byte: usize,
+    dialect: Dialect,
+    structured_data: bool,
+) -> Result<(String, usize), String> {
+    if !structured_data {
+        return Err("inspect-through-cursor requires native structured-data mode".into());
+    }
+    let (stages, stage_index) = pipeline_stages(source, cursor_byte, dialect, true);
+    let Some(idx) = stage_index else {
+        return Err("no pipeline stage at cursor".into());
+    };
+    if stages.is_empty() {
+        return Err("no pipeline stage at cursor".into());
+    }
+    for stage in &stages[..=idx] {
+        if !stage.complete {
+            return Err(format!("stage {} is incomplete", stage.index));
+        }
+        if stage.pipe_before == Some(StagePipe::Byte) {
+            return Err(
+                "inspect-through-cursor supports finite native |> pipelines only (byte pipe '|' is not supported)"
+                    .into(),
+            );
+        }
+    }
+    let prefix = source
+        .get(stages[0].start_byte..stages[idx].end_byte)
+        .ok_or_else(|| "invalid stage byte range".to_owned())?;
+    let parsed = parse_with_data(prefix.as_bytes(), dialect, true)
+        .map_err(|error| format!("prefix is not a valid pipeline: {error}"))?;
+    let Command::List(commands) = parsed else {
+        return Err("inspect-through-cursor supports finite native |> pipelines only".into());
+    };
+    let [single] = commands.as_slice() else {
+        return Err("inspect-through-cursor supports a single pipeline statement".into());
+    };
+    validate_native_data_pipeline(single)?;
+    Ok((prefix.to_owned(), idx))
+}
+
+fn validate_native_data_pipeline(command: &Command) -> Result<(), String> {
+    match command {
+        Command::Simple(words, redirects) => {
+            if words.is_empty() {
+                return Err("pipeline stage has no command".into());
+            }
+            if !redirects.is_empty() {
+                return Err(
+                    "inspect-through-cursor does not run stages with I/O redirections".into(),
+                );
+            }
+            Ok(())
+        }
+        Command::DataPipe(left, right) => {
+            validate_native_data_pipeline(left)?;
+            validate_native_data_pipeline(right)
+        }
+        Command::Pipe(..) => Err(
+            "inspect-through-cursor supports finite native |> pipelines only (byte pipe '|' is not supported)"
+                .into(),
+        ),
+        _ => Err(
+            "inspect-through-cursor supports finite native |> pipelines of simple commands only"
+                .into(),
+        ),
+    }
+}
+
 /// Find the last argument's original spelling without evaluating a history entry.
 pub fn last_argument(source: &str, dialect: Dialect, structured_data: bool) -> Option<&str> {
     fn argument(command: &Command) -> Option<&Word> {
@@ -2877,4 +3198,127 @@ fn transpose_argument_spans_do_not_cross_redirections_or_pipes() {
         let cursor = source.find(word).unwrap() + 1;
         assert!(adjacent_arguments(source, cursor, Dialect::Plan9Port, true).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pipeline_stages_respect_quotes_heredocs_lambdas_and_incomplete_tails() {
+    // Nested |> inside lam{...} and quoted pipe must not split stages.
+    let source = ":read json 'a | b |> c' |> :filter lam{ :get status $1 |> ':eq?' failed } |> :map lam{ :get name $1 }";
+    let (stages, index) = pipeline_stages(
+        source,
+        source.find(":filter").unwrap() + 2,
+        Dialect::Plan9Port,
+        true,
+    );
+    assert_eq!(stages.len(), 3);
+    assert_eq!(index, Some(1));
+    assert_eq!(
+        &source[stages[0].start_byte..stages[0].end_byte],
+        ":read json 'a | b |> c'"
+    );
+    assert_eq!(stages[0].pipe_before, None);
+    assert!(stages[0].complete);
+    assert_eq!(
+        &source[stages[1].start_byte..stages[1].end_byte],
+        ":filter lam{ :get status $1 |> ':eq?' failed }"
+    );
+    assert_eq!(stages[1].pipe_before, Some(StagePipe::Data));
+    assert!(stages[1].complete);
+    assert_eq!(
+        &source[stages[2].start_byte..stages[2].end_byte],
+        ":map lam{ :get name $1 }"
+    );
+    assert_eq!(stages[2].pipe_before, Some(StagePipe::Data));
+    assert!(stages[2].complete);
+
+    // Incomplete trailing stage keeps earlier stages complete.
+    let incomplete = ":read json jobs.json |> :filter lam{ :get team $1";
+    let (stages, index) = pipeline_stages(incomplete, 5, Dialect::Plan9Port, true);
+    assert_eq!(stages.len(), 2);
+    assert_eq!(index, Some(0));
+    assert!(stages[0].complete);
+    assert!(!stages[1].complete);
+
+    // Trailing |> with empty next stage.
+    let trailing = ":read json jobs.json |> ";
+    let (stages, index) = pipeline_stages(trailing, trailing.len(), Dialect::Plan9Port, true);
+    assert_eq!(stages.len(), 2);
+    assert_eq!(index, Some(1));
+    assert!(stages[0].complete);
+    assert!(!stages[1].complete);
+
+    // Heredoc containing pipes must not split stages.
+    let heredoc = "cat <<EOF | grep ok\na | b |> c\nEOF\n";
+    let (stages, index) = pipeline_stages(heredoc, 0, Dialect::Plan9Port, true);
+    assert_eq!(stages.len(), 2);
+    assert_eq!(index, Some(0));
+    assert_eq!(
+        &heredoc[stages[0].start_byte..stages[0].end_byte],
+        "cat <<EOF"
+    );
+    assert_eq!(
+        &heredoc[stages[1].start_byte..stages[1].end_byte],
+        "grep ok"
+    );
+    assert_eq!(stages[1].pipe_before, Some(StagePipe::Byte));
+    assert!(stages[0].complete);
+    assert!(stages[1].complete);
+
+    // Multiline pipeline with newline after |>.
+    let multiline = ":read json jobs.json |>\n    :count";
+    let (stages, index) = pipeline_stages(multiline, multiline.len(), Dialect::Plan9Port, true);
+    assert_eq!(stages.len(), 2);
+    assert_eq!(index, Some(1));
+    assert!(stages[0].complete);
+    assert!(stages[1].complete);
+
+    // Empty source yields no stages.
+    let (stages, index) = pipeline_stages("   ", 1, Dialect::Plan9Port, true);
+    assert!(stages.is_empty());
+    assert_eq!(index, None);
+}
+
+#[cfg(test)]
+#[test]
+fn inspectable_prefix_validates_finite_native_data_pipelines() {
+    let source =
+        ":read json jobs.json |> :filter lam{ :get status $1 |> ':eq?' failed } |> :map lam{";
+    // Cursor in stage 1 captures stages 0..=1 even though stage 2 is incomplete.
+    let (prefix, idx) = inspectable_data_pipeline_prefix(
+        source,
+        source.find(":filter").unwrap(),
+        Dialect::Plan9Port,
+        true,
+    )
+    .unwrap();
+    assert_eq!(idx, 1);
+    assert_eq!(
+        prefix,
+        ":read json jobs.json |> :filter lam{ :get status $1 |> ':eq?' failed }"
+    );
+
+    // Cursor in incomplete stage 2 fails cleanly.
+    assert!(
+        inspectable_data_pipeline_prefix(source, source.len(), Dialect::Plan9Port, true).is_err()
+    );
+
+    // Byte pipe is rejected.
+    assert!(
+        inspectable_data_pipeline_prefix("echo hi | cat", 12, Dialect::Plan9Port, true).is_err()
+    );
+
+    // Redirections are rejected.
+    assert!(
+        inspectable_data_pipeline_prefix(
+            ":read json jobs.json |> :to json > out.json",
+            40,
+            Dialect::Plan9Port,
+            true
+        )
+        .is_err()
+    );
+
+    // Classic mode is rejected.
+    assert!(inspectable_data_pipeline_prefix("echo hi", 2, Dialect::Plan9Port, false).is_err());
 }

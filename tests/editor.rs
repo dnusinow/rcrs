@@ -3173,3 +3173,652 @@ fn parent_pipeline_restores_descriptors_and_jobs() {
         }
     }
 }
+
+#[test]
+fn editor_draft_protocol_state_replace_and_meta_survive_push_line() {
+    let dir = std::env::temp_dir().join(format!("rcrs-draft-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script_path = dir.join("setup.rc");
+    std::fs::write(
+        &script_path,
+        concat!(
+            "theme use rc\n",
+            "prompt=('draft> ' '')\n",
+            "fn dump_state {\n",
+            "    s={editor state}\n",
+            "    printf 'STATE:%s:%s:%s\\n' $s(revision) $s(stage_index) **{':count' $s(stages)}\n",
+            "}\n",
+            "fn try_replace {\n",
+            "    s={editor state}\n",
+            "    if (editor replace --if-revision 99999 'bad' >[2]/dev/null) {\n",
+            "        echo BAD_ACCEPTED\n",
+            "    } else {\n",
+            "        echo STALE_REJECTED\n",
+            "    }\n",
+            "    editor replace --if-revision $s(revision) 'echo replaced-line\n' && echo REPLACE_OK\n",
+            "}\n",
+            "fn tag_meta {\n",
+            "    editor meta set session {{provider: codex, id: 's-1'}}\n",
+            "    echo META_SET\n",
+            "}\n",
+            "fn read_meta {\n",
+            "    if (v={editor meta get session >[2]/dev/null}) {\n",
+            "        printf 'META:%s:%s\\n' $v(provider) $v(id)\n",
+            "    } else {\n",
+            "        echo META_EMPTY\n",
+            "    }\n",
+            "}\n",
+            "bind emacs 'ctrl-x s' dump_state\n",
+            "bind emacs 'ctrl-x r' try_replace\n",
+            "bind emacs 'ctrl-x t' tag_meta\n",
+            "bind emacs 'ctrl-x g' read_meta\n",
+            "echo SETUP_READY\n",
+        ),
+    )
+    .unwrap();
+
+    let (mut tty, slave) = editor_pty();
+    let mut command = common::rcrs_command();
+    command
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = command.spawn().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let cmd = format!(". '{}'\r", script_path.display());
+        tty.write_all(cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "SETUP_READY\r\n");
+        read_until(&mut tty, &mut received, "draft> ");
+
+        // Type a 2-stage pipeline with a quoted pipe and nested lam{...} |> inside stage 1.
+        tty.write_all(b"echo 'a | b' |> :map lam{ :get x $1 |> ':eq?' 1 }")
+            .unwrap();
+        // Inspect state via ctrl-x s -> 2 stages, stage_index 1.
+        tty.write_all(b"\x18s").unwrap();
+        let out = read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains(":1:2\r\n") || text.contains(":1:2\n"),
+            "unexpected state output: {text:?}"
+        );
+
+        // Set structured draft metadata via ctrl-x t and verify with ctrl-x g.
+        tty.write_all(b"\x18t").unwrap();
+        read_until(&mut tty, &mut received, "META_SET");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\x18g").unwrap();
+        read_until(&mut tty, &mut received, "META:codex:s-1");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+
+        // Stash draft via Alt-Q (push-line): fresh prompt must have isolated empty metadata.
+        tty.write_all(b"\x1bq").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        tty.write_all(b"\x18g").unwrap();
+        read_until(&mut tty, &mut received, "META_EMPTY");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+
+        // Submit an unrelated command; next prompt restores stashed draft + its metadata.
+        tty.write_all(b"echo unrelated-cmd\r").unwrap();
+        read_until(&mut tty, &mut received, "unrelated-cmd");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\x18g").unwrap();
+        read_until(&mut tty, &mut received, "META:codex:s-1");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+
+        // Replace with stale revision (fails) then matching revision with trailing newline
+        // (succeeds WITHOUT auto-submitting!).
+        tty.write_all(b"\x18r").unwrap();
+        let out = read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("STALE_REJECTED"), "{text:?}");
+        assert!(text.contains("REPLACE_OK"), "{text:?}");
+        assert!(
+            !text.contains("replaced-line\r\n"),
+            "replace must never auto-submit: {text:?}"
+        );
+
+        // Undo (Ctrl-_) restores original draft in one step.
+        tty.write_all(b"\x1f").unwrap();
+        tty.write_all(b"\x18s").unwrap();
+        let out = read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains(":1:2\r\n") || text.contains(":1:2\n"),
+            "undo should restore 2-stage pipeline: {text:?}"
+        );
+
+        // Apply replace again and explicitly press Enter to execute.
+        tty.write_all(b"\x18r").unwrap();
+        read_until(&mut tty, &mut received, "REPLACE_OK");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "replaced-line");
+        read_until(&mut tty, &mut received, "draft> ");
+
+        tty.write_all(b"exit 0\r").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+        assert!(status.success(), "{status:?}");
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn editor_watch_updates_multiline_prompt_isolates_cloexec_and_cleans_up_eof() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = std::env::temp_dir().join(format!("rcrs-watch-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let eof_marker = dir.join("eof.log");
+    let job_marker = dir.join("job.log");
+    let script_path = dir.join("watch_setup.rc");
+    std::fs::write(
+        &script_path,
+        format!(
+            concat!(
+                "theme use rc\n",
+                "prompt=('ai:0> ' '.. ')\n",
+                "fn on_watch {{\n",
+                "    if (~ $2 'eof') {{\n",
+                "        echo EOF:$1 >> '{eof}'\n",
+                "        return 0\n",
+                "    }}\n",
+                "    line=`{{head -n 1 <[0=7]}}\n",
+                "    prompt=('ai:'^$line^'> ' '.. ')\n",
+                "    editor redraw\n",
+                "}}\n",
+                "fn on_job {{\n",
+                "    echo JOB:$1 >> '{job}'\n",
+                "}}\n",
+                "editor watch add 7 on_watch\n",
+                "editor watch job on_job\n",
+                "echo WATCH_READY\n",
+            ),
+            eof = eof_marker.display(),
+            job = job_marker.display(),
+        ),
+    )
+    .unwrap();
+
+    // Create a pipe; install read end on FD 7 in child (with FD_CLOEXEC cleared
+    // before exec so child inherits FD 7, then `editor watch add 7` must set FD_CLOEXEC).
+    let mut pipe_fds = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+    let read_raw = pipe_fds[0];
+    // Ensure the child never inherits the parent's write end of the test pipe.
+    let wflags = unsafe { libc::fcntl(pipe_fds[1], libc::F_GETFD) };
+    assert!(wflags >= 0);
+    assert_eq!(
+        unsafe { libc::fcntl(pipe_fds[1], libc::F_SETFD, wflags | libc::FD_CLOEXEC) },
+        0
+    );
+    let mut write_end = unsafe { File::from_raw_fd(pipe_fds[1]) };
+
+    let (mut tty, slave) = editor_pty();
+    let mut command = common::rcrs_command();
+    command
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    unsafe {
+        command.pre_exec(move || {
+            if read_raw != 7 {
+                if libc::dup2(read_raw, 7) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::close(read_raw);
+            }
+            let flags = libc::fcntl(7, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(7, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    unsafe { libc::close(read_raw) };
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let cmd = format!(". '{}'\r", script_path.display());
+        tty.write_all(cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "WATCH_READY\r\n");
+        read_until(&mut tty, &mut received, "ai:0> ");
+
+        // Verify FD_CLOEXEC: a spawned external command must NOT inherit FD 7.
+        tty.write_all(
+            b"/bin/sh -c 'if (exec <&7) 2>/dev/null; then echo LEAKED; else echo CLOEXEC_OK; fi'\r",
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "CLOEXEC_OK\r\n");
+        read_until(&mut tty, &mut received, "ai:0> ");
+
+        // Start a multiline draft (do not submit it).
+        tty.write_all(b"fn demo {\r    echo keep-me").unwrap();
+        read_until(&mut tty, &mut received, "echo keep-me");
+
+        // Push an async event from outside while editing the multiline draft.
+        write_end.write_all(b"3\n").unwrap();
+        write_end.flush().unwrap();
+        read_until(&mut tty, &mut received, "ai:3> ");
+
+        // Close write end -> EOF must unregister FD 7 cleanly and fire callback once.
+        drop(write_end);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !std::fs::read_to_string(&eof_marker).is_ok_and(|s| s.contains('\n'))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(eof_marker.exists(), "expected watch EOF callback to fire");
+        std::thread::sleep(Duration::from_millis(120));
+        let eof_log = std::fs::read_to_string(&eof_marker).unwrap();
+        assert_eq!(
+            eof_log.lines().count(),
+            1,
+            "EOF must fire exactly once (no spin): {eof_log:?}"
+        );
+        assert_eq!(eof_log.trim(), "EOF:7");
+
+        // Finish and submit the multiline draft to verify buffer/cursor were never clobbered.
+        tty.write_all(b"\r}\r").unwrap();
+        read_until(&mut tty, &mut received, "ai:3> ");
+        tty.write_all(b"demo\r").unwrap();
+        read_until(&mut tty, &mut received, "keep-me\r\n");
+        read_until(&mut tty, &mut received, "ai:3> ");
+
+        // Confirm `editor watch list` is now empty.
+        tty.write_all(b"w={editor watch list}; printf 'WATCHES=%s\\n' **{':count' $w}\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "WATCHES=0\r\n");
+        read_until(&mut tty, &mut received, "ai:3> ");
+
+        // Verify job-completion watch callback fires between keystrokes.
+        tty.write_all(b"/bin/sleep 0.05 &\r").unwrap();
+        read_until(&mut tty, &mut received, "ai:3> ");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !std::fs::read_to_string(&job_marker).is_ok_and(|s| s.contains('\n'))
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(job_marker.exists(), "expected job watch callback to fire");
+        let job_log = std::fs::read_to_string(&job_marker).unwrap();
+        assert!(job_log.contains("JOB:["), "unexpected job log: {job_log:?}");
+
+        tty.write_all(b"exit 0\r").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+        assert!(status.success(), "{status:?}");
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn editor_inspect_through_cursor_captures_once_and_preserves_provenance() {
+    let dir = std::env::temp_dir().join(format!("rcrs-inspect-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let count_file = dir.join("runs.log");
+    let script_path = dir.join("inspect_setup.rc");
+    std::fs::write(
+        &script_path,
+        format!(
+            concat!(
+                "theme use rc\n",
+                "prompt=('insp> ' '')\n",
+                "target_team=core\n",
+                "fn gen_jobs {{\n",
+                "    echo run >> '{runs}'\n",
+                "    yield {{{{\n",
+                "        {{{{name: alpha, team: core, status: error}}}},\n",
+                "        {{{{name: beta, team: ops, status: ok}}}},\n",
+                "        {{{{name: gamma, team: core, status: ok}}}}\n",
+                "    }}}}\n",
+                "}}\n",
+                "fn check_insp {{\n",
+                "    st={{editor state}}\n",
+                "    if (obs={{editor inspection --draft >[2]/dev/null}}) {{\n",
+                "        n={{:count $obs(value)}}\n",
+                "        printf 'OBS:rev=%s:cur=%s:stage=%s:n=%s\\n' $obs(source_revision) $st(revision) $obs(stage_index) $n\n",
+                "    }} else {{\n",
+                "        echo OBS:NONE\n",
+                "    }}\n",
+                "}}\n",
+                "bind emacs 'ctrl-x i' check_insp\n",
+                "echo INSP_READY\n",
+            ),
+            runs = count_file.display(),
+        ),
+    )
+    .unwrap();
+
+    let (mut tty, slave) = editor_pty();
+    let mut command = common::rcrs_command();
+    command
+        .args(["--structured-data", "-p", "-i"])
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = command.spawn().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let cmd = format!(". '{}'\r", script_path.display());
+        tty.write_all(cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "INSP_READY\r\n");
+        read_until(&mut tty, &mut received, "insp> ");
+
+        // Type a 3-stage pipeline whose trailing stage is incomplete; place cursor in stage 1.
+        let stage01 = "gen_jobs |> :filter lam{ :get team $1 |> ':eq?' $target_team }";
+        let tail = " |> :map lam{";
+        tty.write_all(stage01.as_bytes()).unwrap();
+        tty.write_all(tail.as_bytes()).unwrap();
+        // Move cursor left past `tail` so cursor sits inside stage 1.
+        for _ in 0..tail.len() {
+            tty.write_all(b"\x02").unwrap();
+        }
+        // Trigger Alt-I (inspect-through-cursor).
+        tty.write_all(b"\x1bi").unwrap();
+        read_until(&mut tty, &mut received, "inspect stage 1");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+
+        // Verify producer ran exactly once.
+        let runs = std::fs::read_to_string(&count_file).unwrap();
+        assert_eq!(runs.lines().count(), 1, "producer must run exactly once");
+
+        // Bound command reads draft inspection: stage=1, n=2, rev == cur.
+        tty.write_all(b"\x18i").unwrap();
+        let out = read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let text = String::from_utf8_lossy(&out);
+        let obs_line = text
+            .lines()
+            .find(|l| l.contains("OBS:rev="))
+            .unwrap_or_else(|| panic!("missing OBS line in {text:?}"));
+        assert!(obs_line.contains(":stage=1:n=2"), "{obs_line}");
+        let rev_part = obs_line.split("OBS:rev=").nth(1).unwrap();
+        let mut parts = rev_part.split(':');
+        let obs_rev = parts.next().unwrap();
+        let cur_rev = parts.next().unwrap().strip_prefix("cur=").unwrap();
+        assert_eq!(obs_rev, cur_rev, "fresh inspection matches draft revision");
+
+        // Edit the draft: revision advances while obs.source_revision stays pinned,
+        // and producer is NOT re-run.
+        tty.write_all(b" ").unwrap();
+        tty.write_all(b"\x18i").unwrap();
+        let out = read_until(&mut tty, &mut received, "\x1b[?2004h");
+        let text = String::from_utf8_lossy(&out);
+        let obs_line2 = text
+            .lines()
+            .find(|l| l.contains("OBS:rev="))
+            .unwrap_or_else(|| panic!("missing OBS line after edit in {text:?}"));
+        let rev_part2 = obs_line2.split("OBS:rev=").nth(1).unwrap();
+        let mut parts2 = rev_part2.split(':');
+        let obs_rev2 = parts2.next().unwrap();
+        let cur_rev2 = parts2.next().unwrap().strip_prefix("cur=").unwrap();
+        assert_eq!(obs_rev2, obs_rev, "source_revision must remain pinned");
+        assert_ne!(cur_rev2, obs_rev2, "draft revision must advance after edit");
+        assert_eq!(
+            std::fs::read_to_string(&count_file)
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "producer must never re-run implicitly"
+        );
+
+        // Alt-Q stashes draft + its inspection; fresh prompt has empty --draft slot
+        // while normal-prompt `editor inspection` falls back to last capture (Option A).
+        tty.write_all(b"\x1bq").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        tty.write_all(b"\x18i").unwrap();
+        read_until(&mut tty, &mut received, "OBS:NONE");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"o={editor inspection}; printf 'PROMPT_OBS=%s\\n' **{':count' $o(value)}\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "PROMPT_OBS=2\r\n");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+
+        // Stashed draft is restored with its draft-scoped inspection intact.
+        tty.write_all(b"\x18i").unwrap();
+        read_until(&mut tty, &mut received, ":stage=1:n=2");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+
+        // Clear draft via Ctrl-C and verify byte pipe boundary rejection.
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "insp> ");
+        tty.write_all(b"echo hi | cat\x1bi").unwrap();
+        read_until(&mut tty, &mut received, "finite native |> pipelines only");
+        read_until(&mut tty, &mut received, "insp> ");
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "insp> ");
+
+        tty.write_all(b"exit 0\r").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+        assert!(status.success(), "{status:?}");
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn bundled_ai_default_loads_respects_clean_and_wires_panel_and_transport() {
+    let dir = std::env::temp_dir().join(format!("rcrs-ai-p2-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ai_dir = dir.join("ai-store");
+    let marker_file = dir.join("never-created.marker");
+    let mock_responder = dir.join("mock_responder.py");
+    let req_log = dir.join("requests.jsonl");
+    std::fs::write(
+        &mock_responder,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+prompt = sys.stdin.read()
+sid = os.environ.get('RCRS_AI_SESSION_ID') or 'sess-turn-1'
+with open({req_log:?}, 'a') as f:
+    f.write(json.dumps({{'session_id': os.environ.get('RCRS_AI_SESSION_ID', ''), 'prompt': prompt}}) + '\n')
+rev = 0
+for line in prompt.splitlines():
+    if line.startswith('revision: '):
+        try:
+            rev = int(line.split('revision: ', 1)[1].strip())
+        except ValueError:
+            pass
+turn = {{
+    'schema_version': 1,
+    'comment': 'Proposed draft edit on ' + sid,
+    'draft_edit': {{
+        'base_revision': rev,
+        'source': "echo 'a | b' > {marker}\n",
+        'summary': 'Write marker only when user submits'
+    }},
+    'session': {{'provider': 'custom', 'id': sid}}
+}}
+print(json.dumps(turn))
+"#,
+            req_log = req_log.display().to_string(),
+            marker = marker_file.display(),
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_responder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // 1. Verify `--clean` skips default-loading `namespace ai`.
+    let clean_out = common::rcrs_command()
+        .args(["--structured-data", "--clean", "-i"])
+        .current_dir(&dir)
+        .env("RCRS_AI_DIR", &ai_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"if (whatis ai:ask >/dev/null >[2]/dev/null) { echo LOADED } else { echo SKIPPED }\n")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&clean_out.stdout).contains("SKIPPED"),
+        "expected --clean to skip namespace ai, got stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&clean_out.stdout),
+        String::from_utf8_lossy(&clean_out.stderr)
+    );
+
+    // 2. Verify interactive PTY default-loads `namespace ai` from an unrelated cwd,
+    //    `ai:panel` runs Turn 1 + Turn 2 --resume via `editor meta` and applies via
+    //    `editor replace --if-revision` without executing, and `ai:transport-connect`
+    //    receives an async ACP JSON-RPC permission event over `editor watch`.
+    let mock_acp = dir.join("mock_acp.py");
+    std::fs::write(
+        &mock_acp,
+        r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    if req.get('method') == 'session/ping':
+        perm = {
+            'jsonrpc': '2.0',
+            'id': 'p99',
+            'method': 'session/request_permission',
+            'params': {'title': 'Drop legacy v1?', 'risk': 'high'}
+        }
+        sys.stdout.write(json.dumps(perm) + '\n')
+        sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_acp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let (mut tty, slave) = editor_pty();
+    let mut command = common::rcrs_command();
+    command
+        .args(["--structured-data", "-i"])
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .env("RCRS_AI_DIR", &ai_dir)
+        .env("RCRS_AI_PROVIDER", "custom")
+        .env("RCRS_AI_CUSTOM_CMD", mock_responder.as_os_str())
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = command.spawn().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"theme use rc; prompt=('ai-p2> ' '')\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "ai-p2> ");
+
+        // Confirm `ai:panel` and `ai:status` are default-loaded with zero manual sourcing.
+        tty.write_all(b"printf 'STATUS=%s\\n' `{ai:status --short}\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "STATUS=custom\r\n");
+        read_until(&mut tty, &mut received, "ai-p2> ");
+
+        // Bind a panel helper that runs Turn 1 (--ask + --apply) and Turn 2 (--ask).
+        tty.write_all(
+            b"fn p1 { _t={ai:panel --ask 'draft turn 1' --apply} && echo P1_OK }; fn p2 { _t={ai:panel --ask 'draft turn 2'} && echo P2_OK }; bind emacs 'ctrl-x 1' p1; bind emacs 'ctrl-x 2' p2; echo BOUND\r",
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "BOUND\r\n");
+        read_until(&mut tty, &mut received, "ai-p2> ");
+
+        // Invoke Turn 1 on empty draft -> previews & applies via editor replace --if-revision
+        // WITHOUT executing (marker file must NOT exist).
+        tty.write_all(b"\x181").unwrap();
+        read_until(&mut tty, &mut received, "P1_OK");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        assert!(
+            !marker_file.exists(),
+            "ai:panel --apply must never execute the proposed command"
+        );
+
+        // Invoke Turn 2 on same draft -> must resume session from editor meta.
+        tty.write_all(b"\x182").unwrap();
+        read_until(&mut tty, &mut received, "P2_OK");
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        assert!(!marker_file.exists(), "Turn 2 must remain non-executing");
+
+        let logged = std::fs::read_to_string(&req_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 panel turns: {logged}");
+        assert!(
+            lines[1].contains("sess-turn-1"),
+            "Turn 2 must carry session handle from editor meta: {}",
+            lines[1]
+        );
+
+        // Clear draft with Ctrl-C, connect stdio ACP transport over editor watch,
+        // send a JSON-RPC request triggering a `session/request_permission` event,
+        // and verify inbox badge updates asynchronously via editor watch.
+        tty.write_all(b"\x03").unwrap();
+        read_until(&mut tty, &mut received, "ai-p2> ");
+        let connect_cmd = format!(
+            "ai:transport-connect --cmd '{}' && ai:transport-send 'session/ping' {{{{ok: true}}}} && echo CONN_OK\r",
+            mock_acp.display()
+        );
+        tty.write_all(connect_cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "CONN_OK\r\n");
+        read_until(&mut tty, &mut received, "ai-p2> ");
+        std::thread::sleep(Duration::from_millis(300));
+
+        tty.write_all(
+            b"b=`{ai:inbox-badge}; printf 'BADGE=%s\\n' $\"b; ai:transport-close; exit 0\r",
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "BADGE=ai: 1\r\n");
+        let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+        assert!(status.success(), "{status:?}");
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}

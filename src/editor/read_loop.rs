@@ -53,6 +53,7 @@ pub(super) struct ReadSession<'a, H: Hooks> {
     chord: ChordState,
     dispatches: VecDeque<Dispatch>,
     buffered_input: VecDeque<(Event, bool)>,
+    force_prompt_redraw: bool,
 }
 
 impl<H: Hooks> Drop for ReadSession<'_, H> {
@@ -143,6 +144,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
             chord: ChordState::default(),
             dispatches: VecDeque::new(),
             buffered_input: VecDeque::new(),
+            force_prompt_redraw: false,
         })
     }
 
@@ -195,7 +197,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
         &mut self,
         output: &mut Option<io::StderrLock<'static>>,
         should_resume: impl FnOnce(&io::Result<T>) -> bool,
-        run: impl FnOnce(&mut H) -> io::Result<T>,
+        run: impl FnOnce(&mut H, &mut State) -> io::Result<T>,
     ) -> io::Result<T> {
         {
             let locked = out(output);
@@ -203,7 +205,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
             self.terminal.leave(locked)?;
         }
         output.take();
-        let result = run(self.hooks);
+        let result = run(self.hooks, &mut self.state);
         *output = Some(io::stderr().lock());
         if should_resume(&result) {
             self.terminal.resume(out(output))?;
@@ -241,6 +243,12 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
         }
         let notifications = self.hooks.notifications();
         if !notifications.is_empty() {
+            if self
+                .hooks
+                .handle_job_notices(&mut self.state, &notifications)
+            {
+                self.force_prompt_redraw = true;
+            }
             self.display.erase(output)?;
             if self.preview.is_none() && self.hooks.semantic_prompt() {
                 // End the input region at a newline without starting a foreground command.
@@ -249,6 +257,9 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
             for notice in notifications {
                 writeln!(output, "{}\r", render::visible(&notice))?;
             }
+        }
+        if self.hooks.take_redraw_request() {
+            self.force_prompt_redraw = true;
         }
         Ok(None)
     }
@@ -288,14 +299,23 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                 .resize(self.prompt_count + 1, prompt.left.clone());
         }
         self.prompts[self.prompt_count] = prompt.left;
-        if self.prompt_count > 0
-            && let Some((primary, updated_right)) = self.hooks.redraw_primary()
-        {
-            self.prompts[0] = primary;
-            self.right = updated_right;
-            let (earlier, current) = self.prompts.split_at_mut(self.prompt_count);
-            for line in &mut earlier[1..] {
-                line.clone_from(&current[0]);
+        let forced = std::mem::take(&mut self.force_prompt_redraw);
+        if self.prompt_count > 0 {
+            if forced && self.preview.is_none() {
+                let primary = self.hooks.prompt(false, self.state.mode());
+                self.prompts[0] = primary.left;
+                self.right = primary.right;
+                let (earlier, current) = self.prompts.split_at_mut(self.prompt_count);
+                for line in &mut earlier[1..] {
+                    line.clone_from(&current[0]);
+                }
+            } else if let Some((primary, updated_right)) = self.hooks.redraw_primary() {
+                self.prompts[0] = primary;
+                self.right = updated_right;
+                let (earlier, current) = self.prompts.split_at_mut(self.prompt_count);
+                for line in &mut earlier[1..] {
+                    line.clone_from(&current[0]);
+                }
             }
         }
         let mut highlights = self.hooks.highlight(self.state.source());
@@ -490,12 +510,26 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                     let (event, ready) = if let Some(input) = self.buffered_input.pop_front() {
                         input
                     } else {
+                        let watch_fds = if self.preview.is_none()
+                            && self.chord.deadline().is_none()
+                            && !self.choosing
+                        {
+                            self.hooks.watch_fds()
+                        } else {
+                            Vec::new()
+                        };
                         (
-                            self.terminal.read_event_until(deadline)?,
+                            self.terminal.read_event_watching(deadline, &watch_fds)?,
                             self.menu.as_ref().is_none_or(CompletionMenu::ready),
                         )
                     };
                     arrived_ready = ready;
+                    if let Event::Watch(events) = event {
+                        if self.hooks.handle_watch_events(&mut self.state, &events) {
+                            self.force_prompt_redraw = true;
+                        }
+                        return Ok(DispatchStep::ContinueEditing);
+                    }
                     if event == Event::Tick {
                         if self.preview.is_none()
                             && self.chord.deadline().is_none()
@@ -685,7 +719,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
             let result = self.run_outside_terminal(
                 output,
                 |_| true,
-                |hooks| hooks.run_menu_foreground(&name, snapshot),
+                |hooks, _| hooks.run_menu_foreground(&name, snapshot),
             );
             action = match result {
                 Ok(Some(value)) => match MenuAction::from_value(&value) {
@@ -850,7 +884,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
             self.run_outside_terminal(
                 output,
                 |result| !result.as_ref().is_ok_and(|run: &BindingRun| run.exited),
-                |hooks| hooks.run_binding(&words, map),
+                |hooks, state| hooks.run_binding(Some(state), &words, map),
             )?
         };
         if run.exited {
@@ -950,6 +984,21 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                 }
                 None
             }
+            ActionEffect::InspectThroughCursor => {
+                let result = self.run_outside_terminal(
+                    output,
+                    |_| true,
+                    |hooks, state| hooks.inspect_through_cursor(state),
+                );
+                if let Err(error) = result {
+                    writeln!(
+                        out(output),
+                        "editor: {}\r",
+                        render::visible(&error.to_string())
+                    )?;
+                }
+                None
+            }
             ActionEffect::EditBuffer
             | ActionEffect::HistoryFzf
             | ActionEffect::HelpAtCursor
@@ -960,7 +1009,7 @@ impl<'a, H: Hooks> ReadSession<'a, H> {
                 let result = self.run_outside_terminal(
                     output,
                     |_| true,
-                    |hooks| match action {
+                    |hooks, _| match action {
                         EditorAction::HistoryFzf => hooks.history_fzf(&source[..cursor]),
                         EditorAction::EditBuffer => hooks.edit_buffer(&source, cursor),
                         EditorAction::HelpAtCursor => {

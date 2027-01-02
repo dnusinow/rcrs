@@ -1,0 +1,381 @@
+# Bound editor panel for `namespace ai` (Phase 2 Ring 2 wiring).
+# Composes timeless Ring 1 primitives (`editor state`, `editor replace --if-revision`,
+# `editor meta`, `editor inspect`, `editor inspection`) with `ai:ask --turn`,
+# `ai:preview-draft`, `ai:browse`, and live harness switching (`ai:use` / `ai:model`).
+
+namespace ai {
+    fn _panel_prompt_line {
+        _label=$1 _line='' {
+            printf '%s' $_label >[1=2]
+            if (! ifs='' {
+                _line=`{
+                    awk 'NR == 1 {
+                        sub(/\r$/, "")
+                        printf "%s", $0
+                        exit 0
+                    }'
+                }
+            }) {
+                return 1
+            }
+            yield $_line
+        }
+    }
+
+    fn _panel_wrap_inspection {
+        _obs=$1 _val=() _items={{}} _idx=0 _row=() _lbl='' _total=0 _prov=() _b=() {
+            _val={:get value () $_obs}
+            if (~ **{':vector?' $_val} true) {
+                _total={:count $_val}
+                for (_row in *{$_val}) {
+                    _idx=`{expr $_idx + 1}
+                    if (~ **{':dict?' $_row} true) {
+                        if (~ **{':has?' name $_row} true) {
+                            _lbl={:to-string **{:get name $_row}}
+                        } else if (~ **{':has?' label $_row} true) {
+                            _lbl={:to-string **{:get label $_row}}
+                        } else if (~ **{':has?' id $_row} true) {
+                            _lbl={:to-string **{:get id $_row}}
+                        } else {
+                            _lbl='row '^$_idx
+                        }
+                    } else {
+                        _lbl={:to-string $_row}
+                    }
+                    _items={:conj {{
+                        id: $_idx,
+                        label: $_lbl,
+                        value: $_row,
+                    }} $_items}
+                }
+            } else {
+                _total=1
+                _items={:conj {{
+                    id: '1',
+                    label: **{:to-string $_val},
+                    value: $_val,
+                }} $_items}
+            }
+            _prov={{
+                source_revision: **{:get source_revision 0 $_obs},
+                command_prefix: **{:get command_prefix '' $_obs},
+                stage_index: **{:get stage_index 0 $_obs},
+                shown: **{:count $_items},
+                total: $_total,
+                captured_at: **{:get captured_at '' $_obs},
+            }}
+            _b={{
+                schema_version: 1,
+                title: 'Inspect through cursor (stage '^**{:get stage_index 0 $_obs}^')',
+                summary: 'Captured once from prefix: '^**{:get command_prefix '' $_obs},
+                kind: 'explore',
+                cwd: **{:get cwd $PWD $_obs},
+                provenance: $_prov,
+                items: $_items,
+            }}
+            yield $_b
+        }
+    }
+
+    fn _panel_build_prompt {
+        _q=$1 _st=$2 _obs=$3 _has_obs=$4 _att=$5 _has_att=$6 _out='' _src='' _rev='' _cur='' _cwd='' _stidx='' {
+            _src={:get source '' $_st}
+            _rev={:to-string **{:get revision 0 $_st}}
+            _cur={:to-string **{:get cursor_byte 0 $_st}}
+            _cwd={:to-string **{:get cwd $PWD $_st}}
+            _out=$_q^'
+
+--- Draft Context ---
+cwd: '^$_cwd^'
+revision: '^$_rev^'
+cursor_byte: '^$_cur
+            if (~ **{':has?' stage_index $_st} true) {
+                _stidx={:to-string **{:get stage_index 0 $_st}}
+                _out=$_out^'
+stage_index: '^$_stidx
+            }
+            if (! ~ $_src '') {
+                _out=$_out^'
+draft:
+'^$_src
+            } else {
+                _out=$_out^'
+draft: <empty>'
+            }
+            if (~ $_has_obs yes) {
+                _out=$_out^'
+
+--- Captured Stage Inspection (rev '^**{:to-string **{:get source_revision 0 $_obs}}^', stage '^**{:to-string **{:get stage_index 0 $_obs}}^') ---
+prefix: '^**{:get command_prefix '' $_obs}
+                if (~ $_has_att no) {
+                    ifs='' {
+                        _out=$_out^'
+value_json: '^`{:to json **{:get value () $_obs}}
+                    }
+                }
+            }
+            yield $_out
+        }
+    }
+
+    fn _panel_show_header {
+        _st=$1 _badge='' _src='' _rev='' _cur='' _cwd='' _sess=() _obs=() _att=() _obs_rev='' _stale='' _cnt='' {
+            _badge={status --short}
+            _src={:get source '' $_st}
+            _rev={:to-string **{:get revision 0 $_st}}
+            _cur={:to-string **{:get cursor_byte 0 $_st}}
+            _cwd={:to-string **{:get cwd $PWD $_st}}
+            printf '\n── ai:panel [%s] ──\n' $_badge >[1=2]
+            printf '  cwd: %s  rev: %s  cursor: %s\n' $_cwd $_rev $_cur >[1=2]
+            if (~ $_src '') {
+                printf '  draft: <empty>\n' >[1=2]
+            } else {
+                printf '  draft: %s\n' **{_escape_control_chars $_src} >[1=2]
+            }
+            if (_sess={editor meta get session >[2]/dev/null}) {
+                printf '  session: %s (%s)\n' **{:get provider '?' $_sess} **{:get id '?' $_sess} >[1=2]
+            } else {
+                printf '  session: <new>\n' >[1=2]
+            }
+            if (_obs={editor inspection --draft >[2]/dev/null}) {
+                _obs_rev={:to-string **{:get source_revision 0 $_obs}}
+                if (~ $_obs_rev $_rev) {
+                    _stale='fresh'
+                } else {
+                    _stale='stale (rev '^$_obs_rev^' != '^$_rev^')'
+                }
+                printf '  inspection: stage %s [%s] — %s\n' **{:to-string **{:get stage_index 0 $_obs}} $_stale **{:get command_prefix '' $_obs} >[1=2]
+            }
+            if (_att={editor meta get attached_bundle >[2]/dev/null}) {
+                _cnt={:to-string **{:count **{:get items {{}} $_att}}}
+                printf '  attached: %s (%s items)\n' **{:get title 'bundle' $_att} $_cnt >[1=2]
+            }
+        }
+    }
+
+    fn panel {
+        _opt_ask='' _opt_has_ask=no _opt_apply=no _opt_inspect=no _opt_status=no _opt_clear=no _opt_profile='' _opt_model='' _st=() _obs=() _has_obs=no _att=() _has_att=no _sess=() _has_sess=no _cfg=() _prov='' _ask_args=() _full_prompt='' _turn=() _de=() _de_src='' _de_rev='' _cur_rev='' _t_sess=() _t_bundle=() _cmd='' _q='' _wrapped=() _picked=() _val='' _p='' _m='' {
+            while (! ~ $#* 0) {
+                switch ($1) {
+                case --ask
+                    if (~ $#* 1) {
+                        echo 'usage: ai:panel [--ask PROMPT] [--apply] [--inspect] [--status] [--profile P] [--model M] [--clear-session]' >[1=2]
+                        return 1
+                    }
+                    _opt_ask=$2
+                    _opt_has_ask=yes
+                    shift 2
+                case --apply
+                    _opt_apply=yes
+                    shift
+                case --inspect
+                    _opt_inspect=yes
+                    shift
+                case --status
+                    _opt_status=yes
+                    shift
+                case --clear-session
+                    _opt_clear=yes
+                    shift
+                case --profile
+                    if (~ $#* 1) {
+                        echo 'ai: --profile requires a name' >[1=2]
+                        return 1
+                    }
+                    _opt_profile=$2
+                    shift 2
+                case --model
+                    if (~ $#* 1) {
+                        echo 'ai: --model requires a name' >[1=2]
+                        return 1
+                    }
+                    _opt_model=$2
+                    shift 2
+                case *
+                    echo 'usage: ai:panel [--ask PROMPT] [--apply] [--inspect] [--status] [--profile P] [--model M] [--clear-session]' >[1=2]
+                    return 1
+                }
+            }
+
+            if (~ $_opt_clear yes) {
+                editor meta clear session || return 1
+                editor meta clear attached_bundle >[2]/dev/null
+                editor meta clear last_turn >[2]/dev/null
+                if (~ $_opt_has_ask no && ~ $_opt_inspect no && ~ $_opt_apply no && ~ $_opt_status no) {
+                    return 0
+                }
+            }
+
+            if (~ $_opt_inspect yes) {
+                _obs={editor inspect} || return 1
+                if (~ $_opt_has_ask no && ~ $_opt_apply no && ~ $_opt_status no) {
+                    yield $_obs
+                }
+            }
+
+            _st={editor state} || return 1
+
+            if (~ $_opt_status yes) {
+                _panel_show_header $_st
+                yield $_st
+            }
+
+            if (~ $_opt_has_ask yes) {
+                _has_obs=no
+                if (_obs={editor inspection --draft >[2]/dev/null}) {
+                    _has_obs=yes
+                }
+                _has_att=no
+                if (_att={editor meta get attached_bundle >[2]/dev/null}) {
+                    _has_att=yes
+                }
+                _full_prompt={_panel_build_prompt $_opt_ask $_st $_obs $_has_obs $_att $_has_att}
+                _ask_args=(--turn)
+                if (! ~ $_opt_profile '') {
+                    _ask_args=($_ask_args --profile $_opt_profile)
+                }
+                if (! ~ $_opt_model '') {
+                    _ask_args=($_ask_args --model $_opt_model)
+                }
+                _cfg={config}
+                _prov={:get provider '' $_cfg}
+                if (_sess={editor meta get session >[2]/dev/null}) {
+                    if (~ **{:get provider '' $_sess} $_prov && ! ~ **{:get id '' $_sess} '') {
+                        _ask_args=($_ask_args --session **{:get id '' $_sess})
+                    }
+                }
+                if (~ $_has_att yes) {
+                    _turn={ask $_ask_args $_full_prompt $_att} || return 1
+                } else {
+                    _turn={ask $_ask_args $_full_prompt} || return 1
+                }
+                editor meta set last_turn $_turn || return 1
+                if (~ **{':has?' session $_turn} true) {
+                    _t_sess={:get session $_turn}
+                    if (~ **{':dict?' $_t_sess} true) {
+                        editor meta set session $_t_sess || return 1
+                    }
+                }
+                if (~ **{':has?' bundle $_turn} true) {
+                    _t_bundle={:get bundle $_turn}
+                    if (~ **{':dict?' $_t_bundle} true) {
+                        editor meta set attached_bundle $_t_bundle || return 1
+                    }
+                }
+                if (~ **{':has?' draft_edit $_turn} true) {
+                    preview-draft --base **{:get source '' $_st} $_turn >[1=2]
+                    if (~ $_opt_apply yes) {
+                        _de={:get draft_edit $_turn}
+                        _de_src={:get source '' $_de}
+                        _cur_rev={:to-string **{:get revision 0 $_st}}
+                        if (~ **{':has?' base_revision $_de} true) {
+                            _de_rev={:to-string **{:get base_revision $_cur_rev $_de}}
+                        } else {
+                            _de_rev=$_cur_rev
+                        }
+                        editor replace --if-revision $_de_rev $_de_src || return 1
+                    }
+                }
+                yield $_turn
+            }
+
+            if (~ $_opt_apply yes) {
+                _turn={editor meta get last_turn} || {
+                    echo 'ai:panel: no pending turn with draft_edit' >[1=2]
+                    return 1
+                }
+                if (! ~ **{':has?' draft_edit $_turn} true) {
+                    echo 'ai:panel: last turn contains no draft_edit' >[1=2]
+                    return 1
+                }
+                _de={:get draft_edit $_turn}
+                _de_src={:get source '' $_de}
+                _cur_rev={:to-string **{:get revision 0 $_st}}
+                if (~ **{':has?' base_revision $_de} true) {
+                    _de_rev={:to-string **{:get base_revision $_cur_rev $_de}}
+                } else {
+                    _de_rev=$_cur_rev
+                }
+                editor replace --if-revision $_de_rev $_de_src || return 1
+                return 0
+            }
+
+            # Interactive panel loop (suspended draft stays editable throughout).
+            while (true) {
+                _st={editor state} || return 1
+                _panel_show_header $_st
+                printf '  [Enter/text] Ask   [a] Apply edit   [i] Inspect stage   [b] Browse   [p] Profile   [m] Model   [c] Clear session   [q] Quit\n' >[1=2]
+                _cmd={_panel_prompt_line 'ai> '} || break
+                switch ($_cmd) {
+                case '' q quit
+                    break
+                case a apply
+                    if (_turn={editor meta get last_turn >[2]/dev/null}) {
+                        if (~ **{':has?' draft_edit $_turn} true) {
+                            _de={:get draft_edit $_turn}
+                            _de_src={:get source '' $_de}
+                            _cur_rev={:to-string **{:get revision 0 $_st}}
+                            if (~ **{':has?' base_revision $_de} true) {
+                                _de_rev={:to-string **{:get base_revision $_cur_rev $_de}}
+                            } else {
+                                _de_rev=$_cur_rev
+                            }
+                            if (editor replace --if-revision $_de_rev $_de_src) {
+                                echo 'ai:panel: draft updated (Ctrl-_ to undo; press Enter when ready to run)' >[1=2]
+                                break
+                            }
+                        } else {
+                            echo 'ai:panel: last turn has no draft_edit' >[1=2]
+                        }
+                    } else {
+                        echo 'ai:panel: no pending turn yet' >[1=2]
+                    }
+                case i inspect
+                    if (_obs={editor inspect}) {
+                        _wrapped={_panel_wrap_inspection $_obs}
+                        editor meta set attached_bundle $_wrapped
+                        printf 'ai:panel: captured stage %s (%s items)\n' **{:to-string **{:get stage_index 0 $_obs}} **{:to-string **{:count **{:get items {{}} $_wrapped}}} >[1=2]
+                    }
+                case b browse
+                    if (_att={editor meta get attached_bundle >[2]/dev/null}) {
+                        if (_picked={browse $_att}) {
+                            editor meta set attached_bundle $_picked
+                            printf 'ai:panel: narrowed selection to %s items\n' **{:to-string **{:count **{:get items {{}} $_picked}}} >[1=2]
+                        }
+                    } else if (_obs={editor inspection --draft >[2]/dev/null}) {
+                        _wrapped={_panel_wrap_inspection $_obs}
+                        if (_picked={browse $_wrapped}) {
+                            editor meta set attached_bundle $_picked
+                            printf 'ai:panel: attached %s inspected items\n' **{:to-string **{:count **{:get items {{}} $_picked}}} >[1=2]
+                        }
+                    } else {
+                        echo 'ai:panel: nothing attached yet (press i to inspect current stage)' >[1=2]
+                    }
+                case p profile
+                    _p={_panel_prompt_line 'profile/provider> '} || continue
+                    if (! ~ $_p '') {
+                        use $_p
+                    } else {
+                        use
+                    }
+                case m model
+                    _m={_panel_prompt_line 'model> '} || continue
+                    if (! ~ $_m '') {
+                        model $_m
+                    } else {
+                        model
+                    }
+                case c clear
+                    editor meta clear session >[2]/dev/null
+                    editor meta clear attached_bundle >[2]/dev/null
+                    editor meta clear last_turn >[2]/dev/null
+                    echo 'ai:panel: cleared draft session and attachments' >[1=2]
+                case *
+                    _q=$_cmd
+                    _turn={panel --ask $_q} || true
+                }
+            }
+            return 0
+        }
+    }
+}
