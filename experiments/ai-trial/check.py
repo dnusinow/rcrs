@@ -926,6 +926,332 @@ def suite_producers(shell_bin: pathlib.Path) -> None:
         assert any("hello" in s for s in out["sym_labels"])
 
 
+def suite_transport_runtime(shell_bin: pathlib.Path) -> None:
+    """Verify generalized Ring 2 persistent transport runtime, protocol/transport split,
+    connection keying, stdio + unix socket lifetimes, RPC/stream correlation, auto-reply,
+    interleaved notifications, and fail-closed policies."""
+    import socket as pysock
+    import threading
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-tr-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+        boot_log = tmp / "stdio_boots.log"
+
+        # Mock warm stdio NDJSON/JSON-RPC server that logs every boot (to prove warm reuse),
+        # supports initialize -> session/new -> turn/stream (emitting progress + permission
+        # request + completion event), and echoes session IDs cleanly.
+        stdio_srv = make_exe(
+            mock_bin / "mock-warm-srv",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+with open({str(boot_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(f"boot:{{os.getpid()}}\\n")
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {{}})
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"server": "mock-warm", "pid": os.getpid()}}}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"session_id": f"warm-sess-{{os.getpid()}}"}}}}), flush=True)
+    elif method == "turn/run":
+        turn_n += 1
+        # Emit an unsolicited inbox count notification AND a server-initiated permission request
+        print(json.dumps({{"jsonrpc": "2.0", "method": "inbox/count", "params": {{}}, "count": 2}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": f"perm-{{turn_n}}", "method": "session/request_permission", "params": {{"title": "Write disk?"}}}}), flush=True)
+        # Wait for client's auto-reply before completing the turn
+        reply_raw = sys.stdin.readline()
+        reply_doc = json.loads(reply_raw)
+        denied = reply_doc.get("result", {{}}).get("outcome") == "denied"
+        # First acknowledge turn/run by ID, then stream chunk + turn/completed
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"turn_id": f"t-{{turn_n}}"}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "method": "turn/chunk", "params": {{"text": "working"}}}}), flush=True)
+        bundle = {{
+            "schema_version": 1,
+            "title": f"Warm Turn {{turn_n}}",
+            "summary": f"Boot PID {{os.getpid()}} denied={{denied}} prompt={{params.get('prompt', '')}}",
+            "kind": "review",
+            "session": {{"provider": "custom", "id": params.get("session_id", "none")}},
+            "items": [{{"id": str(turn_n), "label": f"pid={{os.getpid()}} turn={{turn_n}} denied={{denied}}"}}],
+        }}
+        print(json.dumps({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"payload": bundle}}}}), flush=True)
+""",
+        )
+
+        # Start an external Unix-domain socket server (strictly outside rcrs)
+        sock_path = tmp / "ext-agent.sock"
+        unix_conn_count = {"n": 0}
+        stop_unix = threading.Event()
+        srv_sock = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+        srv_sock.bind(str(sock_path))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.1)
+
+        def unix_worker() -> None:
+            while not stop_unix.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except pysock.timeout:
+                    continue
+                except OSError:
+                    break
+                unix_conn_count["n"] += 1
+                cid = unix_conn_count["n"]
+                conn.settimeout(5.0)
+                buf = b""
+                try:
+                    while not stop_unix.is_set():
+                        try:
+                            chunk = conn.recv(65536)
+                        except pysock.timeout:
+                            continue
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while b"\n" in buf:
+                            raw_line, buf = buf.split(b"\n", 1)
+                            if not raw_line.strip():
+                                continue
+                            msg = json.loads(raw_line.decode("utf-8"))
+                            method = msg.get("method")
+                            rid = msg.get("id")
+                            params = msg.get("params", {})
+                            if method == "initialize":
+                                out = {"jsonrpc": "2.0", "id": rid, "result": {"server": "ext-unix", "conn": cid}}
+                            elif method == "session/new":
+                                out = {"jsonrpc": "2.0", "id": rid, "result": {"session_id": f"unix-sess-{cid}"}}
+                            elif method == "turn/run":
+                                out = {
+                                    "jsonrpc": "2.0",
+                                    "id": rid,
+                                    "result": {
+                                        "schema_version": 1,
+                                        "title": "Unix Daemon Turn",
+                                        "summary": f"conn={cid} prompt={params.get('prompt', '')}",
+                                        "kind": "review",
+                                        "session": {"provider": "custom", "id": params.get("session_id", "none")},
+                                        "items": [{"id": "u1", "label": f"unix-conn-{cid}"}],
+                                    },
+                                }
+                            else:
+                                out = {"jsonrpc": "2.0", "id": rid, "result": {"ok": True}}
+                            conn.sendall((json.dumps(out) + "\n").encode("utf-8"))
+                finally:
+                    conn.close()
+
+        t_unix = threading.Thread(target=unix_worker, daemon=True)
+        t_unix.start()
+
+        try:
+            env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+            res = run_rcrs(
+                shell_bin,
+                f"""
+                . $RCRS_AI_ROOT^'/ai.rc'
+
+                # 1. Verify orthogonal transport & protocol config + backwards-compatible defaults
+                ai:define p_codex_stdio {{{{provider: codex, transport: stdio}}}}
+                ai:define p_codex_acp {{{{provider: codex, transport: acp}}}}
+                ai:define p_claude_stdio {{{{provider: claude, transport: stdio}}}}
+                ai:use p_codex_stdio
+                cfg_codex_stdio={{ai:config}}
+                ai:use p_codex_acp
+                cfg_codex_acp={{ai:config}}
+                ai:use p_claude_stdio
+                cfg_claude_stdio={{ai:config}}
+                ai:protocol acp
+                cfg_proto_ov={{ai:config}}
+                ai:protocol --reset
+
+                # 2. Register a custom test protocol adapter using transport-rpc + transport-stream
+                fn mock_connect {{
+                    _conn=$1 _key='' _resp=() _srv='' _upd=() {{
+                        _key={{:get key $_conn}}
+                        _resp={{ai:transport-rpc --key $_key --timeout 10 'initialize' {{{{client: 'rcrs-test'}}}}}} || return 1
+                        _srv={{:get {{{{result, server}}}} '' $_resp}}
+                        _upd={{:assoc meta {{{{server: $_srv}}}} $_conn}}
+                        yield $_upd
+                    }}
+                }}
+                fn mock_session {{
+                    _conn=$1 _cfg=$2 _req=$3 _key='' _sid='' _resp=() {{
+                        _sid={{:get resume_session_id '' $_req}}
+                        if (~ $_sid '') {{
+                            _key={{:get key $_conn}}
+                            _resp={{ai:transport-rpc --key $_key --timeout 10 'session/new' {{{{cwd: **{{:get cwd '' $_req}}}}}}}} || return 1
+                            _sid={{:get {{{{result, session_id}}}} '' $_resp}}
+                        }}
+                        yield {{{{conn: $_conn, session_id: $_sid}}}}
+                    }}
+                }}
+                fn mock_turn {{
+                    _conn=$1 _cfg=$2 _req=$3 _key='' _mode='' _sid='' _prompt='' _rid=() _bfalse=() _res=() _ev=() _pay=() {{
+                        _key={{:get key $_conn}}
+                        _mode={{:get mode '' $_conn}}
+                        _sid={{:get resume_session_id '' $_req}}
+                        _prompt={{:get prompt '' $_req}}
+                        _rid={{:to-integer 99}}
+                        _bfalse={{:to-boolean false}}
+                        if (~ $_mode 'stdio') {{
+                            _res={{ai:transport-stream --key $_key --timeout 10 {{{{
+                                message: {{{{
+                                    jsonrpc: '2.0',
+                                    id: $_rid,
+                                    method: 'turn/run',
+                                    params: {{{{prompt: $_prompt, session_id: $_sid}}}}
+                                }}}},
+                                expect_id: $_rid,
+                                stop_on_id_response: $_bfalse,
+                                stop_methods: {{{{'turn/completed'}}}},
+                                notify_methods: {{{{'inbox/count'}}}},
+                                auto_reply: {{{{
+                                    {{{{method: 'session/request_permission', result: {{{{outcome: 'denied'}}}}, notify: $_bfalse}}}}
+                                }}}}
+                            }}}}}} || return 1
+                            _ev={{:get stop_event $_res}}
+                            _pay={{:get {{{{params, payload}}}} $_ev}}
+                            yield $_pay
+                        }} else {{
+                            _res={{ai:transport-rpc --key $_key --timeout 10 'turn/run' {{{{prompt: $_prompt, session_id: $_sid}}}}}} || return 1
+                            _pay={{:get result $_res}}
+                            yield $_pay
+                        }}
+                    }}
+                }}
+                mc={{:ref mock_connect}}
+                ms={{:ref mock_session}}
+                mt={{:ref mock_turn}}
+                ai:register-protocol 'mock-proto' {{{{
+                    connect: $mc,
+                    ensure_session: $ms,
+                    send_turn: $mt,
+                }}}}
+
+                # 3. Warm stdio coprocess: two turns must reuse the exact same process (1 boot!)
+                ai:define warm_stdio {{{{
+                    provider: custom,
+                    transport: stdio,
+                    protocol: 'mock-proto',
+                    cmd: {{{{'{stdio_srv}'}}}},
+                    policy: read-only,
+                }}}}
+                ai:define warm_unix {{{{
+                    provider: custom,
+                    transport: unix,
+                    protocol: 'mock-proto',
+                    socket: '{sock_path}',
+                    policy: read-only,
+                }}}}
+                ai:use warm_stdio
+                b1={{ai:ask -q 'first question'}}
+                b2={{ai:ask -q --resume 'second question'}}
+
+                # 4. Switch to external unix socket profile -> separate keyed connection, zero clobber
+                b_unix={{ai:ask -q --profile warm_unix 'from daemon'}}
+                b_unix2={{ai:ask -q --profile warm_unix --resume 'second daemon turn'}}
+                # Back to warm_stdio -> still reuses the first stdio connection!
+                b3={{ai:ask -q --resume 'third question'}}
+
+                conns={{ai:transport-connections}}
+                evs={{ai:transport-events}}
+                cc={{:count $conns}}
+                ec={{:count $evs}}
+                ifs='' {{ badge=`{{ai:inbox-badge}} }}
+                ai:transport-close --all
+
+                :to json {{{{
+                    codex_stdio_proto: **{{:get protocol $cfg_codex_stdio}},
+                    codex_acp_proto: **{{:get protocol $cfg_codex_acp}},
+                    claude_stdio_proto: **{{:get protocol $cfg_claude_stdio}},
+                    proto_ov: **{{:get protocol $cfg_proto_ov}},
+                    proto_ov_src: **{{:get {{{{provenance, protocol}}}} $cfg_proto_ov}},
+                    b1_summary: **{{:get summary $b1}},
+                    b2_summary: **{{:get summary $b2}},
+                    b3_summary: **{{:get summary $b3}},
+                    b1_sess: **{{:get {{{{session, id}}}} $b1}},
+                    b2_sess: **{{:get {{{{session, id}}}} $b2}},
+                    b_unix_summary: **{{:get summary $b_unix}},
+                    b_unix2_summary: **{{:get summary $b_unix2}},
+                    b_unix_sess: **{{:get {{{{session, id}}}} $b_unix}},
+                    conn_count: $cc,
+                    event_count: $ec,
+                    badge: $badge,
+                }}}}
+                """,
+                cwd=work,
+                env=env,
+            )
+            assert res.returncode == 0, f"transport_runtime failed: {res.stderr}\nstdout: {res.stdout}"
+            out = json.loads(res.stdout)
+            assert out["codex_stdio_proto"] == "codex-app-server", out
+            assert out["codex_acp_proto"] == "acp", out
+            assert out["claude_stdio_proto"] == "claude-stream-json", out
+            assert out["proto_ov"] == "acp" and out["proto_ov_src"] == "session", out
+
+            # Exactly 1 stdio boot across all 3 turns (even with unix profile interleaved!)
+            boots = [ln for ln in boot_log.read_text().splitlines() if ln.strip()]
+            assert len(boots) == 1, f"expected 1 stdio coprocess boot across 3 turns, got {boots}"
+            assert "denied=True" in out["b1_summary"], out
+            assert out["b1_sess"] == out["b2_sess"] and out["b1_sess"].startswith("warm-sess-"), out
+
+            # Exactly 1 unix socket connection across both unix turns
+            assert unix_conn_count["n"] == 1, f"expected 1 unix connection, got {unix_conn_count}"
+            assert "conn=1" in out["b_unix_summary"] and "conn=1" in out["b_unix2_summary"], out
+            assert out["b_unix_sess"] == "unix-sess-1", out
+
+            # Both keyed connections coexisted cleanly, and unsolicited notifications delivered exactly once
+            assert out["conn_count"] == 2, out
+            assert out["event_count"] == 3, out
+            assert out["badge"] == "ai: 2", out
+
+            # 5. Fail-closed checks: unreachable external unix socket & --no-tools on adapter without support
+            res_missing = run_rcrs(
+                shell_bin,
+                f"""
+                . $RCRS_AI_ROOT^'/ai.rc'
+                fn noop_turn {{ yield {{{{}}}} }}
+                nt={{:ref noop_turn}}
+                ai:register-protocol 'mock-proto' {{{{send_turn: $nt}}}}
+                ai:ask --provider custom --transport unix --protocol mock-proto --socket '{tmp}/missing.sock' 'hi'
+                """,
+                cwd=work,
+                env=env,
+            )
+            assert res_missing.returncode != 0 and "transport connect failed" in res_missing.stderr, res_missing.stderr
+
+            res_nt = run_rcrs(
+                shell_bin,
+                f"""
+                . $RCRS_AI_ROOT^'/ai.rc'
+                fn noop_turn {{ yield {{{{}}}} }}
+                nt={{:ref noop_turn}}
+                ai:register-protocol 'mock-proto' {{{{send_turn: $nt}}}}
+                ai:ask --provider custom --transport stdio --protocol mock-proto --no-tools 'hi'
+                """,
+                cwd=work,
+                env=env,
+            )
+            assert res_nt.returncode != 0 and "--no-tools" in res_nt.stderr, res_nt.stderr
+        finally:
+            stop_unix.set()
+            srv_sock.close()
+            t_unix.join(timeout=2.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default=str(REPO_ROOT / "target/debug/rcrs"))
@@ -943,6 +1269,7 @@ def main() -> int:
         ("endpoints", suite_endpoints),
         ("ask", suite_ask),
         ("producers", suite_producers),
+        ("transport_runtime", suite_transport_runtime),
     ]
     failed = 0
     for name, fn in suites:

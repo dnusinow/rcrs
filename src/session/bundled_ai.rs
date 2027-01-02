@@ -14,16 +14,16 @@ const MODULES: &[(&str, &str)] = &[
         "endpoints.rc",
         include_str!("../../examples/ai/endpoints.rc"),
     ),
+    (
+        "transport.rc",
+        include_str!("../../examples/ai/transport.rc"),
+    ),
     ("ask.rc", include_str!("../../examples/ai/ask.rc")),
     (
         "producers.rc",
         include_str!("../../examples/ai/producers.rc"),
     ),
     ("panel.rc", include_str!("../../examples/ai/panel.rc")),
-    (
-        "transport.rc",
-        include_str!("../../examples/ai/transport.rc"),
-    ),
 ];
 
 const ASSETS: &[(&str, &str)] = &[

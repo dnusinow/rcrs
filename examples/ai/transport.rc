@@ -1,19 +1,25 @@
-# Prompt-theme inbox badge, live `editor watch` inbox listener, and optional
-# ACP / Unix-socket JSON-RPC transport prototype over `editor watch`.
+# Prompt-theme inbox badge, live `editor watch` inbox listener, hardened
+# persistent transport bridge/pool, and pluggable protocol adapter contract.
 # Pure Ring 2 module built strictly on timeless Ring 1 primitives (`editor watch`, `editor redraw`).
 
 namespace ai {
     if (~ $#_inbox_count_cached 0) {
         _inbox_count_cached=''
     }
+    if (~ $#_protocols 0) {
+        _protocols={{:}}
+    }
+    if (~ $#_transport_conns 0) {
+        _transport_conns={{:}}
+    }
+    if (~ $#_transport_default_key 0) {
+        _transport_default_key=''
+    }
     if (~ $#_transport_fd 0) {
         _transport_fd=''
     }
-    if (~ $#_transport_dir 0) {
-        _transport_dir=''
-    }
-    if (~ $#_transport_pid 0) {
-        _transport_pid=''
+    if (~ $#_transport_seq 0) {
+        _transport_seq=0
     }
     if (~ $#_transport_req_id 0) {
         _transport_req_id=0
@@ -39,12 +45,58 @@ namespace ai {
         }
     }
 
-    # Callback invoked by `editor watch add FD ai:_on_inbox_event`.
-    # Reads one newline-delimited payload (either a bare count integer or a JSON
-    # notification object `{count: N}` / ACP `session/request_permission` / `session/update`),
-    # updates `ai:_inbox_count_cached` and `ai:_transport_events`, and calls `editor redraw`.
+    fn _transport_handle_doc {
+        _doc=$1 _method='' _params=() _card=() _bundle=() {
+            if (! ~ **{':dict?' $_doc} true) {
+                return 1
+            }
+            _transport_events={:conj $_doc $_transport_events}
+            if (~ **{':has?' count $_doc} true) {
+                _inbox_count_cached={:to-string **{:get count 0 $_doc}}
+                if (whatis editor >/dev/null >[2]/dev/null) {
+                    editor redraw >[2]/dev/null
+                }
+                return 0
+            }
+            _method={:get method '' $_doc}
+            if (~ $_method 'session/request_permission') {
+                _params={:get params {{:}} $_doc}
+                _card={{
+                    id: **{:to-string **{:get id 'perm' $_doc}},
+                    label: **{:get title 'Permission request' $_params},
+                    detail: **{:get detail '' $_params},
+                    decision: {{
+                        prompt: **{:get prompt **{:get title 'Approve permission request?' $_params} $_params},
+                        risk: **{:get risk 'medium' $_params},
+                        state: 'pending',
+                    }},
+                }}
+                _one={:to-integer 1}
+                _bundle={{
+                    schema_version: $_one,
+                    title: 'Agent permission request',
+                    summary: **{:get title 'Pending approval from connected agent transport' $_params},
+                    kind: 'decisions',
+                    cwd: $PWD,
+                    items: {{$_card}},
+                }}
+                save 'transport-'^**{:to-string **{:get id $pid $_doc}} $_bundle >[2]/dev/null
+                _inbox_count_cached=`{inbox --count >[2]/dev/null}
+                if (whatis editor >/dev/null >[2]/dev/null) {
+                    editor redraw >[2]/dev/null
+                }
+                return 0
+            }
+            if (whatis editor >/dev/null >[2]/dev/null) {
+                editor redraw >[2]/dev/null
+            }
+            return 0
+        }
+    }
+
+    # Callback invoked by `editor watch add FD ai:_on_inbox_event` (standalone FD watcher).
     fn _on_inbox_event {
-        _fd=$1 _ev=$2 _line='' _doc=() _method='' _params=() _card=() _bundle=() _n='' {
+        _fd=$1 _ev=$2 _line='' _doc=() _n='' {
             if (~ $_ev 'eof') {
                 if (~ $_fd $_transport_fd) {
                     _transport_fd=''
@@ -62,40 +114,7 @@ namespace ai {
                 return 0
             }
             if (_doc={printf '%s\n' $_line | :read json - >[2]/dev/null}) {
-                if (~ **{':dict?' $_doc} true) {
-                    _transport_events={:conj $_doc $_transport_events}
-                    if (~ **{':has?' count $_doc} true) {
-                        _inbox_count_cached={:to-string **{:get count 0 $_doc}}
-                        editor redraw >[2]/dev/null
-                        return 0
-                    }
-                    _method={:get method '' $_doc}
-                    if (~ $_method 'session/request_permission') {
-                        _params={:get params {{:}} $_doc}
-                        _card={{
-                            id: **{:to-string **{:get id 'perm' $_doc}},
-                            label: **{:get title 'Permission request' $_params},
-                            detail: **{:get detail '' $_params},
-                            decision: {{
-                                prompt: **{:get prompt **{:get title 'Approve permission request?' $_params} $_params},
-                                risk: **{:get risk 'medium' $_params},
-                                state: 'pending',
-                            }},
-                        }}
-                        _bundle={{
-                            schema_version: 1,
-                            title: 'Agent permission request',
-                            summary: **{:get title 'Pending approval from connected agent transport' $_params},
-                            kind: 'decisions',
-                            cwd: $PWD,
-                            items: {{$_card}},
-                        }}
-                        save 'transport-'^**{:to-string **{:get id $pid $_doc}} $_bundle >[2]/dev/null
-                        _inbox_count_cached=`{inbox --count >[2]/dev/null}
-                        editor redraw >[2]/dev/null
-                        return 0
-                    }
-                    editor redraw >[2]/dev/null
+                if (_transport_handle_doc $_doc) {
                     return 0
                 }
             }
@@ -103,7 +122,50 @@ namespace ai {
             _n={printf '%s' $_line | tr -d ' \t\r\n'}
             if (! ~ $_n '') {
                 _inbox_count_cached=$_n
-                editor redraw >[2]/dev/null
+                if (whatis editor >/dev/null >[2]/dev/null) {
+                    editor redraw >[2]/dev/null
+                }
+            }
+            return 0
+        }
+    }
+
+    # Callback invoked by `editor watch add FD ai:_on_transport_event KEY`.
+    fn _on_transport_event {
+        _key=$1 _fd=$2 _ev=$3 _line='' _doc=() _conn=() _tdir='' {
+            if (~ $_ev 'eof') {
+                eval 'exec <['^$_fd^'=]' >[2]/dev/null
+                if (~ **{':has?' $_key $_transport_conns} true) {
+                    _conn={:get $_key $_transport_conns}
+                    _tdir={:get dir '' $_conn}
+                    _transport_conns={:dissoc $_key $_transport_conns}
+                    if (! ~ $_tdir '') {
+                        rm -rf -- $_tdir >[2]/dev/null
+                    }
+                }
+                if (~ $_key $_transport_default_key) {
+                    _transport_default_key=''
+                }
+                if (~ $_fd $_transport_fd) {
+                    _transport_fd=''
+                }
+                if (whatis editor >/dev/null >[2]/dev/null) {
+                    editor redraw >[2]/dev/null
+                }
+                return 0
+            }
+            if (! ifs='' {
+                _line=`{
+                    eval 'head -n 1 <[0='^$_fd^']'
+                }
+            }) {
+                return 0
+            }
+            if (~ $_line '') {
+                return 0
+            }
+            if (_doc={printf '%s\n' $_line | :read json - >[2]/dev/null}) {
+                _transport_handle_doc $_doc
             }
             return 0
         }
@@ -117,147 +179,1388 @@ namespace ai {
         editor watch add $1 'ai:_on_inbox_event'
     }
 
-    # Optional ACP / Unix-socket JSON-RPC 2.0 prototype over `editor watch`.
-    # Spawns an external python3 line bridge connected via FIFOs on FD 8 (read)
-    # and registers FD 8 with `editor watch add` so incoming JSON-RPC notifications
-    # update `ai:_transport_events` and `ai:inbox-badge` asynchronously without threads.
-    fn transport-connect {
-        _mode='' _target='' _cmd=() _dir='' _tdir='' _in_fifo='' _out_fifo='' _bridge='' _py='' {
-            if (~ $#* 2 && ~ $1 '--socket') {
-                _mode='unix'
-                _target=$2
-            } else if (~ $1 '--cmd' && ! ~ $#* 1) {
-                _mode='stdio'
-                shift
-                _cmd=($*)
-            } else {
-                echo 'usage: ai:transport-connect --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+    # Register a named wire-protocol adapter for persistent transports.
+    # ADAPTER dict: {send_turn: FN, connect?: FN, ensure_session?: FN, default_cmd?: FN, close?: FN, supports_no_tools?: 'yes'|'no'}
+    fn register-protocol {
+        if (! ~ $#* 2) {
+            echo 'usage: ai:register-protocol NAME ADAPTER_DICT' >[1=2]
+            return 1
+        }
+        _name=$1 _spec=$2 _k='' _v=() {
+            if (! ~ **{':string?' $_name} true || ~ $_name '' || ~ $_name -*) {
+                echo 'ai: protocol name must be a non-empty string not starting with "-"' >[1=2]
                 return 1
             }
-
-            if (! ~ $_transport_fd '') {
-                transport-close >[2]/dev/null
+            if (! ~ **{':dict?' $_spec} true) {
+                echo 'ai: protocol adapter must be a dictionary' >[1=2]
+                return 1
             }
+            if (! ~ **{':has?' send_turn $_spec} true) {
+                echo 'ai: protocol adapter "'^$_name^'" requires callable "send_turn"' >[1=2]
+                return 1
+            }
+            _v={:get send_turn $_spec}
+            if (! ~ **{':function?' $_v} true) {
+                echo 'ai: protocol adapter "'^$_name^'" requires callable "send_turn"' >[1=2]
+                return 1
+            }
+            for (_k in connect ensure_session default_cmd close) {
+                if (~ **{':has?' $_k $_spec} true) {
+                    _v={:get $_k $_spec}
+                    if (! ~ **{':function?' $_v} true) {
+                        echo 'ai: protocol adapter "'^$_name^'" field "'^$_k^'" must be a callable function' >[1=2]
+                        return 1
+                    }
+                }
+            }
+            _protocols={:assoc $_name $_spec $_protocols}
+            return 0
+        }
+    }
 
+    fn protocols {
+        :keys $_protocols
+    }
+
+    fn _transport_write_bridge {
+        _path=$1 {
+            cat <<'EOF' > $_path
+from __future__ import annotations
+import errno
+import fcntl
+import json
+import os
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+
+def write_all_nonblock(fd: int, data: bytes, timeout: float = 10.0) -> None:
+    view = memoryview(data)
+    written = 0
+    deadline = time.monotonic() + timeout
+    while written < len(data):
+        try:
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise BrokenPipeError("short write to upstream")
+            written += n
+        except BlockingIOError:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError("timed out writing to upstream")
+            _, writable, _ = select.select([], [fd], [], min(0.1, rem))
+            if not writable:
+                continue
+
+
+def owner_alive(owner_pid: int) -> bool:
+    if owner_pid <= 0:
+        return True
+    try:
+        os.kill(owner_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def write_status(status_file: str, text: str) -> None:
+    tmp = f"{status_file}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, status_file)
+
+
+def send_ctrl_reply(res_fd: int, cid: str, obj: dict) -> None:
+    out = dict(obj)
+    if cid:
+        out["cid"] = cid
+    payload = (json.dumps(out, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        write_all_nonblock(res_fd, payload, timeout=5.0)
+    except Exception:
+        pass
+
+
+def run_serve(argv: list[str]) -> int:
+    mode = ""
+    ctrl_dir = ""
+    status_file = ""
+    notify_fifo = ""
+    owner_pid = 0
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            i += 1
+            break
+        if arg == "--mode":
+            mode = argv[i + 1]
+            i += 2
+        elif arg == "--ctrl-dir":
+            ctrl_dir = argv[i + 1]
+            i += 2
+        elif arg == "--status":
+            status_file = argv[i + 1]
+            i += 2
+        elif arg == "--notify-fifo":
+            notify_fifo = argv[i + 1]
+            i += 2
+        elif arg == "--owner-pid":
+            owner_pid = int(argv[i + 1])
+            i += 2
+        else:
+            break
+    target = argv[i:]
+    if mode not in ("unix", "stdio") or not ctrl_dir or not status_file or not target:
+        if status_file:
+            write_status(status_file, "error: invalid bridge arguments\n")
+        return 2
+
+    req_fifo = os.path.join(ctrl_dir, "ctrl.req.fifo")
+    res_fifo = os.path.join(ctrl_dir, "ctrl.res.fifo")
+    lock_file = os.path.join(ctrl_dir, "ctrl.lock")
+
+    sock = None
+    proc = None
+    ctrl_req_fd = None
+    ctrl_res_fd = None
+    notify_fd = None
+
+    try:
+        if mode == "unix":
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.connect(target[0])
+            sock.setblocking(False)
+            r_fd = sock.fileno()
+            w_fd = r_fd
+        else:
+            proc = subprocess.Popen(
+                target,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            assert proc.stdin is not None and proc.stdout is not None
+            os.set_blocking(proc.stdout.fileno(), False)
+            os.set_blocking(proc.stdin.fileno(), False)
+            r_fd = proc.stdout.fileno()
+            w_fd = proc.stdin.fileno()
+
+        for p in (req_fifo, res_fifo):
+            if os.path.exists(p):
+                os.unlink(p)
+            os.mkfifo(p, 0o600)
+        with open(lock_file, "w", encoding="utf-8") as fh:
+            fh.write("")
+        os.chmod(lock_file, 0o600)
+
+        ctrl_req_fd = os.open(req_fifo, os.O_RDWR | os.O_NONBLOCK)
+        ctrl_res_fd = os.open(res_fifo, os.O_RDWR | os.O_NONBLOCK)
+    except Exception as exc:
+        write_status(status_file, f"error: {exc}\n")
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+        if sock is not None:
+            sock.close()
+        if ctrl_req_fd is not None:
+            os.close(ctrl_req_fd)
+        if ctrl_res_fd is not None:
+            os.close(ctrl_res_fd)
+        return 1
+
+    write_status(status_file, "ok\n")
+
+    if notify_fifo:
+        def _alarm_handler(_signum, _frame):
+            raise TimeoutError("timed out attaching notify FIFO")
+
+        old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+        signal.alarm(5)
+        try:
+            notify_fd = os.open(notify_fifo, os.O_WRONLY)
+            os.set_blocking(notify_fd, False)
+        except Exception:
+            notify_fd = None
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)
+
+    buffered_events: list[dict] = []
+    upstream_buf = bytearray()
+    ctrl_buf = bytearray()
+    pending_reqs: list[dict] = []
+    active_op: dict | None = None
+    running = True
+
+    def emit_notify(msg: dict) -> None:
+        if notify_fd is not None:
+            line = (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
+            try:
+                write_all_nonblock(notify_fd, line, timeout=2.0)
+                return
+            except Exception:
+                pass
+        buffered_events.append(msg)
+        if len(buffered_events) > 256:
+            del buffered_events[:-256]
+
+    def try_auto_reply(msg: dict, rules: list[dict]) -> bool:
+        if not rules or "id" not in msg or "method" not in msg:
+            return False
+        method = msg.get("method")
+        for rule in rules:
+            rm = rule.get("method")
+            if rm == method or rm == "*":
+                reply: dict = {"jsonrpc": "2.0", "id": msg["id"]}
+                if "error" in rule and rule["error"] is not None:
+                    reply["error"] = rule["error"]
+                else:
+                    reply["result"] = rule.get("result", {})
+                write_all_nonblock(
+                    w_fd, (json.dumps(reply, separators=(",", ":")) + "\n").encode("utf-8")
+                )
+                if rule.get("notify"):
+                    emit_notify(msg)
+                return True
+        return False
+
+    def handle_upstream_msg(msg: dict) -> None:
+        nonlocal active_op
+        if active_op is None:
+            emit_notify(msg)
+            return
+
+        if try_auto_reply(msg, active_op.get("auto_reply", [])):
+            if active_op.get("record_auto_replied"):
+                active_op["notifications"].append(msg)
+            return
+
+        op = active_op["op"]
+        expect_id = active_op.get("expect_id")
+        is_id_resp = (
+            expect_id is not None
+            and "id" in msg
+            and "method" not in msg
+            and str(msg["id"]) == str(expect_id)
+        )
+
+        if op == "rpc":
+            if is_id_resp:
+                send_ctrl_reply(
+                    ctrl_res_fd,
+                    active_op["cid"],
+                    {
+                        "ok": True,
+                        "response": msg,
+                        "notifications": active_op["notifications"],
+                    },
+                )
+                active_op = None
+            else:
+                active_op["notifications"].append(msg)
+                if notify_fd is not None:
+                    emit_notify(msg)
+            return
+
+        if op == "stream":
+            if is_id_resp:
+                active_op["id_response"] = msg
+                if active_op.get("stop_on_id_response") or ("error" in msg and msg["error"] is not None):
+                    send_ctrl_reply(
+                        ctrl_res_fd,
+                        active_op["cid"],
+                        {
+                            "ok": True,
+                            "response": msg,
+                            "stop_event": None,
+                            "events": active_op["events"],
+                            "notifications": active_op["notifications"],
+                        },
+                    )
+                    active_op = None
+                return
+
+            stop_methods = active_op.get("stop_methods", [])
+            stop_types = active_op.get("stop_types", [])
+            m_method = msg.get("method")
+            m_type = msg.get("type")
+            if (m_method is not None and m_method in stop_methods) or (
+                m_type is not None and m_type in stop_types
+            ):
+                send_ctrl_reply(
+                    ctrl_res_fd,
+                    active_op["cid"],
+                    {
+                        "ok": True,
+                        "response": active_op.get("id_response"),
+                        "stop_event": msg,
+                        "events": active_op["events"],
+                        "notifications": active_op["notifications"],
+                    },
+                )
+                active_op = None
+                return
+
+            notify_methods = active_op.get("notify_methods", [])
+            if m_method is not None and m_method in notify_methods:
+                active_op["notifications"].append(msg)
+                if notify_fd is not None:
+                    emit_notify(msg)
+            else:
+                active_op["events"].append(msg)
+
+    def dispatch_ctrl_req(req: dict) -> None:
+        nonlocal active_op, running
+        cid = str(req.get("cid", ""))
+        op = req.get("op")
+        if op == "ping":
+            send_ctrl_reply(
+                ctrl_res_fd,
+                cid,
+                {
+                    "ok": True,
+                    "alive": True,
+                    "mode": mode,
+                    "pid": os.getpid(),
+                    "buffered_events": len(buffered_events),
+                },
+            )
+        elif op == "events":
+            drain = bool(req.get("drain", True))
+            evs = list(buffered_events)
+            if drain:
+                buffered_events.clear()
+            send_ctrl_reply(ctrl_res_fd, cid, {"ok": True, "events": evs})
+        elif op == "close":
+            send_ctrl_reply(ctrl_res_fd, cid, {"ok": True})
+            running = False
+        elif op == "send":
+            try:
+                if "raw" in req:
+                    payload = str(req["raw"]).encode("utf-8")
+                    if not payload.endswith(b"\n"):
+                        payload += b"\n"
+                else:
+                    payload = (
+                        json.dumps(req.get("message", {}), separators=(",", ":")) + "\n"
+                    ).encode("utf-8")
+                write_all_nonblock(w_fd, payload)
+                send_ctrl_reply(ctrl_res_fd, cid, {"ok": True})
+            except Exception as exc:
+                send_ctrl_reply(ctrl_res_fd, cid, {"ok": False, "error": str(exc)})
+        elif op in ("rpc", "stream"):
+            try:
+                if "message" in req and req["message"] is not None:
+                    payload = (
+                        json.dumps(req["message"], separators=(",", ":")) + "\n"
+                    ).encode("utf-8")
+                    write_all_nonblock(w_fd, payload)
+                op_timeout = float(req.get("timeout", 120.0))
+                active_op = {
+                    "op": op,
+                    "cid": cid,
+                    "expect_id": req.get("expect_id"),
+                    "stop_on_id_response": bool(req.get("stop_on_id_response", op == "rpc")),
+                    "stop_methods": list(req.get("stop_methods", [])),
+                    "stop_types": list(req.get("stop_types", [])),
+                    "notify_methods": list(req.get("notify_methods", ["session/request_permission"])),
+                    "auto_reply": list(req.get("auto_reply", [])),
+                    "record_auto_replied": bool(req.get("record_auto_replied", False)),
+                    "events": [],
+                    "notifications": [],
+                    "id_response": None,
+                    "deadline": time.monotonic() + op_timeout,
+                }
+            except Exception as exc:
+                send_ctrl_reply(ctrl_res_fd, cid, {"ok": False, "error": str(exc)})
+        else:
+            send_ctrl_reply(ctrl_res_fd, cid, {"ok": False, "error": f"unknown control op: {op}"})
+
+    try:
+        while running:
+            if not owner_alive(owner_pid):
+                break
+            if active_op is None and pending_reqs:
+                dispatch_ctrl_req(pending_reqs.pop(0))
+                if not running:
+                    break
+            if proc is not None and proc.poll() is not None and not upstream_buf:
+                try:
+                    rem = os.read(r_fd, 65536)
+                    if rem:
+                        upstream_buf.extend(rem)
+                except OSError:
+                    pass
+                if not upstream_buf:
+                    if active_op is not None:
+                        send_ctrl_reply(
+                            ctrl_res_fd,
+                            active_op["cid"],
+                            {"ok": False, "error": "upstream coprocess exited unexpectedly"},
+                        )
+                        active_op = None
+                    break
+
+            timeout = 0.2
+            if active_op is not None:
+                rem = active_op["deadline"] - time.monotonic()
+                if rem <= 0:
+                    send_ctrl_reply(
+                        ctrl_res_fd,
+                        active_op["cid"],
+                        {"ok": False, "error": "transport request timed out"},
+                    )
+                    active_op = None
+                    continue
+                timeout = min(timeout, max(0.01, rem))
+
+            watch_list = [r_fd]
+            if active_op is None:
+                watch_list.append(ctrl_req_fd)
+            readable, _, _ = select.select(watch_list, [], [], timeout)
+
+            if r_fd in readable:
+                try:
+                    chunk = os.read(r_fd, 65536)
+                except BlockingIOError:
+                    chunk = None
+                except OSError:
+                    chunk = b""
+
+                if chunk == b"":
+                    if active_op is not None:
+                        send_ctrl_reply(
+                            ctrl_res_fd,
+                            active_op["cid"],
+                            {"ok": False, "error": "upstream transport closed"},
+                        )
+                        active_op = None
+                    break
+                if chunk:
+                    upstream_buf.extend(chunk)
+                    while True:
+                        nl = upstream_buf.find(b"\n")
+                        if nl < 0:
+                            break
+                        raw_line = bytes(upstream_buf[:nl]).strip()
+                        del upstream_buf[: nl + 1]
+                        if not raw_line:
+                            continue
+                        try:
+                            msg = json.loads(raw_line.decode("utf-8"))
+                            if not isinstance(msg, dict):
+                                msg = {"_value": msg}
+                        except Exception:
+                            msg = {"_raw": raw_line.decode("utf-8", errors="replace")}
+                        handle_upstream_msg(msg)
+
+            if active_op is None and ctrl_req_fd in readable:
+                try:
+                    chunk = os.read(ctrl_req_fd, 65536)
+                except BlockingIOError:
+                    chunk = b""
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    ctrl_buf.extend(chunk)
+                    while True:
+                        nl = ctrl_buf.find(b"\n")
+                        if nl < 0:
+                            break
+                        raw_line = bytes(ctrl_buf[:nl]).strip()
+                        del ctrl_buf[: nl + 1]
+                        if not raw_line:
+                            continue
+                        try:
+                            req = json.loads(raw_line.decode("utf-8"))
+                        except Exception:
+                            continue
+                        if isinstance(req, dict):
+                            pending_reqs.append(req)
+    finally:
+        if active_op is not None:
+            send_ctrl_reply(ctrl_res_fd, active_op["cid"], {"ok": False, "error": "bridge shutting down"})
+        if notify_fd is not None:
+            try:
+                os.close(notify_fd)
+            except OSError:
+                pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if ctrl_req_fd is not None:
+            try:
+                os.close(ctrl_req_fd)
+            except OSError:
+                pass
+        if ctrl_res_fd is not None:
+            try:
+                os.close(ctrl_res_fd)
+            except OSError:
+                pass
+    return 0
+
+
+def run_client(argv: list[str]) -> int:
+    ctrl_dir = ""
+    timeout = 130.0
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--ctrl-dir":
+            ctrl_dir = argv[i + 1]
+            i += 2
+        elif arg == "--timeout":
+            timeout = float(argv[i + 1])
+            i += 2
+        else:
+            i += 1
+    if not ctrl_dir:
+        sys.stderr.write("bridge client: missing --ctrl-dir\n")
+        return 2
+    req_fifo = os.path.join(ctrl_dir, "ctrl.req.fifo")
+    res_fifo = os.path.join(ctrl_dir, "ctrl.res.fifo")
+    lock_file = os.path.join(ctrl_dir, "ctrl.lock")
+    raw_in = sys.stdin.buffer.read().strip()
+    if not raw_in:
+        sys.stderr.write("bridge client: empty stdin request\n")
+        return 2
+    try:
+        req = json.loads(raw_in.decode("utf-8"))
+    except Exception as exc:
+        sys.stderr.write(f"bridge client: invalid JSON request: {exc}\n")
+        return 2
+    cid = f"{os.getpid()}-{time.monotonic_ns()}"
+    req["cid"] = cid
+    payload = (json.dumps(req, separators=(",", ":")) + "\n").encode("utf-8")
+
+    lock_fh = open(lock_file, "r+", encoding="utf-8")
+    res_fd = None
+    req_fd = None
+    try:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        res_fd = os.open(res_fifo, os.O_RDONLY | os.O_NONBLOCK)
+        # Drain any stale response left behind by a previously timed-out client.
+        while True:
+            try:
+                stale = os.read(res_fd, 65536)
+                if not stale:
+                    break
+            except BlockingIOError:
+                break
+
+        req_fd = os.open(req_fifo, os.O_WRONLY | os.O_NONBLOCK)
+        write_all_nonblock(req_fd, payload, timeout=min(10.0, timeout))
+        os.close(req_fd)
+        req_fd = None
+
+        deadline = time.monotonic() + timeout
+        buf = bytearray()
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                sys.stderr.write("bridge client: timed out waiting for bridge response\n")
+                return 1
+            readable, _, _ = select.select([res_fd], [], [], min(0.25, rem))
+            if not readable:
+                continue
+            try:
+                chunk = os.read(res_fd, 65536)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                sys.stderr.write("bridge client: bridge closed response channel\n")
+                return 1
+            buf.extend(chunk)
+            while True:
+                nl = buf.find(b"\n")
+                if nl < 0:
+                    break
+                line = bytes(buf[:nl]).strip()
+                del buf[: nl + 1]
+                if not line:
+                    continue
+                try:
+                    doc = json.loads(line.decode("utf-8"))
+                except Exception:
+                    continue
+                if isinstance(doc, dict) and str(doc.get("cid", "")) == cid:
+                    doc.pop("cid", None)
+                    sys.stdout.write(json.dumps(doc, separators=(",", ":")) + "\n")
+                    sys.stdout.flush()
+                    return 0
+    except Exception as exc:
+        sys.stderr.write(f"bridge client: {exc}\n")
+        return 1
+    finally:
+        if req_fd is not None:
+            try:
+                os.close(req_fd)
+            except OSError:
+                pass
+        if res_fd is not None:
+            try:
+                os.close(res_fd)
+            except OSError:
+                pass
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+        lock_fh.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(2)
+    cmd = sys.argv[1]
+    if cmd == "serve":
+        sys.exit(run_serve(sys.argv[2:]))
+    if cmd == "client":
+        sys.exit(run_client(sys.argv[2:]))
+    sys.exit(2)
+EOF
+        }
+    }
+
+    fn _transport_alloc_fd {
+        _used={{}} _k='' _c=() _cfd='' _w=() _wi=() _cand='' _taken=no {
+            for (_k in *{:keys $_transport_conns}) {
+                _c={:get $_k $_transport_conns}
+                _cfd={:get fd '' $_c}
+                if (! ~ $_cfd '') {
+                    _used={:conj $_cfd $_used}
+                }
+            }
+            if (whatis editor >/dev/null >[2]/dev/null) {
+                if (_w={editor watch list >[2]/dev/null}) {
+                    for (_wi in *{$_w}) {
+                        _cfd={:to-string **{:get fd '' $_wi}}
+                        if (! ~ $_cfd '') {
+                            _used={:conj $_cfd $_used}
+                        }
+                    }
+                }
+            }
+            for (_cand in 8 9 10 11 12 13 14 15) {
+                _taken=no
+                for (_cfd in *{$_used}) {
+                    if (~ $_cand $_cfd) {
+                        _taken=yes
+                        break
+                    }
+                }
+                if (~ $_taken no) {
+                    yield $_cand
+                }
+            }
+            echo 'ai: no free watch file descriptors available (8-15 in use)' >[1=2]
+            return 1
+        }
+    }
+
+    fn _transport_ctrl {
+        _conn=$1 _req=$2 _timeout='130' _py='' _bridge='' _ctrl_dir='' _resp=() {
+            if (~ $#* 3 && ! ~ $3 '') {
+                _timeout=$3
+            }
+            _py={:get py '' $_conn}
+            _bridge={:get bridge '' $_conn}
+            _ctrl_dir={:get dir '' $_conn}
+            if (~ $_py '' || ~ $_bridge '' || ~ $_ctrl_dir '') {
+                echo 'ai: invalid transport connection handle' >[1=2]
+                return 1
+            }
+            if (! _resp={:to json $_req | $_py $_bridge client --ctrl-dir $_ctrl_dir --timeout $_timeout | :read json -}) {
+                return 1
+            }
+            yield $_resp
+        }
+    }
+
+    fn _transport_wait_ready {
+        _status_file=$1 _err_file=$2 _line='' _py='' _err_txt='' {
+            _py={_find_in_path 'python3'} || return 1
+            ifs='' {
+                _line=`{
+                    $_py -c '
+import os, sys, time
+p = sys.argv[1]
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    if os.path.exists(p):
+        txt = open(p, "r", encoding="utf-8").read().strip()
+        if txt:
+            sys.stdout.write(txt)
+            sys.exit(0)
+    time.sleep(0.01)
+sys.stdout.write("error: timed out waiting for transport bridge startup")
+sys.exit(1)
+' $_status_file
+                }
+            }
+            if (~ $_line 'ok') {
+                return 0
+            }
+            if (! ~ $_err_file '' && test -s $_err_file) {
+                ifs='' { _err_txt=`{head -n 5 $_err_file} }
+                echo 'ai: transport connect failed: '^$_line^' ('^$_err_txt^')' >[1=2]
+            } else {
+                echo 'ai: transport connect failed: '^$_line >[1=2]
+            }
+            return 1
+        }
+    }
+
+    fn _transport_open {
+        # _transport_open KEY MODE PROTOCOL PROVIDER TARGET_VEC
+        _key=$1 _mode=$2 _proto=$3 _prov=$4 _target_vec=$5 _py='' _dir='' _tdir='' _bridge='' _ctrl='' _status_file='' _err_file='' _nf='' _has_editor=no _fd='' _argv=() _t=() _rc_nf='' _conn=() _target_label='' {
+            if (~ **{':has?' $_key $_transport_conns} true) {
+                transport-close $_key >[2]/dev/null
+            }
             _py={_find_in_path 'python3'} || {
-                echo 'ai:transport-connect requires python3 on PATH' >[1=2]
+                echo 'ai: persistent transport requires python3 on PATH' >[1=2]
                 return 1
             }
             _dir={store-dir} || return 1
-            _tdir=$_dir^'/transport-'^$pid
+            _transport_seq=`{expr $_transport_seq + 1}
+            _tdir=$_dir^'/transport-'^$pid^'-'^$_transport_seq
             rm -rf -- $_tdir >[2]/dev/null
             mkdir -p -m 700 -- $_tdir || return 1
-            _in_fifo=$_tdir^'/in.fifo'
-            _out_fifo=$_tdir^'/out.fifo'
-            mkfifo -m 600 -- $_in_fifo $_out_fifo || {
-                rm -rf -- $_tdir >[2]/dev/null
-                return 1
-            }
             _bridge=$_tdir^'/bridge.py'
-            cat <<'EOF' > $_bridge
-import os, select, socket, subprocess, sys
-
-mode, in_fifo, out_fifo = sys.argv[1], sys.argv[2], sys.argv[3]
-# Open output FIFO for writing first (matches shell opening it read-write).
-out_f = open(out_fifo, 'wb', buffering=0)
-in_fd = os.open(in_fifo, os.O_RDWR | os.O_NONBLOCK)
-
-if mode == 'unix':
-    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(sys.argv[4])
-    sock.setblocking(False)
-    r_fd = sock.fileno()
-    w_fd = r_fd
-    proc = None
-else:
-    proc = subprocess.Popen(sys.argv[4:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    os.set_blocking(proc.stdout.fileno(), False)
-    r_fd = proc.stdout.fileno()
-    w_fd = proc.stdin.fileno()
-
-try:
-    while True:
-        readable, _, _ = select.select([in_fd, r_fd], [], [], 0.25)
-        if in_fd in readable:
-            data = os.read(in_fd, 65536)
-            if not data:
-                break
-            os.write(w_fd, data)
-        if r_fd in readable:
-            chunk = os.read(r_fd, 65536)
-            if not chunk:
-                break
-            out_f.write(chunk)
-        if proc is not None and proc.poll() is not None:
-            break
-finally:
-    if proc is not None and proc.poll() is None:
-        proc.terminate()
-    out_f.close()
-    os.close(in_fd)
-EOF
-
-            # Open output FIFO read-write on FD 8 so open never blocks, then start bridge.
-            exec <>[8] $_out_fifo || {
+            _status_file=$_tdir^'/status.txt'
+            _err_file=$_tdir^'/bridge.err'
+            _transport_write_bridge $_bridge || {
                 rm -rf -- $_tdir >[2]/dev/null
                 return 1
             }
-            if (~ $_mode 'unix') {
-                $_py $_bridge unix $_in_fifo $_out_fifo $_target >/dev/null >[2]/dev/null &
-            } else {
-                $_py $_bridge stdio $_in_fifo $_out_fifo $_cmd >/dev/null >[2]/dev/null &
+
+            if (whatis editor >/dev/null >[2]/dev/null) {
+                _has_editor=yes
+                _nf=$_tdir^'/notify.fifo'
+                mkfifo -m 600 -- $_nf || {
+                    rm -rf -- $_tdir >[2]/dev/null
+                    return 1
+                }
+                _fd={_transport_alloc_fd} || {
+                    rm -rf -- $_tdir >[2]/dev/null
+                    return 1
+                }
             }
-            _transport_pid=$apid
-            _transport_dir=$_tdir
-            _transport_fd=8
-            _transport_events={{}}
-            editor watch add 8 'ai:_on_inbox_event' || {
-                transport-close >[2]/dev/null
+
+            _argv=($_bridge serve --mode $_mode --ctrl-dir $_tdir --status $_status_file --owner-pid $pid)
+            if (~ $_has_editor yes) {
+                _argv=($_argv --notify-fifo $_nf)
+            }
+            _argv=($_argv --)
+            for (_t in *{$_target_vec}) {
+                _argv=($_argv $_t)
+                if (~ $_target_label '') {
+                    _target_label=$_t
+                } else {
+                    _target_label=$_target_label^' '^$_t
+                }
+            }
+
+            $_py $_argv >/dev/null >[2]$_err_file &
+            _bpid=$apid
+
+            if (! _transport_wait_ready $_status_file $_err_file) {
+                kill $_bpid >[2]/dev/null
+                rm -rf -- $_tdir >[2]/dev/null
+                return 1
+            }
+
+            if (~ $_has_editor yes) {
+                _rc_nf=$_nf
+                if (! eval 'exec <['^$_fd^'] $_rc_nf') {
+                    kill $_bpid >[2]/dev/null
+                    rm -rf -- $_tdir >[2]/dev/null
+                    echo 'ai: failed to open transport watch descriptor '^$_fd >[1=2]
+                    return 1
+                }
+                if (! editor watch add $_fd 'ai:_on_transport_event' $_key) {
+                    eval 'exec <['^$_fd^'=]' >[2]/dev/null
+                    kill $_bpid >[2]/dev/null
+                    rm -rf -- $_tdir >[2]/dev/null
+                    return 1
+                }
+            }
+
+            _conn={{
+                key: $_key,
+                mode: $_mode,
+                protocol: $_proto,
+                provider: $_prov,
+                target: $_target_label,
+                dir: $_tdir,
+                py: $_py,
+                bridge: $_bridge,
+                notify_fifo: $_nf,
+                pid: $_bpid,
+                fd: $_fd,
+                initialized: 'no',
+                meta: {{:}},
+            }}
+            _transport_conns={:assoc $_key $_conn $_transport_conns}
+            yield $_conn
+        }
+    }
+
+    fn _transport_resolve_key {
+        _key='' {
+            if (~ $#* 1 && ! ~ $1 '') {
+                _key=$1
+            } else {
+                _key=$_transport_default_key
+            }
+            if (~ $_key '' || ! ~ **{':has?' $_key $_transport_conns} true) {
+                return 1
+            }
+            yield $_key
+        }
+    }
+
+    # Connect a persistent JSON-RPC/NDJSON transport (backwards-compatible with Phase 2 CLI).
+    # Usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]
+    fn transport-connect {
+        _key='default' _proto='acp' _prov='custom' _mode='' _target_vec={{}} _conn=() _a='' {
+            while (! ~ $#* 0) {
+                switch ($1) {
+                case '--key'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                        return 1
+                    }
+                    _key=$2
+                    shift 2
+                case '--protocol'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                        return 1
+                    }
+                    _proto=$2
+                    shift 2
+                case '--provider'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                        return 1
+                    }
+                    _prov=$2
+                    shift 2
+                case '--socket'
+                    if (! ~ $#* 2) {
+                        echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                        return 1
+                    }
+                    _mode='unix'
+                    _target_vec={{$2}}
+                    shift 2
+                case '--cmd'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                        return 1
+                    }
+                    _mode='stdio'
+                    shift
+                    for (_a in $*) {
+                        _target_vec={:conj $_a $_target_vec}
+                    }
+                    break
+                case *
+                    echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                    return 1
+                }
+            }
+            if (~ $_mode '' || ~ **{':empty?' $_target_vec} true) {
+                echo 'usage: ai:transport-connect [--key KEY] [--protocol PROTO] [--provider PROV] --socket PATH | --cmd PROGRAM [ARG ...]' >[1=2]
+                return 1
+            }
+
+            _conn={_transport_open $_key $_mode $_proto $_prov $_target_vec} || return 1
+            _transport_default_key=$_key
+            _transport_fd={:get fd '' $_conn}
+            return 0
+        }
+    }
+
+    fn transport-ping {
+        _key='' _conn=() _resp=() _ok=() _true=() {
+            _key={_transport_resolve_key $*} || return 1
+            _conn={:get $_key $_transport_conns}
+            _resp={_transport_ctrl $_conn {{op: 'ping'}} 5} || return 1
+            _ok={:get ok false $_resp}
+            _true={:to-boolean true}
+            if (~ **{':eq?' $_ok $_true} true) {
+                return 0
+            }
+            return 1
+        }
+    }
+
+    fn transport-send {
+        _key='' _method='' _params=() _conn=() _req=() _msg=() _resp=() _ok=() _rid=() _true=() {
+            if (~ $1 '--key' && ~ $#* 4) {
+                _key=$2
+                _method=$3
+                _params=$4
+            } else if (~ $#* 2) {
+                _method=$1
+                _params=$2
+            } else {
+                echo 'usage: ai:transport-send [--key KEY] METHOD PARAMS_DICT' >[1=2]
+                return 1
+            }
+            _key={_transport_resolve_key $_key} || {
+                echo 'ai:transport-send: no active transport (call ai:transport-connect first)' >[1=2]
+                return 1
+            }
+            _conn={:get $_key $_transport_conns}
+            _transport_req_id=`{expr $_transport_req_id + 1}
+            _rid={:to-integer $_transport_req_id}
+            _msg={{
+                jsonrpc: '2.0',
+                id: $_rid,
+                method: $_method,
+                params: $_params,
+            }}
+            _req={{op: 'send', message: $_msg}}
+            _resp={_transport_ctrl $_conn $_req 10} || return 1
+            _ok={:get ok false $_resp}
+            _true={:to-boolean true}
+            if (! ~ **{':eq?' $_ok $_true} true) {
+                echo 'ai:transport-send: '^**{:get error 'failed' $_resp} >[1=2]
                 return 1
             }
             return 0
         }
     }
 
-    fn transport-send {
-        if (! ~ $#* 2) {
-            echo 'usage: ai:transport-send METHOD PARAMS_DICT' >[1=2]
-            return 1
-        }
-        if (~ $_transport_dir '' || ~ $_transport_fd '') {
-            echo 'ai:transport-send: no active transport (call ai:transport-connect first)' >[1=2]
-            return 1
-        }
-        _method=$1 _params=$2 _req=() {
+    # Send a JSON-RPC 2.0 request and wait for the correlated response matching `id`.
+    # Usage: ai:transport-rpc [--key KEY] [--timeout SEC] [--auto-reply VEC] METHOD PARAMS_DICT
+    fn transport-rpc {
+        _key='' _timeout='120' _auto={{}} _method='' _params=() _conn=() _rid=() _tmo=() _msg=() _req=() _resp=() _ok=() _true=() _notifs=() _n=() _out=() {
+            while (! ~ $#* 0) {
+                switch ($1) {
+                case '--key'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-rpc [--key KEY] [--timeout SEC] [--auto-reply VEC] METHOD PARAMS_DICT' >[1=2]
+                        return 1
+                    }
+                    _key=$2
+                    shift 2
+                case '--timeout'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-rpc [--key KEY] [--timeout SEC] [--auto-reply VEC] METHOD PARAMS_DICT' >[1=2]
+                        return 1
+                    }
+                    _timeout=$2
+                    shift 2
+                case '--auto-reply'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-rpc [--key KEY] [--timeout SEC] [--auto-reply VEC] METHOD PARAMS_DICT' >[1=2]
+                        return 1
+                    }
+                    _auto=$2
+                    shift 2
+                case *
+                    break
+                }
+            }
+            if (! ~ $#* 2) {
+                echo 'usage: ai:transport-rpc [--key KEY] [--timeout SEC] [--auto-reply VEC] METHOD PARAMS_DICT' >[1=2]
+                return 1
+            }
+            _method=$1
+            _params=$2
+            _key={_transport_resolve_key $_key} || {
+                echo 'ai:transport-rpc: no active transport' >[1=2]
+                return 1
+            }
+            _conn={:get $_key $_transport_conns}
             _transport_req_id=`{expr $_transport_req_id + 1}
-            _req={{
+            _rid={:to-integer $_transport_req_id}
+            _tmo={:to-integer $_timeout}
+            _msg={{
                 jsonrpc: '2.0',
-                id: $_transport_req_id,
+                id: $_rid,
                 method: $_method,
                 params: $_params,
             }}
-            :to json $_req > $_transport_dir^'/in.fifo'
+            _req={{
+                op: 'rpc',
+                message: $_msg,
+                expect_id: $_rid,
+                timeout: $_tmo,
+                auto_reply: $_auto,
+            }}
+            _resp={_transport_ctrl $_conn $_req **{:to-string `{expr $_timeout + 10}}} || {
+                echo 'ai:transport-rpc: bridge communication failed' >[1=2]
+                return 1
+            }
+            _ok={:get ok false $_resp}
+            _true={:to-boolean true}
+            if (! ~ **{':eq?' $_ok $_true} true) {
+                echo 'ai:transport-rpc: '^**{:get error 'failed' $_resp} >[1=2]
+                return 1
+            }
+            if (~ **{:get fd '' $_conn} '' && ~ **{':has?' notifications $_resp} true) {
+                _notifs={:get notifications {{}} $_resp}
+                for (_n in *{$_notifs}) {
+                    _transport_handle_doc $_n >[2]/dev/null
+                }
+            }
+            _out={:get response $_resp}
+            yield $_out
+        }
+    }
+
+    # Send a JSON-RPC or NDJSON turn message and stream events until stop condition.
+    # Usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT
+    fn transport-stream {
+        _key='' _timeout='120' _spec=() _conn=() _tmo=() _req=() _resp=() _ok=() _true=() _notifs=() _n=() {
+            while (! ~ $#* 0) {
+                switch ($1) {
+                case '--key'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT' >[1=2]
+                        return 1
+                    }
+                    _key=$2
+                    shift 2
+                case '--timeout'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT' >[1=2]
+                        return 1
+                    }
+                    _timeout=$2
+                    shift 2
+                case *
+                    break
+                }
+            }
+            if (! ~ $#* 1 || ! ~ **{':dict?' $1} true) {
+                echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT' >[1=2]
+                return 1
+            }
+            _spec=$1
+            _key={_transport_resolve_key $_key} || {
+                echo 'ai:transport-stream: no active transport' >[1=2]
+                return 1
+            }
+            _conn={:get $_key $_transport_conns}
+            _req={:assoc op 'stream' $_spec}
+            if (! ~ **{':has?' timeout $_req} true) {
+                _tmo={:to-integer $_timeout}
+                _req={:assoc timeout $_tmo $_req}
+            }
+            _resp={_transport_ctrl $_conn $_req **{:to-string `{expr $_timeout + 10}}} || {
+                echo 'ai:transport-stream: bridge communication failed' >[1=2]
+                return 1
+            }
+            _ok={:get ok false $_resp}
+            _true={:to-boolean true}
+            if (! ~ **{':eq?' $_ok $_true} true) {
+                echo 'ai:transport-stream: '^**{:get error 'failed' $_resp} >[1=2]
+                return 1
+            }
+            if (~ **{:get fd '' $_conn} '' && ~ **{':has?' notifications $_resp} true) {
+                _notifs={:get notifications {{}} $_resp}
+                for (_n in *{$_notifs}) {
+                    _transport_handle_doc $_n >[2]/dev/null
+                }
+            }
+            yield $_resp
         }
     }
 
     fn transport-events {
-        yield $_transport_events
+        _k='' _conn=() _resp=() _evs=() _e=() _true=() _evreq=() {
+            _true={:to-boolean true}
+            _evreq={{op: 'events', drain: $_true}}
+            # In batch mode (no editor watch FD), drain buffered notifications from active bridges.
+            for (_k in *{:keys $_transport_conns}) {
+                _conn={:get $_k $_transport_conns}
+                if (~ **{:get fd '' $_conn} '') {
+                    if (_resp={_transport_ctrl $_conn $_evreq 5 >[2]/dev/null}) {
+                        _evs={:get events {{}} $_resp}
+                        for (_e in *{$_evs}) {
+                            _transport_handle_doc $_e >[2]/dev/null
+                        }
+                    }
+                }
+            }
+            yield $_transport_events
+        }
+    }
+
+    fn transport-connections {
+        _out={{}} _k='' _c=() {
+            for (_k in *{:keys $_transport_conns}) {
+                _c={:get $_k $_transport_conns}
+                _out={:conj {{
+                    key: **{:get key '' $_c},
+                    mode: **{:get mode '' $_c},
+                    protocol: **{:get protocol '' $_c},
+                    provider: **{:get provider '' $_c},
+                    target: **{:get target '' $_c},
+                    fd: **{:get fd '' $_c},
+                    initialized: **{:get initialized 'no' $_c},
+                }} $_out}
+            }
+            yield $_out
+        }
+    }
+
+    fn _transport_close_one {
+        _key=$1 _conn=() _proto='' _ad=() _cfn=() _fd='' _bpid='' _tdir='' {
+            if (! ~ **{':has?' $_key $_transport_conns} true) {
+                return 0
+            }
+            _conn={:get $_key $_transport_conns}
+            _proto={:get protocol '' $_conn}
+            if (~ **{':has?' $_proto $_protocols} true) {
+                _ad={:get $_proto $_protocols}
+                if (~ **{':has?' close $_ad} true) {
+                    _cfn={:get close $_ad}
+                    $_cfn $_conn >/dev/null >[2]/dev/null
+                }
+            }
+            _transport_ctrl $_conn {{op: 'close'}} 3 >/dev/null >[2]/dev/null
+            _fd={:get fd '' $_conn}
+            if (! ~ $_fd '') {
+                if (whatis editor >/dev/null >[2]/dev/null) {
+                    editor watch remove $_fd >[2]/dev/null
+                }
+                eval 'exec <['^$_fd^'=]' >[2]/dev/null
+                if (~ $_fd $_transport_fd) {
+                    _transport_fd=''
+                }
+            }
+            _bpid={:get pid '' $_conn}
+            if (! ~ $_bpid '') {
+                kill $_bpid >[2]/dev/null
+            }
+            _tdir={:get dir '' $_conn}
+            if (! ~ $_tdir '') {
+                rm -rf -- $_tdir >[2]/dev/null
+            }
+            _transport_conns={:dissoc $_key $_transport_conns}
+            if (~ $_key $_transport_default_key) {
+                _transport_default_key=''
+            }
+            return 0
+        }
     }
 
     fn transport-close {
-        if (! ~ $_transport_fd '') {
-            editor watch remove $_transport_fd >[2]/dev/null
-            eval 'exec <['^$_transport_fd^'=]' >[2]/dev/null
-            _transport_fd=''
+        _k='' {
+            if (~ $#* 1 && ~ $1 '--all') {
+                for (_k in *{:keys $_transport_conns}) {
+                    _transport_close_one $_k
+                }
+                return 0
+            }
+            if (~ $#* 1) {
+                _transport_close_one $1
+                return 0
+            }
+            if (! ~ $_transport_default_key '') {
+                _transport_close_one $_transport_default_key
+            } else {
+                for (_k in *{:keys $_transport_conns}) {
+                    _transport_close_one $_k
+                }
+            }
+            return 0
         }
-        if (! ~ $_transport_pid '') {
-            kill $_transport_pid >[2]/dev/null
-            _transport_pid=''
+    }
+
+    fn _transport_channel_mode {
+        _cfg=$1 _tr='' _sock='' {
+            _tr={:get transport 'headless' $_cfg}
+            _sock={:get socket '' $_cfg}
+            if (~ $_tr 'unix') {
+                yield 'unix'
+            } else if (~ $_tr 'stdio') {
+                yield 'stdio'
+            } else if (~ $_tr 'acp') {
+                if (! ~ $_sock '') {
+                    yield 'unix'
+                } else {
+                    yield 'stdio'
+                }
+            } else {
+                yield 'headless'
+            }
         }
-        if (! ~ $_transport_dir '') {
-            rm -rf -- $_transport_dir >[2]/dev/null
-            _transport_dir=''
+    }
+
+    fn _transport_conn_key {
+        _cfg=$1 _mode=$2 _target_vec=$3 _prov='' _proto='' _pol='' _model='' _ea=() _parts='' _t='' {
+            _prov={:get provider '' $_cfg}
+            _proto={:get protocol '' $_cfg}
+            _pol={:get policy '' $_cfg}
+            _model={:get model '' $_cfg}
+            _ea={:get extra_args {{}} $_cfg}
+            _parts=$_prov^'|'^$_proto^'|'^$_mode^'|'^$_pol^'|'^$_model
+            for (_t in *{$_target_vec}) {
+                _parts=$_parts^'|'^$_t
+            }
+            for (_t in *{$_ea}) {
+                _parts=$_parts^'|ea:'^$_t
+            }
+            yield $_parts
         }
-        return 0
+    }
+
+    fn _transport_ensure_conn {
+        _key=$1 _mode=$2 _proto=$3 _prov=$4 _target_vec=$5 _conn=() {
+            if (~ **{':has?' $_key $_transport_conns} true) {
+                if (transport-ping $_key >[2]/dev/null) {
+                    _conn={:get $_key $_transport_conns}
+                    yield $_conn
+                }
+                _transport_close_one $_key >[2]/dev/null
+            }
+            _conn={_transport_open $_key $_mode $_proto $_prov $_target_vec} || return 1
+            yield $_conn
+        }
+    }
+
+    # Uniform persistent transport dispatcher invoked by `ai:ask` when transport != headless.
+    fn _transport_run_turn {
+        _cfg=$1 _req=$2 _mode='' _proto='' _prov='' _pol='' _sock='' _ad=() _cmd_tok=() _target_vec={{}} _dcfn=() _key='' _conn=() _cfn=() _new_conn=() _sfn=() _sres=() _sid='' _tfn=() _tres=() _payload=() {
+            _mode={_transport_channel_mode $_cfg}
+            if (~ $_mode 'headless') {
+                echo 'ai: internal error: _transport_run_turn called for headless transport' >[1=2]
+                return 1
+            }
+            _proto={:get protocol '' $_cfg}
+            _prov={:get provider '' $_cfg}
+            _pol={:get policy 'read-only' $_cfg}
+
+            if (! ~ **{':has?' $_proto $_protocols} true) {
+                echo 'ai: protocol "'^$_proto^'" adapter is not registered (use transport: headless or ai:register-protocol)' >[1=2]
+                return 1
+            }
+            _ad={:get $_proto $_protocols}
+
+            if (~ $_pol 'no-tools' && ! ~ **{:get supports_no_tools 'no' $_ad} 'yes') {
+                echo 'ai: --no-tools cannot be enforced by protocol "'^$_proto^'"' >[1=2]
+                return 1
+            }
+
+            if (~ $_mode 'unix') {
+                _sock={:get socket '' $_cfg}
+                if (~ $_sock '') {
+                    echo 'ai: transport "unix" requires a socket path (set socket: in profile or RCRS_AI_SOCKET)' >[1=2]
+                    return 1
+                }
+                _target_vec={{$_sock}}
+            } else {
+                if (~ **{':has?' cmd $_cfg} true) {
+                    _cmd_tok={:get cmd $_cfg}
+                    if (~ **{':vector?' $_cmd_tok} true) {
+                        _target_vec=$_cmd_tok
+                    } else if (~ **{':string?' $_cmd_tok} true) {
+                        _target_vec={_parse_cmd $_cmd_tok} || return 1
+                    } else {
+                        echo 'ai: profile cmd must be a string or vector for stdio transport' >[1=2]
+                        return 1
+                    }
+                } else if (~ **{':has?' default_cmd $_ad} true) {
+                    _dcfn={:get default_cmd $_ad}
+                    _target_vec={$_dcfn $_cfg $_req} || return 1
+                } else {
+                    echo 'ai: stdio transport for protocol "'^$_proto^'" requires profile cmd or adapter default_cmd' >[1=2]
+                    return 1
+                }
+                if (~ **{':empty?' $_target_vec} true) {
+                    echo 'ai: empty command vector for stdio transport' >[1=2]
+                    return 1
+                }
+            }
+
+            _key={_transport_conn_key $_cfg $_mode $_target_vec}
+            _conn={_transport_ensure_conn $_key $_mode $_proto $_prov $_target_vec} || return 1
+
+            # 1. Protocol connect / handshake (once per live connection).
+            if (! ~ **{:get initialized 'no' $_conn} 'yes') {
+                if (~ **{':has?' connect $_ad} true) {
+                    _cfn={:get connect $_ad}
+                    _new_conn={$_cfn $_conn $_cfg $_req} || {
+                        _transport_close_one $_key >[2]/dev/null
+                        return 1
+                    }
+                    if (~ **{':dict?' $_new_conn} true) {
+                        _conn=$_new_conn
+                    }
+                }
+                _conn={:assoc initialized 'yes' $_conn}
+                _transport_conns={:assoc $_key $_conn $_transport_conns}
+            }
+
+            # 2. Optional session setup / resume hook.
+            if (~ **{':has?' ensure_session $_ad} true) {
+                _sfn={:get ensure_session $_ad}
+                _sres={$_sfn $_conn $_cfg $_req} || return 1
+                if (~ **{':dict?' $_sres} true) {
+                    if (~ **{':has?' conn $_sres} true) {
+                        _new_conn={:get conn $_sres}
+                        if (~ **{':dict?' $_new_conn} true) {
+                            _conn=$_new_conn
+                            _transport_conns={:assoc $_key $_conn $_transport_conns}
+                        }
+                    }
+                    if (~ **{':has?' session_id $_sres} true) {
+                        _sid={:get session_id '' $_sres}
+                        if (! ~ $_sid '') {
+                            _req={:assoc resume_session_id $_sid $_req}
+                        }
+                    }
+                }
+            }
+
+            # 3. Execute turn over the warm connection.
+            _tfn={:get send_turn $_ad}
+            _tres={$_tfn $_conn $_cfg $_req} || return 1
+            if (~ **{':dict?' $_tres} true && ~ **{':has?' payload $_tres} true) {
+                if (~ **{':has?' conn $_tres} true) {
+                    _new_conn={:get conn $_tres}
+                    if (~ **{':dict?' $_new_conn} true) {
+                        _conn=$_new_conn
+                        _transport_conns={:assoc $_key $_conn $_transport_conns}
+                    }
+                }
+                _payload={:get payload $_tres}
+                if (~ **{':has?' session_id $_tres} true && ! ~ **{:get session_id '' $_tres} '') {
+                    _sid={:get session_id '' $_tres}
+                    if (~ **{':dict?' $_payload} true && ! ~ **{':has?' session $_payload} true && ! ~ **{':has?' session_id $_payload} true) {
+                        _payload={:assoc session {{provider: $_prov, id: $_sid}} $_payload}
+                    }
+                }
+                yield $_payload
+            }
+            yield $_tres
+        }
     }
 }

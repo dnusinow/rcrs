@@ -72,6 +72,8 @@ Switch rapidly during a shell session (scoped to the current shell unless `--sav
 ai:use fast                        # switch active profile
 ai:use claude                      # switch provider directly
 ai:model opus                      # flip just model
+ai:transport stdio                 # flip transport lifetime (headless|stdio|acp|unix)
+ai:protocol codex-app-server       # flip wire protocol (acp|codex-app-server|claude-stream-json|custom)
 ai:policy no-tools                 # flip just isolation policy
 ai:use                             # interactive picker over profiles + detected CLIs
 ai:use --reset                     # return to startup / saved default
@@ -135,6 +137,6 @@ $b |> :update items lam{ :filter lam{ :get group '' $1 |> ':eq?' high } $1 }
 | `RCRS_AI_PICKER` | `fzf` on `PATH`, else `builtin` fallback | Picker command or `builtin` |
 | `RCRS_AI_EDITOR` | `code` on `PATH`, macOS VS Code, `VISUAL`, `EDITOR` | Editor for `ai:jump` |
 | `RCRS_AI_CLIPBOARD_CMD` | `pbcopy`, `wl-copy`, `xclip` | Clipboard for `ai:handback --copy` |
-| `RCRS_AI_PROFILE`, `RCRS_AI_PROVIDER`, `RCRS_AI_MODEL`, `RCRS_AI_TRANSPORT` | Auto-detect installed CLI | Env defaults |
+| `RCRS_AI_PROFILE`, `RCRS_AI_PROVIDER`, `RCRS_AI_MODEL`, `RCRS_AI_TRANSPORT`, `RCRS_AI_PROTOCOL`, `RCRS_AI_SOCKET` | Auto-detect installed CLI | Env defaults |
 | `RCRS_AI_CODEX_BIN`, `RCRS_AI_AGY_BIN`, `RCRS_AI_CLAUDE_BIN`, `RCRS_AI_CUSTOM_CMD` | Provider CLI on `PATH` | Provider executables |
 | `RCRS_AI_INBOX_SOURCE`, `RCRS_AI_INBOX_SINK` | Local `$RCRS_AI_DIR` decisions store | External Yes/No queue bridge |

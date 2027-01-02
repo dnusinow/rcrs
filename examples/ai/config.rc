@@ -23,6 +23,9 @@ namespace ai {
     if (~ $#session_transport 0) {
         session_transport=''
     }
+    if (~ $#session_protocol 0) {
+        session_protocol=''
+    }
     if (~ $#session_policy 0) {
         session_policy=''
     }
@@ -143,12 +146,42 @@ namespace ai {
         }
     }
 
+    fn _cfg_valid_protocol {
+        _p=$1 {
+            if (! ~ **{':string?' $_p} true || ~ $_p '') {
+                return 1
+            }
+            if (~ $_p acp codex-app-server claude-stream-json custom) {
+                return 0
+            }
+            if (~ $#_protocols 1 && ~ **{':dict?' $_protocols} true && ~ **{':has?' $_p $_protocols} true) {
+                return 0
+            }
+            return 1
+        }
+    }
+
+    fn _cfg_default_protocol {
+        _prov=$1 _tr=$2 {
+            if (~ $_tr 'acp') {
+                yield 'acp'
+            }
+            if (~ $_prov 'codex') {
+                yield 'codex-app-server'
+            }
+            if (~ $_prov 'claude') {
+                yield 'claude-stream-json'
+            }
+            yield 'acp'
+        }
+    }
+
     fn define {
         if (! ~ $#* 2) {
             echo 'usage: ai:define NAME SPEC' >[1=2]
             return 1
         }
-        _name=$1 _spec=$2 _prov=() _tr=() _pol=() _m=() _sock=() _ea=() _a=() {
+        _name=$1 _spec=$2 _prov=() _tr=() _pr=() _pol=() _m=() _sock=() _ea=() _a=() {
             if (! ~ **{':string?' $_name} true || ~ $_name '' || ~ $_name -*) {
                 echo 'ai: profile name must be a non-empty string not starting with "-"' >[1=2]
                 return 1
@@ -175,8 +208,15 @@ namespace ai {
             }
             if (~ **{':has?' transport $_spec} true) {
                 _tr={:get transport $_spec}
-                if (! ~ **{':string?' $_tr} true || ! ~ $_tr headless acp unix) {
-                    echo 'ai: profile "'^$_name^'" field "transport" must be headless, acp, or unix' >[1=2]
+                if (! ~ **{':string?' $_tr} true || ! ~ $_tr headless stdio acp unix) {
+                    echo 'ai: profile "'^$_name^'" field "transport" must be headless, stdio, acp, or unix' >[1=2]
+                    return 1
+                }
+            }
+            if (~ **{':has?' protocol $_spec} true) {
+                _pr={:get protocol $_spec}
+                if (! _cfg_valid_protocol $_pr) {
+                    echo 'ai: profile "'^$_name^'" field "protocol" must be acp, codex-app-server, claude-stream-json, custom, or a registered protocol' >[1=2]
                     return 1
                 }
             }
@@ -214,8 +254,8 @@ namespace ai {
 
     fn _cfg_resolve {
         # Resolve effective config + per-field provenance.
-        # Optional overrides dict ($1): {profile?, provider?, model?, transport?, policy?}
-        _ov={{:}} _saved=() _prof_name='' _prof_src='default' _prof={{:}} _prov='' _prov_src='default' _model='' _model_src='default' _tr='headless' _tr_src='default' _pol='read-only' _pol_src='default' _bin=() _cmd=() _sock='' _extra={{}} _v=() _has_bin=no _has_cmd=no _res=() {
+        # Optional overrides dict ($1): {profile?, provider?, model?, transport?, protocol?, policy?, socket?}
+        _ov={{:}} _saved=() _prof_name='' _prof_src='default' _prof={{:}} _prov='' _prov_src='default' _model='' _model_src='default' _tr='headless' _tr_src='default' _proto='' _proto_src='default' _pol='read-only' _pol_src='default' _bin=() _cmd=() _sock='' _extra={{}} _v=() _has_bin=no _has_cmd=no _res=() {
             if (~ $#* 1 && ~ **{':dict?' $1} true) {
                 _ov=$1
             }
@@ -316,6 +356,10 @@ namespace ai {
             if (~ **{':has?' transport $_ov} true) {
                 _v={:get transport $_ov}
                 if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    if (! ~ $_v headless stdio acp unix) {
+                        echo 'ai: unknown transport (expected headless, stdio, acp, or unix): '^$_v >[1=2]
+                        return 1
+                    }
                     _tr=$_v
                     _tr_src='flag'
                 }
@@ -329,8 +373,44 @@ namespace ai {
                     _tr_src='profile:'^$_prof_name
                 }
             } else if (~ $#RCRS_AI_TRANSPORT 1 && ! ~ $RCRS_AI_TRANSPORT '') {
+                if (! ~ $RCRS_AI_TRANSPORT headless stdio acp unix) {
+                    echo 'ai: unknown RCRS_AI_TRANSPORT (expected headless, stdio, acp, or unix): '^$RCRS_AI_TRANSPORT >[1=2]
+                    return 1
+                }
                 _tr=$RCRS_AI_TRANSPORT
                 _tr_src='env'
+            }
+
+            # 4b. Protocol: flag > session_protocol > profile > env > provider/transport default
+            if (~ **{':has?' protocol $_ov} true) {
+                _v={:get protocol $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    if (! _cfg_valid_protocol $_v) {
+                        echo 'ai: unknown protocol: '^$_v >[1=2]
+                        return 1
+                    }
+                    _proto=$_v
+                    _proto_src='flag'
+                }
+            } else if (! ~ $session_protocol '') {
+                _proto=$session_protocol
+                _proto_src='session'
+            } else if (~ **{':has?' protocol $_prof} true) {
+                _v={:get protocol $_prof}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _proto=$_v
+                    _proto_src='profile:'^$_prof_name
+                }
+            } else if (~ $#RCRS_AI_PROTOCOL 1 && ! ~ $RCRS_AI_PROTOCOL '') {
+                if (! _cfg_valid_protocol $RCRS_AI_PROTOCOL) {
+                    echo 'ai: unknown RCRS_AI_PROTOCOL: '^$RCRS_AI_PROTOCOL >[1=2]
+                    return 1
+                }
+                _proto=$RCRS_AI_PROTOCOL
+                _proto_src='env'
+            } else {
+                _proto={_cfg_default_protocol $_prov $_tr}
+                _proto_src='default'
             }
 
             # 5. Policy: flag > session_policy > profile > default
@@ -371,12 +451,21 @@ namespace ai {
                     }
                 }
             }
+            if (~ **{':has?' socket $_ov} true) {
+                _v={:get socket $_ov}
+                if (~ **{':string?' $_v} true && ! ~ $_v '') {
+                    _sock=$_v
+                }
+            } else if (~ $_sock '' && ~ $#RCRS_AI_SOCKET 1 && ! ~ $RCRS_AI_SOCKET '') {
+                _sock=$RCRS_AI_SOCKET
+            }
 
             _res={{
                 profile: $_prof_name,
                 provider: $_prov,
                 model: $_model,
                 transport: $_tr,
+                protocol: $_proto,
                 policy: $_pol,
                 socket: $_sock,
                 extra_args: $_extra,
@@ -385,6 +474,7 @@ namespace ai {
                     provider: $_prov_src,
                     model: $_model_src,
                     transport: $_tr_src,
+                    protocol: $_proto_src,
                     policy: $_pol_src
                 }}
             }}
@@ -403,7 +493,7 @@ namespace ai {
     }
 
     fn status {
-        _short=no _cfg=() _prof='' _prov='' _model='' _tr='' _pol='' _out='' {
+        _short=no _cfg=() _prof='' _prov='' _model='' _tr='' _proto='' _pol='' _out='' {
             if (~ $#* 1 && ~ $1 '--short') {
                 _short=yes
             } else if (! ~ $#* 0) {
@@ -415,6 +505,7 @@ namespace ai {
             _prov={:get provider $_cfg}
             _model={:get model $_cfg}
             _tr={:get transport $_cfg}
+            _proto={:get protocol $_cfg}
             _pol={:get policy $_cfg}
             if (~ $_prov '') {
                 _out='unconfigured'
@@ -429,8 +520,10 @@ namespace ai {
             }
             if (~ $_short yes) {
                 printf '%s\n' $_out
-            } else {
+            } else if (~ $_tr 'headless') {
                 printf 'harness: %s [transport=%s policy=%s]\n' $_out $_tr $_pol
+            } else {
+                printf 'harness: %s [transport=%s protocol=%s policy=%s]\n' $_out $_tr $_proto $_pol
             }
             return 0
         }
@@ -460,6 +553,7 @@ namespace ai {
                 session_provider=''
                 session_model=''
                 session_transport=''
+                session_protocol=''
                 session_policy=''
                 if (~ $_do_save yes) {
                     _cfg_write_saved {{:}} || return 1
@@ -510,6 +604,7 @@ namespace ai {
                 session_provider=''
                 session_model=''
                 session_transport=''
+                session_protocol=''
                 session_policy=''
                 if (~ $startup_profile '' && ~ $startup_provider '') {
                     startup_profile=$_target
@@ -571,15 +666,39 @@ namespace ai {
                 return 0
             }
             if (! ~ $#* 1 || ! ~ **{':string?' $1} true) {
-                echo 'usage: ai:transport [headless|acp|unix|--reset]' >[1=2]
+                echo 'usage: ai:transport [headless|stdio|acp|unix|--reset]' >[1=2]
                 return 1
             }
             if (~ $1 '--reset') {
                 session_transport=''
-            } else if (~ $1 headless acp unix) {
+            } else if (~ $1 headless stdio acp unix) {
                 session_transport=$1
             } else {
-                echo 'ai: unknown transport (expected headless, acp, or unix): '^$1 >[1=2]
+                echo 'ai: unknown transport (expected headless, stdio, acp, or unix): '^$1 >[1=2]
+                return 1
+            }
+            return 0
+        }
+    }
+
+    fn protocol {
+        _cfg=() _p='' {
+            if (~ $#* 0) {
+                _cfg={_cfg_resolve} || return 1
+                _p={:get protocol $_cfg}
+                printf '%s\n' $_p
+                return 0
+            }
+            if (! ~ $#* 1 || ! ~ **{':string?' $1} true) {
+                echo 'usage: ai:protocol [acp|codex-app-server|claude-stream-json|custom|--reset]' >[1=2]
+                return 1
+            }
+            if (~ $1 '--reset') {
+                session_protocol=''
+            } else if (_cfg_valid_protocol $1) {
+                session_protocol=$1
+            } else {
+                echo 'ai: unknown protocol: '^$1 >[1=2]
                 return 1
             }
             return 0
