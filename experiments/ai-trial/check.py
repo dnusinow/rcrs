@@ -572,6 +572,61 @@ elif sys.argv[1] == "resolve":
         verdict_files = list(store.glob("*.verdicts.json"))
         assert len(verdict_files) == 2, f"expected 2 fan-out verdict files, got {verdict_files}"
 
+        # 3. Verify `ai:decide` uses `fzf` by default when on PATH and respects `$RCRS_AI_PICKER` override
+        fzf_calls = tmp / "fzf_decide.log"
+        make_exe(
+            mock_bin / "fzf",
+            f"#!/bin/sh\necho FZF_USED >> {fzf_calls}\nprintf '\\ny\\n'\n",
+        )
+        custom_calls = tmp / "custom_decide.log"
+        custom_picker = make_exe(
+            mock_bin / "my-picker",
+            f"#!/bin/sh\necho CUSTOM_USED >> {custom_calls}\nprintf 'ctrl-d\\n\\n'\n",
+        )
+        env_fzf = base_env(shell_bin, tmp, extra_path=[mock_bin])
+        res_fzf = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            one={:to-integer 1}
+            b={{
+                schema_version: $one,
+                title: 'External fzf decide',
+                summary: '1 card',
+                kind: 'decisions',
+                items: {{ {{id: 'k1', label: 'K1', decision: {{prompt: 'Approve K1?'}}}} }}
+            }}
+            ai:decide $b |> :to json
+            """,
+            cwd=work,
+            env=env_fzf,
+        )
+        assert res_fzf.returncode == 0, f"decide with fzf failed: {res_fzf.stderr}"
+        assert fzf_calls.exists() and "FZF_USED" in fzf_calls.read_text()
+        assert json.loads(res_fzf.stdout)["decisions"][0]["verdict"] == "yes"
+
+        env_custom = dict(env_fzf, RCRS_AI_PICKER=str(custom_picker))
+        res_custom = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            one={:to-integer 1}
+            b={{
+                schema_version: $one,
+                title: 'Custom picker decide',
+                summary: '1 card',
+                kind: 'decisions',
+                items: {{ {{id: 'k2', label: 'K2', decision: {{prompt: 'Defer K2?'}}}} }}
+            }}
+            ai:decide $b |> :to json
+            """,
+            cwd=work,
+            env=env_custom,
+        )
+        assert res_custom.returncode == 0, f"decide with custom picker failed: {res_custom.stderr}"
+        assert custom_calls.exists() and "CUSTOM_USED" in custom_calls.read_text()
+        assert json.loads(res_custom.stdout)["decisions"][0]["verdict"] == "defer"
+
 
 def suite_endpoints(shell_bin: pathlib.Path) -> None:
     with tempfile.TemporaryDirectory() as td:

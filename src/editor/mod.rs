@@ -4,9 +4,14 @@ mod bindings;
 mod help_browser;
 mod hooks;
 mod input;
+mod interactive_menu;
 mod menu;
 mod picker;
 mod preferences;
+pub use interactive_menu::{
+    CardField, CardItem, CardStepperHooks, RecordPickResult, RecordPickerConfig, RecordPickerHooks,
+    StepKeyKind, StepKeySpec, StepOutcome, StepRecord, pick_records, step_cards,
+};
 use menu::CompletionMenu;
 pub use menu::{MenuDefinition, MenuRegistry, ResolvedMenu};
 mod prompt;

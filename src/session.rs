@@ -6,6 +6,7 @@ mod completion_host;
 mod completion_worker;
 mod help_host;
 mod history_fzf;
+mod interactive_menu;
 mod keymap;
 mod menu_host;
 mod picker;

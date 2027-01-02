@@ -3836,3 +3836,319 @@ for line in sys.stdin:
         std::panic::resume_unwind(error);
     }
 }
+
+#[test]
+fn menu_pick_and_step_primitives_work_in_pty() {
+    let dir = std::env::temp_dir().join(format!("rcrs-menu-p3-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_pick = dir.join("pick.json");
+    let out_key = dir.join("pick_key.json");
+    let out_step = dir.join("step.json");
+    let call_log = dir.join("call.log");
+
+    let (mut tty, slave) = editor_pty();
+    let mut command = common::rcrs_command();
+    command
+        .args(["--structured-data", "--clean", "-i"])
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = command.spawn().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"theme use rc; prompt=('m3> ' '')\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "m3> ");
+
+        // 1. Multi-select `menu pick` with Tab marks + lossless nested dict round-trip.
+        let pick_cmd = format!(
+            "items={{{{ {{{{id: 'a', label: 'Alpha', group: 'g1', extra: {{{{k: 1}}}}}}}}, {{{{id: 'b', label: 'Beta -odd''s file', group: 'g2', detail: 'Second detail'}}}}, {{{{id: 'c', label: 'Gamma', group: 'g1'}}}} }}}}; menu pick --title 'Pick Test' $items |> :to json > '{}' && echo PICK_OK\r",
+            out_pick.display()
+        );
+        tty.write_all(pick_cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "Pick Test (3/3)");
+        // Mark item 1 (Tab -> moves to 2), move to 3 (Down), mark item 3 (Tab), confirm (Enter).
+        tty.write_all(b"\t\x1b[B\t\r").unwrap();
+        read_until(&mut tty, &mut received, "PICK_OK\r\n");
+        read_until(&mut tty, &mut received, "m3> ");
+
+        let picked = std::fs::read_to_string(&out_pick).unwrap();
+        assert!(picked.contains(r#""indices":[1,3]"#), "picked={picked}");
+        assert!(
+            picked.contains(r#""k":1"#),
+            "lossless nested extra missing: {picked}"
+        );
+        assert!(picked.contains(r#""id":"c""#), "picked={picked}");
+
+        // 2. Single-select filter + custom expected action key (`ctrl-o`).
+        let key_cmd = format!(
+            "menu pick --single --title 'Key Test' --keys ctrl-o $items |> :to json > '{}' && echo KEY_OK\r",
+            out_key.display()
+        );
+        tty.write_all(key_cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "Key Test (3/3)");
+        // Filter for "beta" then press Ctrl-O.
+        tty.write_all(b"beta").unwrap();
+        read_until(&mut tty, &mut received, "Key Test (1/3)");
+        tty.write_all(b"\x0f").unwrap();
+        read_until(&mut tty, &mut received, "KEY_OK\r\n");
+        read_until(&mut tty, &mut received, "m3> ");
+
+        let keyed = std::fs::read_to_string(&out_key).unwrap();
+        assert!(keyed.contains(r#""key":"ctrl-o""#), "keyed={keyed}");
+        assert!(keyed.contains(r#""indices":[2]"#), "keyed={keyed}");
+        assert!(keyed.contains(r#""query":"beta""#), "keyed={keyed}");
+
+        // 3. Escape cancels `menu pick` with nonzero status and short-circuits `|>`.
+        tty.write_all(
+            b"if (menu pick --title 'Cancel Test' $items) { echo BAD } else { echo CANCEL_OK }\r",
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "Cancel Test (3/3)");
+        tty.write_all(b"\x1b").unwrap();
+        read_until(&mut tty, &mut received, "CANCEL_OK\r\n");
+        read_until(&mut tty, &mut received, "m3> ");
+
+        // 4. `menu step` single-keystroke card stepper with inline note, detail toggle, and live callback.
+        let step_cmd = format!(
+            "fn on_open {{ _c=$1; _i=$2; printf '%s:%s\\n' **{{:get tag $_c}} **{{:to-string $_i}} >> '{}' }}; cards={{{{ {{{{header: '[1]', body: 'Card One?', detail: 'Extra detail one', tag: 'first'}}}}, {{{{header: '[2]', body: 'Card Two?', tag: 'second'}}}} }}}}; keys={{{{ a: {{{{label: 'Accept', kind: 'record'}}}}, b: {{{{label: 'Reject', kind: 'record'}}}}, c: {{{{label: 'Note', kind: 'note'}}}}, x: {{{{label: 'Open', kind: 'call', fn: 'on_open'}}}}, '?': {{{{label: 'Detail', kind: 'toggle-detail'}}}}, q: {{{{label: 'Quit', kind: 'quit'}}}} }}}}; menu step --title 'Step' --keys $keys $cards |> :to json > '{}' && echo STEP_OK\r",
+            call_log.display(),
+            out_step.display()
+        );
+        tty.write_all(step_cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "Step 1 of 2");
+        // Toggle detail ('?'), open note ('c'), type note + Enter, call live callback ('x'), record 'b' (no Enter!).
+        tty.write_all(b"?").unwrap();
+        read_until(&mut tty, &mut received, "Extra detail one");
+        tty.write_all(b"cneeds review\r").unwrap();
+        read_until(&mut tty, &mut received, "Note: needs review");
+        tty.write_all(b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        tty.write_all(b"b").unwrap();
+        read_until(&mut tty, &mut received, "Step 2 of 2");
+        // Single key 'a' completes card 2 immediately.
+        tty.write_all(b"a").unwrap();
+        read_until(&mut tty, &mut received, "STEP_OK\r\n");
+        read_until(&mut tty, &mut received, "m3> ");
+
+        let step_json = std::fs::read_to_string(&out_step).unwrap();
+        assert!(
+            step_json.contains(r#""completed":true"#),
+            "step={step_json}"
+        );
+        assert!(step_json.contains(r#""key":"b""#), "step={step_json}");
+        assert!(
+            step_json.contains(r#""note":"needs review""#),
+            "step={step_json}"
+        );
+        assert!(step_json.contains(r#""key":"a""#), "step={step_json}");
+        assert_eq!(
+            std::fs::read_to_string(&call_log).unwrap().trim(),
+            "first:1"
+        );
+
+        tty.write_all(b"exit 0\r").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+        assert!(status.success(), "{status:?}");
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}
+
+#[test]
+fn ai_browse_and_decide_builtin_fallback_acceptance_experiment_1() {
+    let dir = std::env::temp_dir().join(format!("rcrs-ai-p3-exp1-{}", std::process::id()));
+    let work = dir.join("work");
+    let mock_bin = dir.join("bin");
+    let ai_dir = dir.join("ai-store");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&mock_bin).unwrap();
+
+    let weird_name = "-odd's file *.txt";
+    std::fs::write(work.join(weird_name), "line 1\nline 2\nline 3\n").unwrap();
+    let editor_log = dir.join("editor.log");
+    let yn_resolved = dir.join("yn_resolved.json");
+    let browse_out = dir.join("browse_out.json");
+    let forbidden_marker = dir.join("MUST_NOT_RUN");
+
+    // Mock `code` editor to verify `o` / `ctrl-o` jump targets without launching an external GUI.
+    let mock_code = mock_bin.join("code");
+    std::fs::write(
+        &mock_code,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n",
+            editor_log.display()
+        ),
+    )
+    .unwrap();
+
+    // Mock `mock-yn` external Yes/No orchestrator (4 cards across two agents, high-risk card with awkward path).
+    let mock_yn = mock_bin.join("mock-yn");
+    std::fs::write(
+        &mock_yn,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+if sys.argv[1] == 'list':
+    print(json.dumps({{
+        'schema_version': 1,
+        'title': 'Factory Decisions',
+        'summary': '4 pending decisions',
+        'kind': 'decisions',
+        'cwd': {work:?},
+        'source': 'mock-yn',
+        'items': [
+            {{'id': 'c1', 'label': 'Card 1', 'action': {{'op': 'command', 'argv': ['touch', {marker:?}]}}, 'decision': {{'prompt': 'Approve 1?', 'risk': 'low', 'agent': 'codex', 'task': 't-1'}}}},
+            {{'id': 'c2', 'label': 'Card 2', 'decision': {{'prompt': 'Approve 2?', 'risk': 'medium', 'agent': 'claude', 'task': 't-2'}}}},
+            {{'id': 'c3', 'label': 'Card 3', 'decision': {{'prompt': 'Defer 3?', 'risk': 'low', 'agent': 'codex', 'task': 't-3'}}}},
+            {{'id': 'c4', 'label': 'Card 4', 'path': {weird:?}, 'line': 2, 'detail': 'High risk detail', 'decision': {{'prompt': 'Approve 4?', 'risk': 'high', 'agent': 'claude', 'task': 't-4'}}}}
+        ]
+    }}))
+elif sys.argv[1] == 'resolve':
+    with open({yn_out:?}, 'w') as f:
+        f.write(sys.stdin.read())
+"#,
+            work = work.display().to_string(),
+            marker = forbidden_marker.display().to_string(),
+            weird = weird_name,
+            yn_out = yn_resolved.display().to_string(),
+        ),
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_code, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&mock_yn, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // Intentionally exclude `fzf` from PATH so automatic built-in MenuHost fallback triggers!
+    let minimal_path = format!("{}:/usr/bin:/bin", mock_bin.display());
+
+    let (mut tty, slave) = editor_pty();
+    let mut command = common::rcrs_command();
+    command
+        .args(["--structured-data", "-i"])
+        .current_dir(&work)
+        .env("PATH", &minimal_path)
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+        .env("RCRS_AI_DIR", &ai_dir)
+        .env("RCRS_AI_EDITOR", mock_code.as_os_str())
+        .env("NO_COLOR", "1")
+        .env("RCRS_TERMINAL_INTEGRATION", "0")
+        .env("RCRS_HISTORY_PERSIST", "0")
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    let mut child = command.spawn().unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut received = Vec::new();
+        read_until(&mut tty, &mut received, "\x1b[?2004h");
+        tty.write_all(b"theme use rc; prompt=('exp1> ' '')\r")
+            .unwrap();
+        read_until(&mut tty, &mut received, "exp1> ");
+
+        // 1. Automatic built-in `menu pick` fallback in `ai:browse` (no fzf in PATH):
+        //    ctrl-o jumps to awkward filename, then Enter selects it losslessly.
+        let browse_cmd = format!(
+            "b={{{{schema_version: 1, title: 'Review Files', summary: 'Two files', kind: 'files', cwd: '{}', items: {{{{ {{{{id: 'f1', label: 'first', path: 'first.txt'}}}}, {{{{id: 'f2', label: 'weird', path: '-odd''s file *.txt', line: 2, extra: {{{{nested: 'ok'}}}}}}}} }}}} }}}}; ai:browse $b |> :to json > '{}' && echo BROWSE_OK\r",
+            work.display(),
+            browse_out.display()
+        );
+        tty.write_all(browse_cmd.as_bytes()).unwrap();
+        read_until(&mut tty, &mut received, "Review Files (2/2)");
+        // Move to item 2, press Ctrl-O (invokes ai:jump -> mock code), wait for redraw, Enter to accept.
+        tty.write_all(b"\x1b[B\x0f").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        tty.write_all(b"\r").unwrap();
+        read_until(&mut tty, &mut received, "BROWSE_OK\r\n");
+        read_until(&mut tty, &mut received, "exp1> ");
+
+        let b_json = std::fs::read_to_string(&browse_out).unwrap();
+        assert!(b_json.contains(r#""id":"f2""#), "browse={b_json}");
+        assert!(
+            b_json.contains(r#""nested":"ok""#),
+            "lossless extra field lost: {b_json}"
+        );
+        let ed_after_browse = std::fs::read_to_string(&editor_log).unwrap();
+        assert!(
+            ed_after_browse.contains(&format!("{}/{}:2", work.display(), weird_name)),
+            "ctrl-o jump did not pass exact path:line: {ed_after_browse}"
+        );
+
+        // 2. Acceptance Experiment #1 pipeline through real `|` + `|>` using `/dev/tty` `menu step`!
+        //    Approve c1 (y), reject c2 with note (c + "needs tests\r" + n), defer c3 (d),
+        //    expand & jump c4 (? + o) then approve (y).
+        tty.write_all(
+            b"mock-yn list --json | :read json - |> ai:decide |> :to json | mock-yn resolve && echo EXP1_OK\r",
+        )
+        .unwrap();
+        read_until(&mut tty, &mut received, "Decision 1 of 4");
+        tty.write_all(b"y").unwrap();
+        read_until(&mut tty, &mut received, "Decision 2 of 4");
+        tty.write_all(b"cneeds tests\r").unwrap();
+        read_until(&mut tty, &mut received, "Note: needs tests");
+        tty.write_all(b"n").unwrap();
+        read_until(&mut tty, &mut received, "Decision 3 of 4");
+        tty.write_all(b"d").unwrap();
+        read_until(&mut tty, &mut received, "Decision 4 of 4");
+        tty.write_all(b"?").unwrap();
+        read_until(&mut tty, &mut received, "High risk detail");
+        tty.write_all(b"o").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        tty.write_all(b"y").unwrap();
+        read_until(&mut tty, &mut received, "EXP1_OK\r\n");
+        read_until(&mut tty, &mut received, "exp1> ");
+
+        assert!(
+            !forbidden_marker.exists(),
+            "approving a decision card MUST NOT execute its passive action"
+        );
+        let resolved = std::fs::read_to_string(&yn_resolved).unwrap();
+        assert!(
+            resolved.contains(r#""id":"c1","verdict":"yes""#),
+            "{resolved}"
+        );
+        assert!(
+            resolved.contains(r#""id":"c2","verdict":"no","note":"needs tests""#),
+            "{resolved}"
+        );
+        assert!(
+            resolved.contains(r#""id":"c3","verdict":"defer""#),
+            "{resolved}"
+        );
+        assert!(
+            resolved.contains(r#""id":"c4","verdict":"yes""#),
+            "{resolved}"
+        );
+        let ed_contents = std::fs::read_to_string(&editor_log).unwrap();
+        let ed_lines: Vec<&str> = ed_contents
+            .lines()
+            .filter(|line| line.contains(weird_name))
+            .collect();
+        assert_eq!(ed_lines.len(), 2, "expected 2 jump calls: {ed_lines:?}");
+
+        tty.write_all(b"exit 0\r").unwrap();
+        let status = wait_for_pty_child(&mut child, &mut tty, &mut received);
+        assert!(status.success(), "{status:?}");
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        std::panic::resume_unwind(error);
+    }
+}

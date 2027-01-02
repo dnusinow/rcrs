@@ -155,11 +155,157 @@ namespace ai {
         }
     }
 
+    fn _browse_has_interactive_menu {
+        if (~ $#RCRS_AI_PICKER_INPUT 1 && ! ~ $RCRS_AI_PICKER_INPUT '') {
+            return 1
+        }
+        if (! whatis menu >/dev/null >[2]/dev/null) {
+            return 1
+        }
+        if (test -t 0 || test -t 2) {
+            return 0
+        }
+        return 1
+    }
+
+    fn _browse_item_detail {
+        _item=$1 _out='' _path='' _line='' _end='' _det='' _dec=() _pr='' _val=() _vj='' {
+            if (~ **{':has?' path $_item} true) {
+                _path={:get path '' $_item}
+                if (! ~ $_path '') {
+                    _out='path: '^$_path
+                    if (~ **{':has?' line $_item} true) {
+                        _line={:get line $_item |> :to-string}
+                        _out=$_out^':'^$_line
+                        if (~ **{':has?' end_line $_item} true) {
+                            _end={:get end_line $_item |> :to-string}
+                            _out=$_out^'-'^$_end
+                        }
+                    }
+                }
+            }
+            if (~ **{':has?' decision $_item} true) {
+                _dec={:get decision $_item}
+                if (~ **{':dict?' $_dec} true) {
+                    _pr={:get prompt '' $_dec}
+                    if (! ~ $_pr '') {
+                        if (! ~ $_out '') {
+                            _out=$_out^$nl
+                        }
+                        _out=$_out^'decision: '^$_pr
+                    }
+                }
+            }
+            if (~ **{':has?' detail $_item} true) {
+                _det={:get detail '' $_item}
+                if (! ~ $_det '') {
+                    if (! ~ $_out '') {
+                        _out=$_out^$nl
+                    }
+                    _out=$_out^$_det
+                }
+            }
+            if (~ **{':has?' value $_item} true) {
+                _val={:get value $_item}
+                if (! ~ **{':null?' $_val} true) {
+                    _vj={:encode json $_val}
+                    if (! ~ $_out '') {
+                        _out=$_out^$nl
+                    }
+                    _out=$_out^'value: '^$_vj
+                }
+            }
+            yield $_out
+        }
+    }
+
+    fn _browse_menu_pick {
+        _cfg=$1 _bundle=() _items=() _menu_items=() _single='' _actions={{:}} _expect_str='' _preview_mode='' _preview_fn=() _preview_fn_name='' _cap_err='' _title='' _cur_query='' _cur_idx='1' _margs=() _mres=() _key='' _sel_nums=() _c=() _selected=() _idx_num=() _orig_item=() _hnum=() _hitem=() _act_fn=() _act_sig='' _one_bundle=() _filtered=() _pfn=() {
+            _bundle={:get bundle $_cfg}
+            _items={:get items $_cfg}
+            _menu_items={:get menu_items $_cfg}
+            _single={:get single 'no' $_cfg}
+            _actions={:get actions {{:}} $_cfg}
+            _expect_str={:get expect_str 'ctrl-o' $_cfg}
+            _preview_mode={:get preview_mode 'default' $_cfg}
+            _preview_fn_name={:get preview_fn_name '' $_cfg}
+            _cap_err={:get cap_err '' $_cfg}
+            if (~ $_preview_mode 'closure') {
+                _preview_fn={:get preview_fn $_cfg}
+            }
+            _title={:get title 'Select items' $_bundle}
+            while (true) {
+                _margs=('--title' $_title '--context' 'picker.records' '--keys' $_expect_str '--query' $_cur_query '--index' $_cur_idx)
+                if (~ $_single yes) {
+                    _margs=('--single' $_margs)
+                }
+                if (~ $_preview_mode 'closure') {
+                    _pfn=lam{
+                        _orig={:get _item $1}
+                        $_preview_fn $_orig
+                    }
+                    _margs=($_margs '--preview' $_pfn)
+                } else if (~ $_preview_mode 'named') {
+                    _pfn=lam{
+                        _orig={:get _item $1}
+                        $_preview_fn_name $_orig
+                    }
+                    _margs=($_margs '--preview' $_pfn)
+                }
+                if (! _mres={menu pick $_margs $_menu_items}) {
+                    return 1
+                }
+                _key={:get key '' $_mres}
+                _sel_nums={:get indices {{}} $_mres}
+                _cur_query={:get query '' $_mres}
+                _c={:get cursor '' $_mres}
+                if (! ~ **{':null?' $_c} true && ! ~ $_c '') {
+                    _cur_idx={:to-string $_c}
+                }
+                if (~ $_key '') {
+                    _selected={{}}
+                    for (_idx_num in *{$_sel_nums}) {
+                        _orig_item={:get $_idx_num $_items}
+                        _selected={:conj $_orig_item $_selected}
+                    }
+                    if (~ **{':count' $_selected |> ':to-string'} '0') {
+                        return 1
+                    }
+                    _filtered={:assoc items $_selected $_bundle}
+                    yield $_filtered
+                }
+                if (~ **{':count' $_sel_nums |> ':to-string'} '0') {
+                    continue
+                }
+                _hnum={:first $_sel_nums}
+                _hitem={:get $_hnum $_items}
+                if (~ **{':has?' $_key $_actions} true) {
+                    _act_fn={:get $_key $_actions}
+                    _act_sig={_browse_invoke_action $_act_fn $_hitem $_bundle $_cap_err}
+                    if (~ $_act_sig 'exit') {
+                        return 1
+                    }
+                    continue
+                }
+                if (~ $_key 'ctrl-o') {
+                    _one_bundle={:assoc items {{ $_hitem }} $_bundle}
+                    if (whatis 'ai:jump' >/dev/null >[2]/dev/null) {
+                        ai:jump $_one_bundle || true
+                    } else {
+                        echo 'ai: ctrl-o requires ai:jump (source examples/ai/endpoints.rc)' >[1=2]
+                    }
+                    continue
+                }
+                return 1
+            }
+        }
+    }
+
     fn _browse_resolve_picker {
         # Resolution order:
         # 1. RCRS_AI_PICKER ('builtin' or explicit executable/command)
         # 2. fzf on PATH
-        # 3. 'builtin' text fallback (Phase 3 upgrades fallback to MenuHost)
+        # 3. 'builtin' (MenuHost `menu pick` in interactive TTYs, text fallback otherwise)
         _p=() {
             if (~ $#RCRS_AI_PICKER 1 && ! _is_blank $RCRS_AI_PICKER) {
                 if (~ $RCRS_AI_PICKER 'builtin') {
@@ -234,7 +380,7 @@ namespace ai {
             return 1
         }
 
-        _br_single=no _br_has_label=no _br_label_fn=() _br_has_group=no _br_group_fn=() _br_preview_mode='default' _br_preview_fn=() _br_preview_fn_name='' _br_actions={{:}} _br_raw_args=() _br_end_opts=no _br_expect_opt='' _br_arg=() _br_bundle=() _br_items=() _br_count_s='' _br_dir='' _br_snap='' _br_rows='' _br_fzf_out='' _br_cap_out='' _br_cap_err='' _br_previews={{:}} _br_i='1' _br_picker='' _br_fzf_args=() _br_key=() _br_sel_indices=() _br_selected=() _br_filtered=() {
+        _br_single=no _br_has_label=no _br_label_fn=() _br_has_group=no _br_group_fn=() _br_preview_mode='default' _br_preview_fn=() _br_preview_fn_name='' _br_actions={{:}} _br_raw_args=() _br_end_opts=no _br_expect_opt='' _br_arg=() _br_bundle=() _br_items=() _br_count_s='' _br_dir='' _br_snap='' _br_rows='' _br_fzf_out='' _br_cap_out='' _br_cap_err='' _br_previews={{:}} _br_menu_items={{}} _br_det='' _br_mcfg=() _br_i='1' _br_picker='' _br_fzf_args=() _br_key=() _br_sel_indices=() _br_selected=() _br_filtered=() {
             for (_br_arg in $*) {
                 if (! ~ $_br_expect_opt '') {
                     if (~ $_br_expect_opt 'label') {
@@ -385,6 +531,13 @@ namespace ai {
 
                 _br_grp={_browse_sanitize_field $_br_raw_grp}
                 _br_lbl={_browse_sanitize_field $_br_raw_lbl}
+                _br_det={_browse_item_detail $_br_item}
+                _br_menu_items={:conj {{
+                    label: $_br_lbl,
+                    group: $_br_grp,
+                    detail: $_br_det,
+                    _item: $_br_item
+                }} $_br_menu_items}
                 printf '%s\t%s\t%s\n' $_br_i $_br_grp $_br_lbl >> $_br_rows || {
                     _cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
                     echo 'ai: failed to write picker rows' >[1=2]
@@ -407,8 +560,32 @@ namespace ai {
                 _br_i={_inc_str $_br_i}
             }
 
+            _br_expect_str={_browse_expect_list $_br_actions}
             _br_picker={_browse_resolve_picker}
             if (~ $_br_picker 'builtin') {
+                if (_browse_has_interactive_menu) {
+                    _br_mcfg={{
+                        bundle: $_br_bundle,
+                        items: $_br_items,
+                        menu_items: $_br_menu_items,
+                        single: $_br_single,
+                        actions: $_br_actions,
+                        expect_str: $_br_expect_str,
+                        preview_mode: $_br_preview_mode,
+                        preview_fn_name: $_br_preview_fn_name,
+                        cap_err: $_br_cap_err
+                    }}
+                    if (~ $_br_preview_mode 'closure') {
+                        _br_mcfg={:assoc preview_fn $_br_preview_fn $_br_mcfg}
+                    }
+                    if (! _br_filtered={_browse_menu_pick $_br_mcfg}) {
+                        _cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                        return 1
+                    }
+                    _cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
+                    last=$_br_filtered
+                    yield $_br_filtered
+                }
                 if (! ifs=$nl { _br_sel_indices=`{_browse_builtin_fallback $_br_rows $_br_single $_br_count_s} }) {
                     _cleanup $_br_snap $_br_rows $_br_fzf_out $_br_cap_out $_br_cap_err
                     return 1
@@ -480,7 +657,6 @@ namespace ai {
                 _br_preview_cmd=$_br_preview_cmd^' '^$_br_q_pfn
             }
 
-            _br_expect_str={_browse_expect_list $_br_actions}
             _br_fzf_args=($_br_picker_extra '--delimiter' $tab '--with-nth' '2..' '--accept-nth' '1' '--preview' $_br_preview_cmd '--expect' $_br_expect_str)
             if (~ $_br_single no) {
                 _br_fzf_args=($_br_picker_extra '--multi' '--delimiter' $tab '--with-nth' '2..' '--accept-nth' '1' '--preview' $_br_preview_cmd '--expect' $_br_expect_str)

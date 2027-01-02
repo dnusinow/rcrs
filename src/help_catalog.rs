@@ -241,10 +241,15 @@ const NATIVE_SESSION: &[Doc] = &[
             "config list |> :to json",
         ],
     ),
-    doc(
+    example(
         "menu",
         "menu SUBCOMMAND [ARG ...]",
-        "Configure or inspect programmable menu frontends.",
+        "Configure programmable menu frontends or run the built-in interactive picker (`menu pick`) and card stepper (`menu step`).",
+        &[
+            "menu list",
+            "menu pick --single --label name $rows",
+            "menu step --keys {{y: 'Yes', n: 'No', q: {{label: 'Quit', kind: 'quit'}}}} $cards",
+        ],
     ),
 ];
 

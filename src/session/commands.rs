@@ -182,6 +182,22 @@ fn dispatch_menu(
     if !shell.structured_data() {
         return None;
     }
+    if let Some(Argument::Word(subcommand)) = rest.first() {
+        if subcommand == "pick" {
+            return Some(super::interactive_menu::menu_pick(
+                session,
+                shell,
+                &rest[1..],
+            ));
+        }
+        if subcommand == "step" {
+            return Some(super::interactive_menu::menu_step(
+                session,
+                shell,
+                &rest[1..],
+            ));
+        }
+    }
     if let [
         Argument::Word(subcommand),
         Argument::Word(name),

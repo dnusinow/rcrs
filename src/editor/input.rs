@@ -43,8 +43,33 @@ enum Byte {
 
 pub(super) struct Terminal {
     fd: RawFd,
+    output_fd: RawFd,
+    owned_fd: bool,
     saved: libc::termios,
     raw: libc::termios,
+}
+
+pub(super) struct TerminalOutput {
+    fd: RawFd,
+}
+
+impl Write for TerminalOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            let count = unsafe { libc::write(self.fd, buf.as_ptr().cast(), buf.len()) };
+            if count >= 0 {
+                return Ok(count as usize);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(super) fn viewport(fd: RawFd) -> (usize, usize) {
@@ -69,6 +94,42 @@ pub(super) fn viewport(fd: RawFd) -> (usize, usize) {
 
 impl Terminal {
     pub(super) fn new(fd: RawFd) -> io::Result<Self> {
+        Self::from_fds(fd, libc::STDERR_FILENO, false)
+    }
+
+    /// Open the controlling interactive terminal even when stdin/stdout are
+    /// redirected through a pipeline (`a | b |> menu pick |> c | d`).
+    pub(super) fn open_interactive() -> io::Result<Self> {
+        let stdin_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
+        let stderr_tty = unsafe { libc::isatty(libc::STDERR_FILENO) } == 1;
+        if stdin_tty && stderr_tty {
+            return Self::from_fds(libc::STDIN_FILENO, libc::STDERR_FILENO, false);
+        }
+        if stderr_tty && fd_is_rdwr(libc::STDERR_FILENO) {
+            return Self::from_fds(libc::STDERR_FILENO, libc::STDERR_FILENO, false);
+        }
+        if stdin_tty && fd_is_rdwr(libc::STDIN_FILENO) {
+            return Self::from_fds(libc::STDIN_FILENO, libc::STDIN_FILENO, false);
+        }
+        let tty_fd = unsafe { libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+        if tty_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let output_fd = if stderr_tty {
+            libc::STDERR_FILENO
+        } else {
+            tty_fd
+        };
+        match Self::from_fds(tty_fd, output_fd, true) {
+            Ok(terminal) => Ok(terminal),
+            Err(error) => {
+                unsafe { libc::close(tty_fd) };
+                Err(error)
+            }
+        }
+    }
+
+    fn from_fds(fd: RawFd, output_fd: RawFd, owned_fd: bool) -> io::Result<Self> {
         let mut saved = MaybeUninit::<libc::termios>::uninit();
         // The termios value is read only after tcgetattr initializes it.
         if unsafe { libc::tcgetattr(fd, saved.as_mut_ptr()) } == -1 {
@@ -79,10 +140,20 @@ impl Terminal {
         unsafe { libc::cfmakeraw(&mut raw) };
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
-        let terminal = Self { fd, saved, raw };
+        let terminal = Self {
+            fd,
+            output_fd,
+            owned_fd,
+            saved,
+            raw,
+        };
         terminal.set_raw(true)?;
-        paste_mode(true);
+        paste_mode_on(output_fd, true);
         Ok(terminal)
+    }
+
+    pub(super) fn output(&self) -> TerminalOutput {
+        TerminalOutput { fd: self.output_fd }
     }
 
     pub(super) fn viewport(&self) -> (usize, usize) {
@@ -334,19 +405,27 @@ fn classify_watch_eof(fd: RawFd, revents: libc::c_short) -> bool {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        paste_mode(false);
+        paste_mode_on(self.output_fd, false);
         let _ = self.set_raw(false);
+        if self.owned_fd {
+            unsafe { libc::close(self.fd) };
+        }
     }
 }
 
-fn paste_mode(enable: bool) {
+fn fd_is_rdwr(fd: RawFd) -> bool {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    flags >= 0 && (flags & libc::O_ACCMODE) == libc::O_RDWR
+}
+
+fn paste_mode_on(fd: RawFd, enable: bool) {
     let bytes = if enable {
         b"\x1b[?2004h"
     } else {
         b"\x1b[?2004l"
     };
     // Send this directly so terminal-mode cleanup also works during unwinding.
-    unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+    unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
 }
 
 fn display_bytes(bytes: &[u8]) -> String {

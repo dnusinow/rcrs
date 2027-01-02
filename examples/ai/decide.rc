@@ -104,13 +104,262 @@ namespace ai {
         }
     }
 
+    fn _dec_resolve_picker {
+        _in_file=$1 _p=() {
+            if (! ~ $_in_file '') {
+                yield 'scripted'
+            }
+            if (~ $#RCRS_AI_PICKER 1 && ! _is_blank $RCRS_AI_PICKER) {
+                if (~ $RCRS_AI_PICKER 'builtin') {
+                    yield 'builtin'
+                }
+                yield $RCRS_AI_PICKER
+            }
+            if (_p={_find_in_path 'fzf'}) {
+                yield $_p
+            }
+            yield 'builtin'
+        }
+    }
+
+    fn _dec_has_interactive_menu {
+        if (! whatis menu >/dev/null >[2]/dev/null) {
+            return 1
+        }
+        if (test -t 0 || test -t 2) {
+            return 0
+        }
+        return 1
+    }
+
+    fn _dec_build_card {
+        _item=$1 _idx_num=$2 _cwd=$3 _lbl='' _dec=() _prompt='' _cy='' _cn='' _risk='' _agent='' _task='' _hdr='' _fields={{}} _path='' _line='' _end='' _src='' _det='' _dtxt='' _act=() _val=() _vj='' {
+            _lbl={:get label '' $_item}
+            _prompt=$_lbl
+            if (~ **{':has?' decision $_item} true) {
+                _dec={:get decision $_item}
+                if (~ **{':dict?' $_dec} true) {
+                    _prompt={:get prompt $_lbl $_dec}
+                    _cy={:get consequence_yes '' $_dec}
+                    _cn={:get consequence_no '' $_dec}
+                    _risk={:get risk '' $_dec}
+                    _agent={:get agent '' $_dec}
+                    _task={:get task '' $_dec}
+                }
+            }
+            if (! ~ $_risk '') {
+                _hdr='['^$_risk^' risk]'
+            }
+            if (! ~ $_agent '') {
+                if (! ~ $_hdr '') {
+                    _hdr=$_hdr^'  '
+                }
+                _hdr=$_hdr^'agent: '^$_agent
+            }
+            if (! ~ $_task '') {
+                if (! ~ $_hdr '') {
+                    _hdr=$_hdr^' · '
+                }
+                _hdr=$_hdr^'task: '^$_task
+            }
+            if (! ~ $_cwd '') {
+                if (! ~ $_hdr '') {
+                    _hdr=$_hdr^' · '
+                }
+                _hdr=$_hdr^'cwd: '^$_cwd
+            }
+            if (! ~ $_cy '') {
+                _fields={:conj {{label: 'Consequence (yes)', value: $_cy}} $_fields}
+            }
+            if (! ~ $_cn '') {
+                _fields={:conj {{label: 'Consequence (no)', value: $_cn}} $_fields}
+            }
+            if (~ **{':has?' path $_item} true) {
+                _path={:get path '' $_item}
+                if (! ~ $_path '') {
+                    _src=$_path
+                    if (~ **{':has?' line $_item} true) {
+                        _line={:get line $_item |> :to-string}
+                        _src=$_src^':'^$_line
+                        if (~ **{':has?' end_line $_item} true) {
+                            _end={:get end_line $_item |> :to-string}
+                            _src=$_src^'-'^$_end
+                        }
+                    }
+                    _fields={:conj {{label: 'Source', value: $_src}} $_fields}
+                }
+            }
+            if (~ **{':has?' detail $_item} true) {
+                _dtxt={:get detail '' $_item}
+                if (! ~ $_dtxt '') {
+                    _det=$_dtxt
+                }
+            }
+            if (~ **{':has?' action $_item} true) {
+                _act={:get action $_item}
+                if (~ **{':dict?' $_act} true) {
+                    _vj={:encode json $_act}
+                    if (! ~ $_det '') {
+                        _det=$_det^$nl
+                    }
+                    _det=$_det^'Action (passive): '^$_vj
+                }
+            }
+            if (~ **{':has?' value $_item} true) {
+                _val={:get value $_item}
+                if (! ~ **{':null?' $_val} true) {
+                    _vj={:encode json $_val}
+                    if (! ~ $_det '') {
+                        _det=$_det^$nl
+                    }
+                    _det=$_det^'Value: '^$_vj
+                }
+            }
+            yield {{
+                header: $_hdr,
+                body: $_prompt,
+                fields: $_fields,
+                detail: $_det,
+                _index: $_idx_num
+            }}
+        }
+    }
+
+    fn _dec_format_header {
+        _item=$1 _idx=$2 _total=$3 _expanded=$4 _cwd=$5 _pending_note=$6 _out='' {
+            if (ifs='' {
+                _out=`{
+                    _dec_render_card $_item $_idx $_total $_expanded $_cwd >[2=1]
+                }
+            }) {
+                if (! ~ $_pending_note '') {
+                    _out=$_out^$nl^'  Note: '^$_pending_note
+                }
+                yield $_out
+            }
+            yield 'Decision '^$_idx^' of '^$_total
+        }
+    }
+
+    fn _dec_external_choice {
+        _picker=$1 _item=$2 _idx=$3 _total=$4 _expanded=$5 _cwd=$6 _pending_note=$7 _dir='' _rows='' _out='' _pvec=() _pbin='' _pextra=() _first=yes _pt='' _hdr='' _args=() _k1=() _k2=() {
+            _pvec={_parse_cmd $_picker} || return 1
+            _pbin={:first $_pvec}
+            for (_pt in *{$_pvec}) {
+                if (~ $_first yes) {
+                    _first=no
+                } else {
+                    _pextra=($_pextra $_pt)
+                }
+            }
+            _dir={store-dir} || return 1
+            _rows={_mktemp $_dir 'decide-rows'} || return 1
+            _out={_mktemp $_dir 'decide-out'} || {
+                _cleanup $_rows
+                return 1
+            }
+            printf 'y\t[y] Yes\nn\t[n] No\nd\t[d] Defer\nc\t[c] Comment\no\t[o] Open in editor\n?\t[?] Toggle full detail\nq\t[q] Quit\n' > $_rows || {
+                _cleanup $_rows $_out
+                return 1
+            }
+            _hdr={_dec_format_header $_item $_idx $_total $_expanded $_cwd $_pending_note}
+            _args=($_pextra '--delimiter' $tab '--with-nth' '2..' '--accept-nth' '1' '--header' $_hdr '--expect' 'ctrl-y,ctrl-n,ctrl-d,ctrl-c,ctrl-o')
+            $_pbin $_args < $_rows > $_out
+            if (! ~ $status '') {
+                _cleanup $_rows $_out
+                yield 'q'
+            }
+            ifs='' { _k1=`{awk 'NR==1 { sub(/\r$/, ""); printf "%s", $0; exit }' < $_out} }
+            ifs='' { _k2=`{awk 'NR==2 { sub(/\r$/, ""); printf "%s", $0; exit }' < $_out} }
+            _cleanup $_rows $_out
+            if (~ $#_k1 1 && ! ~ $_k1 '') {
+                if (~ $_k1 'ctrl-y') {
+                    yield 'y'
+                } else if (~ $_k1 'ctrl-n') {
+                    yield 'n'
+                } else if (~ $_k1 'ctrl-d') {
+                    yield 'd'
+                } else if (~ $_k1 'ctrl-c') {
+                    yield 'c'
+                } else if (~ $_k1 'ctrl-o') {
+                    yield 'o'
+                }
+                yield $_k1
+            }
+            if (~ $#_k2 1 && ! ~ $_k2 '') {
+                yield $_k2
+            }
+            yield 'q'
+        }
+    }
+
+    fn _dec_step_builtin {
+        _bundle=$1 _items=$2 _cwd=$3 _cards={{}} _i='1' _it=() _inum=() _card=() _open_fn=() _keys=() _res=() _entries=() _entry=() _ekey='' _enote='' _eidx=() _orig=() _id='' _verdict='' _ts=() _selected={{}} _decisions={{}} {
+            for (_it in *{$_items}) {
+                _inum={:to-number $_i}
+                _card={_dec_build_card $_it $_inum $_cwd}
+                _cards={:conj $_card $_cards}
+                _i={_inc_str $_i}
+            }
+            _open_fn=lam{
+                _ci={:get _index $1}
+                _orig_it={:get $_ci $_items}
+                _one_b={:assoc items {{ $_orig_it }} $_bundle}
+                if (whatis 'ai:jump' >/dev/null >[2]/dev/null) {
+                    ai:jump $_one_b || true
+                } else {
+                    echo 'ai: open requires ai:jump (source examples/ai/endpoints.rc)' >[1=2]
+                }
+            }
+            _keys={{
+                y: {{label: 'Yes', kind: 'record'}},
+                n: {{label: 'No', kind: 'record'}},
+                d: {{label: 'Defer', kind: 'record'}},
+                c: {{label: 'Comment', kind: 'note'}},
+                o: {{label: 'Open', kind: 'call', fn: $_open_fn}},
+                '?': {{label: 'Detail', kind: 'toggle-detail'}},
+                q: {{label: 'Quit', kind: 'quit'}}
+            }}
+            if (! _res={menu step --title 'Decision' --keys $_keys $_cards}) {
+                return 1
+            }
+            _entries={:get results {{}} $_res}
+            for (_entry in *{$_entries}) {
+                _eidx={:get index $_entry}
+                _ekey={:get key '' $_entry}
+                _enote={:get note '' $_entry}
+                _orig={:get $_eidx $_items}
+                _id={:get id $_orig}
+                if (~ $_ekey 'y') {
+                    _verdict='yes'
+                    _selected={:conj $_orig $_selected}
+                } else if (~ $_ekey 'n') {
+                    _verdict='no'
+                } else {
+                    _verdict='defer'
+                }
+                ifs=$nl { _ts=`{date -u '+%Y-%m-%dT%H:%M:%SZ'} }
+                _decisions={:conj {{
+                    id: $_id,
+                    verdict: $_verdict,
+                    note: $_enote,
+                    decided_at: $_ts
+                }} $_decisions}
+            }
+            yield {{
+                selected: $_selected,
+                decisions: $_decisions
+            }}
+        }
+    }
+
     fn decide {
         if (! whatis 'ai:ensure-bundle' >/dev/null >[2]/dev/null) {
             echo 'ai: core.rc must be sourced before decide.rc' >[1=2]
             return 1
         }
 
-        _d_note='' _d_in_file='' _d_expect='' _d_end_opts=no _d_pos=() _d_arg=() _d_raw=() _d_bundle=() _d_items=() _d_total=() _d_total_s='' _d_cwd='' _d_idx='1' _d_lno='1' _d_selected={{}} _d_decisions={{}} _d_quit=no _d_item=() _d_done=no _d_expanded=no _d_pending_note='' _d_key='' _d_verdict='' _d_ts=() _d_id='' _d_one_b=() _d_null=() _d_one=() _d_title='' _d_kind='' _d_bcwd=() _d_bsource=() _d_out=() {
+        _d_note='' _d_in_file='' _d_expect='' _d_end_opts=no _d_pos=() _d_arg=() _d_raw=() _d_bundle=() _d_items=() _d_total=() _d_total_s='' _d_cwd='' _d_picker='' _d_step_out=() _d_idx='1' _d_lno='1' _d_selected={{}} _d_decisions={{}} _d_quit=no _d_item=() _d_done=no _d_expanded=no _d_pending_note='' _d_key='' _d_verdict='' _d_ts=() _d_id='' _d_one_b=() _d_null=() _d_one=() _d_title='' _d_kind='' _d_bcwd=() _d_bsource=() _d_out=() {
             if (~ $#RCRS_AI_DECIDE_INPUT 1 && ! ~ $RCRS_AI_DECIDE_INPUT '') {
                 _d_in_file=$RCRS_AI_DECIDE_INPUT
             }
@@ -173,72 +422,88 @@ namespace ai {
                 return 1
             }
             _d_cwd={:get cwd '' $_d_bundle}
+            _d_picker={_dec_resolve_picker $_d_in_file}
 
-            for (_d_item in *{$_d_items}) {
-                if (~ $_d_quit yes) {
-                    break
+            if (~ $_d_picker 'builtin' && _dec_has_interactive_menu) {
+                if (! _d_step_out={_dec_step_builtin $_d_bundle $_d_items $_d_cwd}) {
+                    return 1
                 }
-                _d_done=no
-                _d_expanded=no
-                _d_pending_note=''
-                _d_id={:get id $_d_item}
-                while (~ $_d_done no) {
-                    _dec_render_card $_d_item $_d_idx $_d_total_s $_d_expanded $_d_cwd
-                    printf 'Choice [y/n/d/c/o/?/q]: ' >[1=2]
-                    if (! _d_key={_dec_read_line $_d_in_file $_d_lno}) {
-                        _d_quit=yes
+                _d_selected={:get selected {{}} $_d_step_out}
+                _d_decisions={:get decisions {{}} $_d_step_out}
+            } else {
+                for (_d_item in *{$_d_items}) {
+                    if (~ $_d_quit yes) {
                         break
                     }
-                    _d_lno={_inc_str $_d_lno}
-                    if (~ $_d_key 'y' 'Y' 'yes') {
-                        _d_verdict='yes'
-                        _d_done=yes
-                    } else if (~ $_d_key 'n' 'N' 'no') {
-                        _d_verdict='no'
-                        _d_done=yes
-                    } else if (~ $_d_key 'd' 'D' 'defer') {
-                        _d_verdict='defer'
-                        _d_done=yes
-                    } else if (~ $_d_key 'c' 'C' 'comment') {
-                        printf 'Note: ' >[1=2]
-                        if (! _d_pending_note={_dec_read_line $_d_in_file $_d_lno}) {
+                    _d_done=no
+                    _d_expanded=no
+                    _d_pending_note=''
+                    _d_id={:get id $_d_item}
+                    while (~ $_d_done no) {
+                        if (! ~ $_d_picker 'scripted' 'builtin') {
+                            if (! _d_key={_dec_external_choice $_d_picker $_d_item $_d_idx $_d_total_s $_d_expanded $_d_cwd $_d_pending_note}) {
+                                _d_quit=yes
+                                break
+                            }
+                        } else {
+                            _dec_render_card $_d_item $_d_idx $_d_total_s $_d_expanded $_d_cwd
+                            printf 'Choice [y/n/d/c/o/?/q]: ' >[1=2]
+                            if (! _d_key={_dec_read_line $_d_in_file $_d_lno}) {
+                                _d_quit=yes
+                                break
+                            }
+                            _d_lno={_inc_str $_d_lno}
+                        }
+                        if (~ $_d_key 'y' 'Y' 'yes') {
+                            _d_verdict='yes'
+                            _d_done=yes
+                        } else if (~ $_d_key 'n' 'N' 'no') {
+                            _d_verdict='no'
+                            _d_done=yes
+                        } else if (~ $_d_key 'd' 'D' 'defer') {
+                            _d_verdict='defer'
+                            _d_done=yes
+                        } else if (~ $_d_key 'c' 'C' 'comment') {
+                            printf 'Note: ' >[1=2]
+                            if (! _d_pending_note={_dec_read_line $_d_in_file $_d_lno}) {
+                                _d_quit=yes
+                                break
+                            }
+                            _d_lno={_inc_str $_d_lno}
+                        } else if (~ $_d_key 'o' 'O' 'open') {
+                            _d_one_b={:assoc items {{ $_d_item }} $_d_bundle}
+                            if (whatis 'ai:jump' >/dev/null >[2]/dev/null) {
+                                ai:jump $_d_one_b || true
+                            } else {
+                                echo 'ai: open requires ai:jump (source examples/ai/endpoints.rc)' >[1=2]
+                            }
+                        } else if (~ $_d_key '?') {
+                            if (~ $_d_expanded yes) {
+                                _d_expanded=no
+                            } else {
+                                _d_expanded=yes
+                            }
+                        } else if (~ $_d_key 'q' 'Q' 'quit') {
                             _d_quit=yes
                             break
-                        }
-                        _d_lno={_inc_str $_d_lno}
-                    } else if (~ $_d_key 'o' 'O' 'open') {
-                        _d_one_b={:assoc items {{ $_d_item }} $_d_bundle}
-                        if (whatis 'ai:jump' >/dev/null >[2]/dev/null) {
-                            ai:jump $_d_one_b || true
                         } else {
-                            echo 'ai: open requires ai:jump (source examples/ai/endpoints.rc)' >[1=2]
+                            echo 'ai: unrecognized choice (use y, n, d, c, o, ?, or q)' >[1=2]
                         }
-                    } else if (~ $_d_key '?') {
-                        if (~ $_d_expanded yes) {
-                            _d_expanded=no
-                        } else {
-                            _d_expanded=yes
+                    }
+                    if (~ $_d_done yes) {
+                        ifs=$nl { _d_ts=`{date -u '+%Y-%m-%dT%H:%M:%SZ'} }
+                        if (~ $_d_verdict 'yes') {
+                            _d_selected={:conj $_d_item $_d_selected}
                         }
-                    } else if (~ $_d_key 'q' 'Q' 'quit') {
-                        _d_quit=yes
-                        break
-                    } else {
-                        echo 'ai: unrecognized choice (use y, n, d, c, o, ?, or q)' >[1=2]
+                        _d_decisions={:conj {{
+                            id: $_d_id,
+                            verdict: $_d_verdict,
+                            note: $_d_pending_note,
+                            decided_at: $_d_ts
+                        }} $_d_decisions}
                     }
+                    _d_idx={_inc_str $_d_idx}
                 }
-                if (~ $_d_done yes) {
-                    ifs=$nl { _d_ts=`{date -u '+%Y-%m-%dT%H:%M:%SZ'} }
-                    if (~ $_d_verdict 'yes') {
-                        _d_selected={:conj $_d_item $_d_selected}
-                    }
-                    _d_decisions={:conj {{
-                        id: $_d_id,
-                        verdict: $_d_verdict,
-                        note: $_d_pending_note,
-                        decided_at: $_d_ts
-                    }} $_d_decisions}
-                }
-                _d_idx={_inc_str $_d_idx}
             }
 
             _d_null={:parse json 'null'}

@@ -561,6 +561,37 @@ impl Shell {
         Ok(self.take_data_result().expect("successful function result"))
     }
 
+    /// Invoke a callable value (`Value::Function` or string function name) with
+    /// typed arguments, returning any structured result yielded by the callee.
+    pub fn call_callable(
+        &mut self,
+        callable: &Value,
+        args: Vec<Argument>,
+    ) -> Result<Option<Value>, Error> {
+        let callable = callable.clone();
+        self.run_entry(|shell| {
+            shell.take_data_result();
+            match &callable {
+                Value::Function(id) => shell.call_value(*id, None, args),
+                Value::String(name) => {
+                    if shell.call_data_name(name.as_bytes(), args)? {
+                        Ok(())
+                    } else {
+                        Err(Error::eval(format!(
+                            "unknown function {:?}",
+                            OsStr::from_bytes(name.as_bytes())
+                        )))
+                    }
+                }
+                _ => Err(Error::runtime("expected a callable function or name")),
+            }
+            .inspect_err(|_| {
+                shell.take_data_result();
+            })
+        })?;
+        Ok(self.take_data_result())
+    }
+
     /// Invoke a named shell callable with typed arguments and take its result.
     pub fn run_function_value(&mut self, name: &[u8], args: Vec<Argument>) -> Result<Value, Error> {
         self.run_entry(|shell| {
