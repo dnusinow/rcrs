@@ -46,7 +46,7 @@ namespace ai {
     }
 
     fn _transport_handle_doc {
-        _doc=$1 _method='' _params=() _card=() _bundle=() {
+        _doc=$1 _method='' _params=() _card=() _bundle=() _one=() _ptitle='' {
             if (! ~ **{':dict?' $_doc} true) {
                 return 1
             }
@@ -61,12 +61,22 @@ namespace ai {
             _method={:get method '' $_doc}
             if (~ $_method 'session/request_permission') {
                 _params={:get params {{:}} $_doc}
+                _ptitle={:get title '' $_params}
+                if (~ $_ptitle '') {
+                    _ptitle={:get {{toolCall, title}} '' $_params}
+                }
+                if (~ $_ptitle '') {
+                    _ptitle={:get message '' $_params}
+                }
+                if (~ $_ptitle '') {
+                    _ptitle='Permission request'
+                }
                 _card={{
                     id: **{:to-string **{:get id 'perm' $_doc}},
-                    label: **{:get title 'Permission request' $_params},
-                    detail: **{:get detail '' $_params},
+                    label: $_ptitle,
+                    detail: **{:get detail **{:get message '' $_params} $_params},
                     decision: {{
-                        prompt: **{:get prompt **{:get title 'Approve permission request?' $_params} $_params},
+                        prompt: **{:get prompt $_ptitle $_params},
                         risk: **{:get risk 'medium' $_params},
                         state: 'pending',
                     }},
@@ -75,7 +85,7 @@ namespace ai {
                 _bundle={{
                     schema_version: $_one,
                     title: 'Agent permission request',
-                    summary: **{:get title 'Pending approval from connected agent transport' $_params},
+                    summary: $_ptitle,
                     kind: 'decisions',
                     cwd: $PWD,
                     items: {{$_card}},
@@ -421,13 +431,29 @@ def run_serve(argv: list[str]) -> int:
                 reply: dict = {"jsonrpc": "2.0", "id": msg["id"]}
                 if "error" in rule and rule["error"] is not None:
                     reply["error"] = rule["error"]
+                elif "select_option_kinds" in rule and rule["select_option_kinds"]:
+                    wanted = list(rule["select_option_kinds"])
+                    opts = (msg.get("params") or {}).get("options") or []
+                    chosen = None
+                    for kind in wanted:
+                        for opt in opts:
+                            if isinstance(opt, dict) and opt.get("kind") == kind and opt.get("optionId"):
+                                chosen = opt["optionId"]
+                                break
+                        if chosen is not None:
+                            break
+                    if chosen is not None:
+                        reply["result"] = {"outcome": {"outcome": "selected", "optionId": chosen}}
+                    else:
+                        reply["result"] = rule.get("fallback_result", {"outcome": {"outcome": "cancelled"}})
                 else:
                     reply["result"] = rule.get("result", {})
                 write_all_nonblock(
                     w_fd, (json.dumps(reply, separators=(",", ":")) + "\n").encode("utf-8")
                 )
                 if rule.get("notify"):
-                    emit_notify(msg)
+                    if notify_fd is not None or active_op is None or not active_op.get("record_auto_replied"):
+                        emit_notify(msg)
                 return True
         return False
 

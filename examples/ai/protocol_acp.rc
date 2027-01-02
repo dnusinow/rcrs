@@ -1,0 +1,406 @@
+# Standard Agent Client Protocol (ACP) JSON-RPC 2.0 turn adapter for `namespace ai`.
+# Supports any ACP-compliant server over lazy per-shell stdio coprocess (`transport: stdio` / `acp`)
+# or external Unix-domain socket daemon (`transport: unix` / `acp` with `socket:`).
+# Covers `agy acp`, `codex-acp`, `claude-agent-acp`, `opencode acp`, `gemini --acp`, and custom servers.
+# Expects core.rc, config.rc, and transport.rc to be sourced first.
+
+namespace ai {
+    fn _acp_default_cmd {
+        _cfg=$1 _prov='' _bin='' _cmd={{}} _ea=() _a='' {
+            _prov={:get provider '' $_cfg}
+            switch ($_prov) {
+            case 'agy'
+                if (~ **{':has?' bin $_cfg} true) {
+                    _bin={:get bin $_cfg}
+                } else if (~ $#RCRS_AI_AGY_BIN 1 && ! _is_blank $RCRS_AI_AGY_BIN) {
+                    _bin=$RCRS_AI_AGY_BIN
+                } else {
+                    _bin='agy'
+                }
+                _cmd={{$_bin, 'acp'}}
+            case 'codex'
+                if (~ **{':has?' bin $_cfg} true) {
+                    _bin={:get bin $_cfg}
+                } else {
+                    _bin='codex-acp'
+                }
+                _cmd={{$_bin}}
+            case 'claude'
+                if (~ **{':has?' bin $_cfg} true) {
+                    _bin={:get bin $_cfg}
+                } else {
+                    _bin='claude-agent-acp'
+                }
+                _cmd={{$_bin}}
+            case 'custom'
+                if (~ $#RCRS_AI_CUSTOM_CMD 1 && ! _is_blank $RCRS_AI_CUSTOM_CMD) {
+                    _cmd={_parse_cmd $RCRS_AI_CUSTOM_CMD} || return 1
+                } else {
+                    echo 'ai: acp stdio transport for custom provider requires profile cmd or RCRS_AI_CUSTOM_CMD' >[1=2]
+                    return 1
+                }
+            case *
+                echo 'ai: no default ACP command for provider: '^$_prov >[1=2]
+                return 1
+            }
+            _ea={:get extra_args {{}} $_cfg}
+            for (_a in *{$_ea}) {
+                _cmd={:conj $_a $_cmd}
+            }
+            yield $_cmd
+        }
+    }
+
+    fn _acp_check_rpc_error {
+        _resp=$1 _ctx=$2 _err=() _msg='' {
+            if (~ **{':dict?' $_resp} true && ~ **{':has?' error $_resp} true) {
+                _err={:get error $_resp}
+                if (! ~ **{':null?' $_err} true) {
+                    if (~ **{':dict?' $_err} true) {
+                        _msg={:to-string **{:get message 'ACP error' $_err}}
+                    } else {
+                        _msg={:to-string $_err}
+                    }
+                    echo 'ai: acp '^$_ctx^': '^$_msg >[1=2]
+                    return 1
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _acp_auto_reply_rules {
+        _bfalse=() _btrue=() _notify_perm=() _code=() _ro_err=() _fs_err=() _rules=() {
+            _bfalse={:to-boolean false}
+            _btrue={:to-boolean true}
+            _notify_perm=$_bfalse
+            if (~ $#RCRS_AI_ACP_INBOX_PERMISSIONS 1 && ! ~ $RCRS_AI_ACP_INBOX_PERMISSIONS '' '0' 'false' 'no') {
+                _notify_perm=$_btrue
+            }
+            _code={:to-integer -32601}
+            _ro_err={{code: $_code, message: 'read-only rcrs client: write and terminal capabilities disabled'}}
+            _fs_err={{code: $_code, message: 'rcrs client does not advertise fs.readTextFile'}}
+            _rules={{
+                {{
+                    method: 'session/request_permission',
+                    select_option_kinds: {{'reject_once', 'reject_always', 'reject'}},
+                    fallback_result: {{outcome: {{outcome: 'cancelled'}}}},
+                    notify: $_notify_perm,
+                }},
+                {{method: 'fs/write_text_file', error: $_ro_err}},
+                {{method: 'fs/read_text_file', error: $_fs_err}},
+                {{method: 'terminal/create', error: $_ro_err}},
+                {{method: 'terminal/output', error: $_ro_err}},
+                {{method: 'terminal/wait_for_exit', error: $_ro_err}},
+                {{method: 'terminal/kill', error: $_ro_err}},
+                {{method: 'terminal/release', error: $_ro_err}},
+            }}
+            yield $_rules
+        }
+    }
+
+    fn _acp_connect {
+        _conn=$1 _key='' _ver=() _bfalse=() _params=() _resp=() _res=() _caps=() _ls=() _btrue=() _load_s='no' _aname='' _meta=() _upd=() {
+            _key={:get key '' $_conn}
+            _ver={:to-integer 1}
+            _bfalse={:to-boolean false}
+            _btrue={:to-boolean true}
+            _params={{
+                protocolVersion: $_ver,
+                clientCapabilities: {{
+                    fs: {{
+                        readTextFile: $_bfalse,
+                        writeTextFile: $_bfalse,
+                    }},
+                    terminal: $_bfalse,
+                }},
+                clientInfo: {{
+                    name: 'rcrs',
+                    version: '0.3.0',
+                }},
+            }}
+            _resp={transport-rpc --key $_key --timeout 30 'initialize' $_params} || return 1
+            _acp_check_rpc_error $_resp 'initialize' || return 1
+            _res={:get result {{:}} $_resp}
+            if (~ **{':dict?' $_res} true) {
+                _caps={:get agentCapabilities {{:}} $_res}
+                if (~ **{':dict?' $_caps} true && ~ **{':has?' loadSession $_caps} true) {
+                    _ls={:get loadSession $_caps}
+                    if (~ **{':eq?' $_ls $_btrue} true) {
+                        _load_s='yes'
+                    }
+                }
+                _aname={:get {{agentInfo, name}} '' $_res}
+            }
+            _meta={{
+                load_session: $_load_s,
+                agent_name: $_aname,
+                live_sessions: {{:}},
+            }}
+            _upd={:assoc meta $_meta $_conn}
+            yield $_upd
+        }
+    }
+
+    fn _acp_ensure_session {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _meta=() _live=() _load_s='no' _cwd='' _want_sid='' _new_s='no' _eph='no' _model='' _rules=() _resp=() _res=() _sid='' _upd=() {
+            _key={:get key '' $_conn}
+            _meta={:get meta {{:}} $_conn}
+            _live={:get live_sessions {{:}} $_meta}
+            _load_s={:get load_session 'no' $_meta}
+            _cwd={:get cwd $PWD $_req}
+            _want_sid={:get resume_session_id '' $_req}
+            _new_s={:get new_session 'no' $_req}
+            _eph={:get ephemeral 'no' $_req}
+            _model={:get model '' $_req}
+
+            # 1. Reuse already-live session on this warm connection (zero extra RPC).
+            if (~ $_new_s 'no' && ~ $_eph 'no' && ! ~ $_want_sid '' && ~ **{':has?' $_want_sid $_live} true) {
+                yield {{conn: $_conn, session_id: $_want_sid}}
+            }
+
+            # 2. Try ACP `session/load` when resuming an existing session not yet loaded on this connection.
+            if (~ $_new_s 'no' && ~ $_eph 'no' && ! ~ $_want_sid '') {
+                if (~ $_load_s 'yes') {
+                    _rules={_acp_auto_reply_rules}
+                    _resp={transport-rpc --key $_key --timeout 30 --auto-reply $_rules 'session/load' {{
+                        sessionId: $_want_sid,
+                        cwd: $_cwd,
+                        mcpServers: {{}},
+                    }}} || return 1
+                    _acp_check_rpc_error $_resp 'session/load' || return 1
+                    _live={:assoc $_want_sid 'yes' $_live}
+                    _meta={:assoc live_sessions $_live $_meta}
+                    _upd={:assoc meta $_meta $_conn}
+                    yield {{conn: $_upd, session_id: $_want_sid}}
+                } else {
+                    echo 'ai: note: ACP server does not support session/load; starting a fresh session' >[1=2]
+                }
+            }
+
+            # 3. Create a fresh ACP session (`session/new`).
+            _resp={transport-rpc --key $_key --timeout 30 'session/new' {{
+                cwd: $_cwd,
+                mcpServers: {{}},
+            }}} || return 1
+            _acp_check_rpc_error $_resp 'session/new' || return 1
+            _res={:get result {{:}} $_resp}
+            _sid={:get sessionId '' $_res}
+            if (~ $_sid '') {
+                _sid={:get session_id '' $_res}
+            }
+            if (~ $_sid '') {
+                echo 'ai: acp session/new response missing sessionId' >[1=2]
+                return 1
+            }
+
+            # Optional best-effort model selection if server advertised model options.
+            if (! ~ $_model '' && ~ **{':dict?' $_res} true && ~ **{':has?' models $_res} true) {
+                transport-rpc --key $_key --timeout 15 'session/set_model' {{
+                    sessionId: $_sid,
+                    modelId: $_model,
+                }} >/dev/null >[2]/dev/null
+            }
+
+            _live={:assoc $_sid 'yes' $_live}
+            _meta={:assoc live_sessions $_live $_meta}
+            _upd={:assoc meta $_meta $_conn}
+            yield {{conn: $_upd, session_id: $_sid}}
+        }
+    }
+
+    fn _acp_build_prompt_text {
+        _req=$1 _prompt='' _schema_path='' _s_path='' _schema_txt='' {
+            _prompt={:get prompt '' $_req}
+            _schema_path={:get schema_path '' $_req}
+            if (! ~ $_schema_path '') {
+                _s_path={_safe_path $_schema_path}
+                if (test -f $_s_path) {
+                    ifs='' { _schema_txt=`{cat $_s_path} }
+                    yield 'Respond with ONLY a single valid JSON object matching this JSON Schema (no markdown code fences and no text outside the JSON object):
+'^$_schema_txt^'
+
+'^$_prompt
+                }
+            }
+            yield $_prompt
+        }
+    }
+
+    fn _acp_extract_chunk_text {
+        _ev=$1 _method='' _params=() _upd=() _kind='' _content=() _out='' _blk=() {
+            if (! ~ **{':dict?' $_ev} true) {
+                yield ''
+            }
+            _method={:get method '' $_ev}
+            if (! ~ $_method 'session/update') {
+                yield ''
+            }
+            _params={:get params {{:}} $_ev}
+            if (! ~ **{':dict?' $_params} true) {
+                yield ''
+            }
+            if (~ **{':has?' update $_params} true) {
+                _upd={:get update $_params}
+            } else {
+                _upd=$_params
+            }
+            if (! ~ **{':dict?' $_upd} true) {
+                yield ''
+            }
+            _kind={:get sessionUpdate '' $_upd}
+            if (~ $_kind '') {
+                _kind={:get type '' $_upd}
+            }
+            if (! ~ $_kind 'agent_message_chunk') {
+                yield ''
+            }
+            if (! ~ **{':has?' content $_upd} true) {
+                yield ''
+            }
+            _content={:get content $_upd}
+            if (~ **{':dict?' $_content} true) {
+                if (~ **{:get type '' $_content} 'text') {
+                    yield **{:get text '' $_content}
+                }
+                yield ''
+            }
+            if (~ **{':vector?' $_content} true) {
+                for (_blk in *{$_content}) {
+                    if (~ **{':dict?' $_blk} true && ~ **{:get type '' $_blk} 'text') {
+                        _out=$_out^**{:get text '' $_blk}
+                    }
+                }
+                yield $_out
+            }
+            yield ''
+        }
+    }
+
+    fn _acp_parse_json_text {
+        _text=$1 _doc=() _py='' {
+            if (_doc={:parse json $_text >[2]/dev/null}) {
+                if (~ **{':dict?' $_doc} true) {
+                    yield $_doc
+                }
+            }
+            _py={_find_in_path 'python3'} || {
+                echo 'ai: acp response was not valid JSON' >[1=2]
+                return 1
+            }
+            if (! _doc={
+                printf '%s' $_text | $_py -c '
+import json, re, sys
+raw = sys.stdin.read().strip()
+# Strip markdown code fences if present.
+m = re.search(r"```(?:json)?\s*\n(.*?)\n```", raw, flags=re.S)
+cand = m.group(1).strip() if m else raw
+dec = json.JSONDecoder()
+for text in (cand, raw):
+    idx = 0
+    while True:
+        pos = text.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, _ = dec.raw_decode(text, pos)
+            if isinstance(obj, dict):
+                sys.stdout.write(json.dumps(obj, separators=(",", ":")))
+                sys.exit(0)
+        except Exception:
+            pass
+        idx = pos + 1
+sys.exit(1)
+' | :read json -
+            }) {
+                echo 'ai: acp response did not contain a valid JSON object' >[1=2]
+                return 1
+            }
+            yield $_doc
+        }
+    }
+
+    fn _acp_send_turn {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _sid='' _ptext='' _rules=() _rid=() _btrue=() _bfalse=() _rec_auto=() _msg=() _spec=() _res=() _resp=() _events=() _ev=() _chunk='' _text='' _doc=() _stop='' {
+            _key={:get key '' $_conn}
+            _sid={:get resume_session_id '' $_req}
+            if (~ $_sid '') {
+                echo 'ai: acp send_turn missing session_id' >[1=2]
+                return 1
+            }
+            _ptext={_acp_build_prompt_text $_req}
+            _rules={_acp_auto_reply_rules}
+            _transport_req_id=`{expr $_transport_req_id + 1}
+            _rid={:to-integer $_transport_req_id}
+            _btrue={:to-boolean true}
+            _bfalse={:to-boolean false}
+            _rec_auto=$_bfalse
+            if (~ $#RCRS_AI_ACP_INBOX_PERMISSIONS 1 && ! ~ $RCRS_AI_ACP_INBOX_PERMISSIONS '' '0' 'false' 'no') {
+                _rec_auto=$_btrue
+            }
+            _msg={{
+                jsonrpc: '2.0',
+                id: $_rid,
+                method: 'session/prompt',
+                params: {{
+                    sessionId: $_sid,
+                    prompt: {{
+                        {{type: 'text', text: $_ptext}},
+                    }},
+                }},
+            }}
+            _spec={{
+                message: $_msg,
+                expect_id: $_rid,
+                stop_on_id_response: $_btrue,
+                notify_methods: {{'inbox/count'}},
+                auto_reply: $_rules,
+                record_auto_replied: $_rec_auto,
+            }}
+            _res={transport-stream --key $_key $_spec} || return 1
+            _resp={:get response {{:}} $_res}
+            _acp_check_rpc_error $_resp 'session/prompt' || return 1
+
+            _events={:get events {{}} $_res}
+            for (_ev in *{$_events}) {
+                _chunk={_acp_extract_chunk_text $_ev}
+                if (! ~ $_chunk '') {
+                    _text=$_text^$_chunk
+                }
+            }
+            if (~ $_text '') {
+                _stop={:get {{result, stopReason}} '' $_resp}
+                if (! ~ $_stop '') {
+                    echo 'ai: acp session/prompt returned empty output (stopReason='^$_stop^')' >[1=2]
+                } else {
+                    echo 'ai: acp session/prompt returned empty output' >[1=2]
+                }
+                return 1
+            }
+
+            _doc={_acp_parse_json_text $_text} || return 1
+            yield {{
+                payload: $_doc,
+                session_id: $_sid,
+                conn: $_conn,
+            }}
+        }
+    }
+
+    # Register standard `acp` wire protocol adapter on load.
+    if (whatis 'ai:register-protocol' >/dev/null >[2]/dev/null) {
+        _acp_dc=() _acp_cn=() _acp_es=() _acp_st=() {
+            _acp_dc={:ref _acp_default_cmd}
+            _acp_cn={:ref _acp_connect}
+            _acp_es={:ref _acp_ensure_session}
+            _acp_st={:ref _acp_send_turn}
+            register-protocol 'acp' {{
+                default_cmd: $_acp_dc,
+                connect: $_acp_cn,
+                ensure_session: $_acp_es,
+                send_turn: $_acp_st,
+                supports_no_tools: 'no',
+            }}
+        }
+    }
+}

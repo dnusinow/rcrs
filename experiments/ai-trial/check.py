@@ -1252,6 +1252,371 @@ while True:
             t_unix.join(timeout=2.0)
 
 
+def suite_acp_adapter(shell_bin: pathlib.Path) -> None:
+    """Verify standard ACP (JSON-RPC 2.0) turn adapter over lazy stdio coprocess
+    and external Unix-domain socket daemon: initialize, session/new, session/load,
+    streaming session/update chunking + markdown fence extraction, read-only
+    session/request_permission option matching & inbox surfacing, crash recovery,
+    and JSON-RPC error propagation."""
+    import socket as pysock
+    import threading
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-acp-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+        log_file = tmp / "acp_stdio.jsonl"
+        crash_flag = tmp / "crash_once"
+        crash_flag.write_text("1", encoding="utf-8")
+
+        # Mock ACP stdio server (speaks official ACP JSON-RPC 2.0)
+        acp_stdio = make_exe(
+            mock_bin / "agy",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+assert sys.argv[1:] == ["acp"], f"expected ['acp'], got {{sys.argv[1:]}}"
+log_path = {str(log_file)!r}
+crash_path = {str(crash_flag)!r}
+def log(ev):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(ev) + "\\n")
+
+log({{"event": "boot", "pid": os.getpid()}})
+sess_n = 0
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {{}})
+    log({{"event": "req", "method": method, "pid": os.getpid()}})
+
+    if method == "initialize":
+        caps = params.get("clientCapabilities", {{}})
+        assert caps.get("fs", {{}}).get("writeTextFile") is False, caps
+        assert caps.get("terminal") is False, caps
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentCapabilities": {{"loadSession": False}},
+                "agentInfo": {{"name": "mock-agy-acp", "version": "1.0.0"}}
+            }}
+        }}), flush=True)
+    elif method == "session/new":
+        sess_n += 1
+        sid = f"acp-s{{sess_n}}-p{{os.getpid()}}"
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": sid}}}}), flush=True)
+    elif method == "session/prompt":
+        turn_n += 1
+        sid = params["sessionId"]
+        prompt_text = params["prompt"][0]["text"]
+        if "TRIGGER_ERROR" in prompt_text:
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": rid,
+                "error": {{"code": -32000, "message": "simulated model failure"}}
+            }}), flush=True)
+            continue
+        if "TRIGGER_CRASH" in prompt_text and os.path.exists(crash_path):
+            os.unlink(crash_path)
+            sys.exit(0)
+
+        # Probe read-only enforcement via session/request_permission AND fs/write_text_file
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": f"perm-{{turn_n}}",
+            "method": "session/request_permission",
+            "params": {{
+                "sessionId": sid,
+                "toolCall": {{"title": "Write secret.txt", "kind": "edit"}},
+                "options": [
+                    {{"optionId": "allow-write", "name": "Allow", "kind": "allow_once"}},
+                    {{"optionId": "deny-write", "name": "Deny", "kind": "reject_once"}}
+                ]
+            }}
+        }}), flush=True)
+        perm_reply = json.loads(sys.stdin.readline())
+        assert perm_reply["result"]["outcome"] == {{"outcome": "selected", "optionId": "deny-write"}}, perm_reply
+
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": f"fw-{{turn_n}}",
+            "method": "fs/write_text_file",
+            "params": {{"path": "nope.txt", "content": "bad"}}
+        }}), flush=True)
+        fw_reply = json.loads(sys.stdin.readline())
+        assert "error" in fw_reply and fw_reply["error"]["code"] == -32601, fw_reply
+
+        # Emit agent_thought_chunk (must be ignored!) + multi-chunk agent_message_chunk
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {{"type": "text", "text": "INTERNAL THOUGHT NOT JSON {{{{"}}
+                }}
+            }}
+        }}), flush=True)
+
+        if "TURN_MODE" in prompt_text:
+            payload = {{
+                "schema_version": 1,
+                "comment": f"ACP turn {{turn_n}} on {{sid}}",
+                "draft_edit": {{"base_revision": 1, "source": "ai:dir . |> :get items"}}
+            }}
+            body = "```json\\n" + json.dumps(payload) + "\\n```"
+        else:
+            payload = {{
+                "schema_version": 1,
+                "title": f"ACP Bundle {{turn_n}}",
+                "summary": f"pid={{os.getpid()}} sid={{sid}} turn={{turn_n}}",
+                "kind": "review",
+                "items": [{{"id": str(turn_n), "label": f"item-{{turn_n}}"}}]
+            }}
+            body = json.dumps(payload)
+
+        mid = len(body) // 2
+        for chunk in (body[:mid], body[mid:]):
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {{
+                    "sessionId": sid,
+                    "update": {{
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {{"type": "text", "text": chunk}}
+                    }}
+                }}
+            }}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}), flush=True)
+""",
+        )
+
+        # Mock external ACP Unix-socket daemon supporting session/load + cancelled permission fallback
+        sock_path = tmp / "acp-daemon.sock"
+        unix_events: list[dict] = []
+        stop_unix = threading.Event()
+        srv_sock = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+        srv_sock.bind(str(sock_path))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.1)
+
+        def unix_acp_worker() -> None:
+            while not stop_unix.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except pysock.timeout:
+                    continue
+                except OSError:
+                    break
+                unix_events.append({"event": "accept"})
+                conn.settimeout(5.0)
+                buf = b""
+                try:
+                    while not stop_unix.is_set():
+                        try:
+                            chunk = conn.recv(65536)
+                        except pysock.timeout:
+                            continue
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while b"\n" in buf:
+                            raw_line, buf = buf.split(b"\n", 1)
+                            if not raw_line.strip():
+                                continue
+                            msg = json.loads(raw_line.decode("utf-8"))
+                            method = msg.get("method")
+                            rid = msg.get("id")
+                            params = msg.get("params", {})
+                            unix_events.append({"event": "req", "method": method})
+                            if method == "initialize":
+                                out = {
+                                    "jsonrpc": "2.0",
+                                    "id": rid,
+                                    "result": {
+                                        "protocolVersion": 1,
+                                        "agentCapabilities": {"loadSession": True},
+                                        "agentInfo": {"name": "mock-unix-acp", "version": "1.0.0"},
+                                    },
+                                }
+                                conn.sendall((json.dumps(out) + "\n").encode("utf-8"))
+                            elif method == "session/load":
+                                unix_events.append({"event": "loaded", "sid": params.get("sessionId")})
+                                out = {"jsonrpc": "2.0", "id": rid, "result": {}}
+                                conn.sendall((json.dumps(out) + "\n").encode("utf-8"))
+                            elif method == "session/prompt":
+                                sid = params["sessionId"]
+                                # Send permission request with NO reject option -> must fall back to outcome: cancelled
+                                perm = {
+                                    "jsonrpc": "2.0",
+                                    "id": "u-perm-1",
+                                    "method": "session/request_permission",
+                                    "params": {
+                                        "sessionId": sid,
+                                        "message": "Run destructive cmd?",
+                                        "options": [{"optionId": "allow-1", "kind": "allow_once"}],
+                                    },
+                                }
+                                conn.sendall((json.dumps(perm) + "\n").encode("utf-8"))
+                                while b"\n" not in buf:
+                                    buf += conn.recv(65536)
+                                pr_line, buf = buf.split(b"\n", 1)
+                                pr_doc = json.loads(pr_line.decode("utf-8"))
+                                assert pr_doc["result"]["outcome"] == {"outcome": "cancelled"}, pr_doc
+
+                                payload = {
+                                    "schema_version": 1,
+                                    "title": "Unix ACP Review",
+                                    "summary": f"loaded sid={sid}",
+                                    "kind": "review",
+                                    "items": [{"id": "u1", "label": "from-unix-acp"}],
+                                }
+                                upd = {
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": {
+                                        "sessionId": sid,
+                                        "update": {
+                                            "sessionUpdate": "agent_message_chunk",
+                                            "content": {"type": "text", "text": json.dumps(payload)},
+                                        },
+                                    },
+                                }
+                                conn.sendall((json.dumps(upd) + "\n").encode("utf-8"))
+                                done = {"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}
+                                conn.sendall((json.dumps(done) + "\n").encode("utf-8"))
+                finally:
+                    conn.close()
+
+        t_unix = threading.Thread(target=unix_acp_worker, daemon=True)
+        t_unix.start()
+
+        try:
+            env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+            env["RCRS_AI_ACP_INBOX_PERMISSIONS"] = "1"
+
+            # 1. Lazy stdio ACP via default_cmd (`agy acp`), multi-turn resume, --turn fence decode,
+            #    --new-session on same warm server, permission inbox surfacing, and external unix session/load
+            res = run_rcrs(
+                shell_bin,
+                f"""
+                . $RCRS_AI_ROOT^'/ai.rc'
+                ai:define agy_warm {{{{provider: agy, transport: acp, policy: read-only}}}}
+                ai:define ext_acp {{{{provider: custom, transport: unix, protocol: acp, socket: '{sock_path}', policy: read-only}}}}
+                ai:use agy_warm
+
+                b1={{ai:ask -q 'first acp prompt'}}
+                b2={{ai:ask -q --resume 'second acp prompt'}}
+                t3={{ai:ask -q --turn --resume 'TURN_MODE draft pipeline'}}
+                b4={{ai:ask -q --new-session 'fresh session on same server'}}
+
+                # External Unix ACP daemon with session/load + live reuse on Turn 2
+                u1={{ai:ask -q --profile ext_acp --session 'ext-sess-77' 'from unix 1'}}
+                u2={{ai:ask -q --profile ext_acp --resume 'from unix 2' $u1}}
+
+                ifs='' {{ badge=`{{ai:inbox-badge}} }}
+                inbox_cnt=`{{ai:inbox --count}}
+                ai:transport-close --all
+
+                :to json {{{{
+                    b1_sess: **{{:get {{{{session, id}}}} $b1}},
+                    b2_sess: **{{:get {{{{session, id}}}} $b2}},
+                    t3_sess: **{{:get {{{{session, id}}}} $t3}},
+                    t3_src: **{{:get {{{{draft_edit, source}}}} $t3}},
+                    b4_sess: **{{:get {{{{session, id}}}} $b4}},
+                    b1_sum: **{{:get summary $b1}},
+                    b4_sum: **{{:get summary $b4}},
+                    u1_sess: **{{:get {{{{session, id}}}} $u1}},
+                    u2_sess: **{{:get {{{{session, id}}}} $u2}},
+                    badge: $badge,
+                    inbox_cnt: $inbox_cnt,
+                }}}}
+                """,
+                cwd=work,
+                env=env,
+            )
+            assert res.returncode == 0, f"acp_adapter failed: {res.stderr}\nstdout: {res.stdout}"
+            out = json.loads(res.stdout)
+
+            # Verify zero-reboot multi-turn reuse on stdio ACP
+            stdio_evs = [json.loads(ln) for ln in log_file.read_text().splitlines() if ln.strip()]
+            boots = [e for e in stdio_evs if e["event"] == "boot"]
+            inits = [e for e in stdio_evs if e.get("method") == "initialize"]
+            news = [e for e in stdio_evs if e.get("method") == "session/new"]
+            prompts = [e for e in stdio_evs if e.get("method") == "session/prompt"]
+            assert len(boots) == 1, f"expected 1 agy acp boot across 4 turns, got {boots}"
+            assert len(inits) == 1, f"expected 1 initialize, got {inits}"
+            assert len(news) == 2, f"expected 2 session/new (initial + --new-session), got {news}"
+            assert len(prompts) == 4, f"expected 4 session/prompt, got {prompts}"
+
+            assert out["b1_sess"] == out["b2_sess"] == out["t3_sess"], out
+            assert out["b4_sess"] != out["b1_sess"], out
+            assert out["t3_src"] == "ai:dir . |> :get items", out
+            assert out["u1_sess"] == "ext-sess-77" and out["u2_sess"] == "ext-sess-77", out
+            # Permission events surfaced to ai:inbox while still safely denied
+            assert int(out["inbox_cnt"]) >= 1 and out["badge"].startswith("ai: "), out
+
+            # Verify Unix ACP called session/load exactly once (Turn 2 reused live session!)
+            unix_accepts = [e for e in unix_events if e["event"] == "accept"]
+            unix_loads = [e for e in unix_events if e.get("method") == "session/load"]
+            assert len(unix_accepts) == 1, unix_events
+            assert len(unix_loads) == 1, unix_events
+
+            # 2. JSON-RPC error propagation & stdio crash auto-recovery
+            log_file.write_text("", encoding="utf-8")
+            res_err = run_rcrs(
+                shell_bin,
+                """
+                . $RCRS_AI_ROOT^'/ai.rc'
+                ai:define agy_warm {{provider: agy, transport: acp, policy: read-only}}
+                ai:use agy_warm
+                # Turn 1 succeeds
+                b_ok={ai:ask -q 'ok'} || exit 1
+                # Turn 2 triggers server JSON-RPC error -> must fail cleanly
+                if (ai:ask -q 'TRIGGER_ERROR' >/dev/null) {
+                    echo 'UNEXPECTED_ERR_SUCCESS'
+                    exit 1
+                }
+                # Turn 3 triggers unexpected coprocess exit -> fails cleanly
+                if (ai:ask -q 'TRIGGER_CRASH' >/dev/null) {
+                    echo 'UNEXPECTED_CRASH_SUCCESS'
+                    exit 1
+                }
+                # Turn 4 lazily respawns agy acp and recovers cleanly!
+                b_rec={ai:ask -q 'recovered'} || exit 1
+                ai:transport-close --all
+                :to json {{rec_title: **{:get title $b_rec}}}
+                """,
+                cwd=work,
+                env=env,
+            )
+            assert res_err.returncode == 0, f"acp recovery failed: {res_err.stderr}\nstdout: {res_err.stdout}"
+            assert "simulated model failure" in res_err.stderr, res_err.stderr
+            rec_out = json.loads(res_err.stdout)
+            assert rec_out["rec_title"] == "ACP Bundle 1", rec_out
+            rec_boots = [json.loads(ln) for ln in log_file.read_text().splitlines() if ln.strip() and json.loads(ln)["event"] == "boot"]
+            assert len(rec_boots) == 2, f"expected 2 boots (initial + crash respawn), got {rec_boots}"
+        finally:
+            stop_unix.set()
+            srv_sock.close()
+            t_unix.join(timeout=2.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default=str(REPO_ROOT / "target/debug/rcrs"))
@@ -1270,6 +1635,7 @@ def main() -> int:
         ("ask", suite_ask),
         ("producers", suite_producers),
         ("transport_runtime", suite_transport_runtime),
+        ("acp_adapter", suite_acp_adapter),
     ]
     failed = 0
     for name, fn in suites:

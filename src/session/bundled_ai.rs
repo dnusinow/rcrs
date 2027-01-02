@@ -18,6 +18,10 @@ const MODULES: &[(&str, &str)] = &[
         "transport.rc",
         include_str!("../../examples/ai/transport.rc"),
     ),
+    (
+        "protocol_acp.rc",
+        include_str!("../../examples/ai/protocol_acp.rc"),
+    ),
     ("ask.rc", include_str!("../../examples/ai/ask.rc")),
     (
         "producers.rc",
@@ -140,6 +144,10 @@ mod tests {
                     .functions()
                     .any(|name| name == b"ai:transport-connect"),
                 "ai:transport-connect missing for {dialect:?}"
+            );
+            assert!(
+                shell.functions().any(|name| name == b"ai:_acp_send_turn"),
+                "ai:_acp_send_turn missing for {dialect:?}"
             );
         }
     }

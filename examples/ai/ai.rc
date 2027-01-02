@@ -80,7 +80,7 @@ namespace ai {
 
 if (ai:_loader_resolve_root $*) {
     _ai_failed=no _ai_mod='' _ai_mf='' _ai_smf='' {
-        for (_ai_mod in core.rc config.rc browse.rc decide.rc endpoints.rc transport.rc ask.rc producers.rc panel.rc) {
+        for (_ai_mod in core.rc config.rc browse.rc decide.rc endpoints.rc transport.rc protocol_acp.rc ask.rc producers.rc panel.rc) {
             _ai_mf=$'ai:root'^'/'^$_ai_mod
             _ai_smf={ai:_loader_safe_path $_ai_mf}
             if (test -f $_ai_smf) {

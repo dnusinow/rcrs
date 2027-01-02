@@ -154,7 +154,7 @@ namespace ai {
             if (~ $_p acp codex-app-server claude-stream-json custom) {
                 return 0
             }
-            if (~ $#_protocols 1 && ~ **{':dict?' $_protocols} true && ~ **{':has?' $_p $_protocols} true) {
+            if (! ~ $#_protocols 0 && ~ **{':dict?' $_protocols} true && ~ **{':has?' $_p $_protocols} true) {
                 return 0
             }
             return 1
