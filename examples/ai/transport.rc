@@ -27,6 +27,21 @@ namespace ai {
     if (~ $#_transport_events 0) {
         _transport_events={{}}
     }
+    if (~ $#_transport_last_stale 0) {
+        _transport_last_stale='no'
+    }
+    if (~ $#_transport_suppress_stale_err 0) {
+        _transport_suppress_stale_err='no'
+    }
+    if (~ $#_trace_stream_enabled 0) {
+        _trace_stream_enabled='no'
+    }
+    if (~ $#_trace_last_stream 0) {
+        _trace_last_stream={{:}}
+    }
+    if (~ $#_trace_last_turn 0) {
+        _trace_last_turn={{:}}
+    }
 
     # Fast prompt-theme segment helper: returns `ai: N` when pending > 0, else empty.
     fn inbox-badge {
@@ -247,12 +262,437 @@ import fcntl
 import json
 import os
 import select
-import shutil
-import signal
-import socket
-import subprocess
 import sys
 import time
+
+_ANSI_CSI_RE = None
+_SHELL_NAMES = {"sh", "bash", "zsh", "dash", "ksh", "fish", "rc", "rcrs"}
+
+
+def _clean_progress_text(val: object, max_len: int = 72) -> str:
+    global _ANSI_CSI_RE
+    if isinstance(val, list):
+        parts = [str(p) for p in val if p is not None and str(p) != ""]
+        if (
+            len(parts) >= 3
+            and os.path.basename(parts[0]) in _SHELL_NAMES
+            and parts[1] in ("-c", "-lc", "-ic")
+        ):
+            s = parts[2]
+        else:
+            s = " ".join(parts)
+    elif val is None:
+        return ""
+    else:
+        s = str(val)
+    if "\x1b" in s:
+        if _ANSI_CSI_RE is None:
+            import re
+            _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+        s = _ANSI_CSI_RE.sub("", s)
+    s = "".join(" " if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in s)
+    s = " ".join(s.split())
+    if len(s) > max_len:
+        if max_len <= 3:
+            return s[:max_len]
+        return s[: max_len - 3] + "..."
+    return s
+
+
+def _format_tool_label(name: str, inp: object = None) -> str:
+    clean_name = _clean_progress_text(name, 32)
+    arg = ""
+    if isinstance(inp, dict):
+        for key in ("command", "cmd", "path", "file_path", "filePath", "pattern", "query", "url"):
+            val = inp.get(key)
+            if val:
+                arg = _clean_progress_text(val, 64)
+                if arg:
+                    break
+    elif isinstance(inp, (str, list)):
+        arg = _clean_progress_text(inp, 64)
+    lower = clean_name.lower()
+    if not clean_name or lower in ("commandexecution", "execcommand", "shellcommand", "localshellcall"):
+        return arg or "shell"
+    if arg:
+        return f"{clean_name}: {arg}"
+    return clean_name
+
+
+def new_progress_state() -> dict:
+    return {
+        "phase": "waiting",
+        "active_tools": {},
+        "tool_calls": 0,
+        "chunks": 0,
+        "last_emit_at": 0.0,
+        "last_emitted_chunks": 0,
+    }
+
+
+def extract_progress_update(msg: dict, state: dict) -> bool:
+    if not isinstance(msg, dict):
+        return False
+    method = msg.get("method")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+
+    # 1. Codex app-server notifications
+    if method == "turn/started":
+        if state["phase"] == "waiting":
+            state["phase"] = "thinking"
+            return True
+        return False
+
+    if method == "item/started":
+        item = params.get("item") if isinstance(params.get("item"), dict) else {}
+        itype = str(item.get("type") or "")
+        iid = str(item.get("id") or itype or f"tool-{state['tool_calls'] + 1}")
+        if itype in ("commandExecution", "execCommand", "shellCommand", "localShellCall"):
+            inp = item.get("input") if isinstance(item.get("input"), dict) else {}
+            cmd = item.get("command") or item.get("parsedCmd") or inp.get("command") or inp.get("cmd")
+            lbl = _format_tool_label(itype, {"command": cmd} if cmd else inp)
+            if iid not in state["active_tools"]:
+                state["tool_calls"] += 1
+            state["active_tools"][iid] = lbl
+            state["phase"] = "tool"
+            return True
+        if itype in ("mcpToolCall", "toolCall", "functionCall", "dynamicToolCall"):
+            tname = str(item.get("tool") or item.get("name") or "")
+            srv = str(item.get("server") or "")
+            full_name = f"{srv}/{tname}" if (srv and tname) else (tname or srv or "tool")
+            lbl = _format_tool_label(full_name, item.get("arguments") or item.get("input"))
+            if iid not in state["active_tools"]:
+                state["tool_calls"] += 1
+            state["active_tools"][iid] = lbl
+            state["phase"] = "tool"
+            return True
+        if itype in ("webSearch", "fileChange", "fileRead"):
+            arg = item.get("query") or item.get("path") or ""
+            if not arg and isinstance(item.get("changes"), list) and item["changes"]:
+                first = item["changes"][0]
+                if isinstance(first, dict):
+                    arg = first.get("path") or ""
+            lbl = _format_tool_label(itype, {"query": arg} if arg else None)
+            if iid not in state["active_tools"]:
+                state["tool_calls"] += 1
+            state["active_tools"][iid] = lbl
+            state["phase"] = "tool"
+            return True
+        if itype == "reasoning":
+            if not state["active_tools"] and state["phase"] != "reasoning":
+                state["phase"] = "reasoning"
+                return True
+            return False
+        if itype == "agentMessage":
+            if not state["active_tools"] and state["phase"] != "streaming":
+                state["phase"] = "streaming"
+                return True
+            return False
+        return False
+
+    if method == "item/completed":
+        item = params.get("item") if isinstance(params.get("item"), dict) else {}
+        itype = str(item.get("type") or "")
+        iid = str(item.get("id") or "")
+        if iid and iid in state["active_tools"]:
+            del state["active_tools"][iid]
+            if not state["active_tools"]:
+                state["phase"] = "streaming" if state["chunks"] > 0 else "thinking"
+            return True
+        if itype in (
+            "commandExecution",
+            "execCommand",
+            "shellCommand",
+            "localShellCall",
+            "mcpToolCall",
+            "toolCall",
+            "functionCall",
+            "dynamicToolCall",
+            "webSearch",
+            "fileChange",
+            "fileRead",
+        ) and state["active_tools"]:
+            last_k = next(reversed(state["active_tools"]))
+            del state["active_tools"][last_k]
+            if not state["active_tools"]:
+                state["phase"] = "streaming" if state["chunks"] > 0 else "thinking"
+            return True
+        if itype == "agentMessage" and state["chunks"] == 0 and item.get("text"):
+            state["chunks"] = 1
+            if not state["active_tools"]:
+                state["phase"] = "streaming"
+            return True
+        return False
+
+    if method == "item/agentMessage/delta":
+        state["chunks"] += 1
+        was_streaming = state["phase"] == "streaming" and not state["active_tools"]
+        if not state["active_tools"]:
+            state["phase"] = "streaming"
+        return state["chunks"] == 1 or not was_streaming
+
+    if method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+        if not state["active_tools"] and state["phase"] != "reasoning":
+            state["phase"] = "reasoning"
+            return True
+        return False
+
+    if method == "codex/event/exec_command_begin":
+        ev_msg = params.get("msg") if isinstance(params.get("msg"), dict) else {}
+        cmd = ev_msg.get("command") or ev_msg.get("parsed_cmd")
+        cid_k = str(ev_msg.get("call_id") or "exec")
+        if cid_k not in state["active_tools"]:
+            state["tool_calls"] += 1
+        state["active_tools"][cid_k] = _format_tool_label("commandExecution", {"command": cmd} if cmd else None)
+        state["phase"] = "tool"
+        return True
+
+    if method == "codex/event/exec_command_end":
+        ev_msg = params.get("msg") if isinstance(params.get("msg"), dict) else {}
+        cid_k = str(ev_msg.get("call_id") or "exec")
+        if cid_k in state["active_tools"]:
+            del state["active_tools"][cid_k]
+        elif state["active_tools"]:
+            del state["active_tools"][next(reversed(state["active_tools"]))]
+        if not state["active_tools"]:
+            state["phase"] = "streaming" if state["chunks"] > 0 else "thinking"
+        return True
+
+    if method == "codex/event/agent_message_delta":
+        state["chunks"] += 1
+        was_streaming = state["phase"] == "streaming" and not state["active_tools"]
+        if not state["active_tools"]:
+            state["phase"] = "streaming"
+        return state["chunks"] == 1 or not was_streaming
+
+    # 2. ACP `session/update` notifications
+    if method == "session/update":
+        upd = params.get("update") if isinstance(params.get("update"), dict) else params
+        if not isinstance(upd, dict):
+            return False
+        kind = str(upd.get("sessionUpdate") or upd.get("type") or "")
+        if kind in ("tool_call", "tool_call_update"):
+            tc_id = str(upd.get("toolCallId") or upd.get("id") or "acp-tool")
+            st = str(upd.get("status") or "").lower()
+            title = upd.get("title") or ""
+            raw_in = upd.get("rawInput") if upd.get("rawInput") is not None else upd.get("input")
+            tname = str(title or upd.get("name") or upd.get("kind") or "tool")
+            if st in ("completed", "failed", "cancelled", "canceled"):
+                removed = state["active_tools"].pop(tc_id, None)
+                if removed is None and kind == "tool_call":
+                    state["tool_calls"] += 1
+                if not state["active_tools"]:
+                    state["phase"] = "streaming" if state["chunks"] > 0 else "thinking"
+                return True
+            lbl = _clean_progress_text(title, 72) if title else _format_tool_label(tname, raw_in)
+            if tc_id not in state["active_tools"]:
+                state["tool_calls"] += 1
+            state["active_tools"][tc_id] = lbl or "tool"
+            state["phase"] = "tool"
+            return True
+        if kind == "agent_message_chunk":
+            state["chunks"] += 1
+            was_streaming = state["phase"] == "streaming" and not state["active_tools"]
+            if not state["active_tools"]:
+                state["phase"] = "streaming"
+            return state["chunks"] == 1 or not was_streaming
+        if kind == "agent_thought_chunk":
+            if not state["active_tools"] and state["phase"] not in ("reasoning", "streaming"):
+                state["phase"] = "reasoning"
+                return True
+            return False
+        return False
+
+    # 3. Claude Code `stream-json` NDJSON events
+    m_type = msg.get("type")
+    if m_type == "system":
+        if state["phase"] == "waiting":
+            state["phase"] = "thinking"
+            return True
+        return False
+
+    if m_type == "assistant":
+        m = msg.get("message") if isinstance(msg.get("message"), dict) else {}
+        content = m.get("content")
+        significant = False
+        if isinstance(content, str) and content:
+            state["chunks"] += 1
+            was_streaming = state["phase"] == "streaming" and not state["active_tools"]
+            if not state["active_tools"]:
+                state["phase"] = "streaming"
+            return state["chunks"] == 1 or not was_streaming
+        if isinstance(content, list):
+            for blk in content:
+                if not isinstance(blk, dict):
+                    continue
+                btype = blk.get("type")
+                if btype == "tool_use":
+                    tid = str(blk.get("id") or blk.get("name") or f"tool-{state['tool_calls'] + 1}")
+                    lbl = _format_tool_label(str(blk.get("name") or "tool"), blk.get("input"))
+                    if tid not in state["active_tools"]:
+                        state["tool_calls"] += 1
+                    state["active_tools"][tid] = lbl
+                    state["phase"] = "tool"
+                    significant = True
+                elif btype == "thinking":
+                    if not state["active_tools"] and state["phase"] != "reasoning":
+                        state["phase"] = "reasoning"
+                        significant = True
+                elif btype == "text" and blk.get("text"):
+                    state["chunks"] += 1
+                    if not state["active_tools"]:
+                        if state["phase"] != "streaming":
+                            significant = True
+                        state["phase"] = "streaming"
+                    if state["chunks"] == 1:
+                        significant = True
+        return significant
+
+    if m_type == "user":
+        m = msg.get("message") if isinstance(msg.get("message"), dict) else {}
+        content = m.get("content")
+        changed = False
+        if isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    tid = str(blk.get("tool_use_id") or "")
+                    if tid and tid in state["active_tools"]:
+                        del state["active_tools"][tid]
+                        changed = True
+        if changed and not state["active_tools"]:
+            state["phase"] = "streaming" if state["chunks"] > 0 else "thinking"
+        return changed
+
+    if m_type == "tool_progress":
+        tid = str(msg.get("tool_use_id") or msg.get("tool_name") or "tool")
+        lbl = _clean_progress_text(msg.get("tool_name") or "tool", 72) or "tool"
+        if tid not in state["active_tools"]:
+            state["tool_calls"] += 1
+        state["active_tools"][tid] = lbl
+        state["phase"] = "tool"
+        return True
+
+    if m_type == "stream_event":
+        ev = msg.get("event") if isinstance(msg.get("event"), dict) else {}
+        etype = ev.get("type")
+        if etype == "content_block_start":
+            cb = ev.get("content_block") if isinstance(ev.get("content_block"), dict) else {}
+            cbtype = cb.get("type")
+            if cbtype == "tool_use":
+                tid = str(cb.get("id") or cb.get("name") or f"tool-{state['tool_calls'] + 1}")
+                lbl = _format_tool_label(str(cb.get("name") or "tool"), cb.get("input"))
+                if tid not in state["active_tools"]:
+                    state["tool_calls"] += 1
+                state["active_tools"][tid] = lbl
+                state["phase"] = "tool"
+                return True
+            if cbtype == "thinking":
+                if not state["active_tools"] and state["phase"] != "reasoning":
+                    state["phase"] = "reasoning"
+                    return True
+            if cbtype == "text":
+                if not state["active_tools"] and state["phase"] != "streaming":
+                    state["phase"] = "streaming"
+                    return True
+            return False
+        if etype == "content_block_delta":
+            delta = ev.get("delta") if isinstance(ev.get("delta"), dict) else {}
+            dtype = delta.get("type")
+            if dtype == "text_delta":
+                state["chunks"] += 1
+                was_streaming = state["phase"] == "streaming" and not state["active_tools"]
+                if not state["active_tools"]:
+                    state["phase"] = "streaming"
+                return state["chunks"] == 1 or not was_streaming
+            if dtype == "thinking_delta":
+                if not state["active_tools"] and state["phase"] != "reasoning":
+                    state["phase"] = "reasoning"
+                    return True
+        return False
+
+    return False
+
+
+def build_progress_packet(state: dict) -> dict:
+    active = state["active_tools"]
+    tool = ""
+    if active:
+        vals = list(active.values())
+        tool = vals[-1]
+        if len(vals) > 1:
+            tool = f"{tool} (+{len(vals) - 1})"
+    return {
+        "_progress": True,
+        "phase": "tool" if tool else state["phase"],
+        "tool": tool,
+        "tool_calls": state["tool_calls"],
+        "chunks": state["chunks"],
+    }
+
+
+def should_enable_progress(req: dict) -> bool:
+    if req.get("op") != "stream":
+        return False
+    spec_val = req.get("progress")
+    if spec_val is False:
+        return False
+    if isinstance(spec_val, str) and spec_val.strip().lower() in ("0", "false", "no", "off"):
+        return False
+    env_val = os.environ.get("RCRS_AI_PROGRESS", "").strip().lower()
+    if env_val in ("0", "false", "no", "off"):
+        return False
+    if env_val in ("1", "true", "yes", "on"):
+        return True
+    return sys.stderr.isatty()
+
+
+def format_progress_line(
+    label: str,
+    spin_ch: str,
+    phase: str,
+    tool: str,
+    tool_calls: int,
+    chunks: int,
+    elapsed: float,
+    max_cols: int,
+) -> str:
+    prefix = f"ai [{label}] {spin_ch} "
+    meta: list[str] = []
+    if tool:
+        body = f"tool: {tool}"
+        if chunks > 0:
+            meta.append(f"{chunks} {'chunk' if chunks == 1 else 'chunks'}")
+    elif phase == "streaming" or chunks > 0:
+        body = "streaming"
+        if tool_calls > 0:
+            meta.append(f"{tool_calls} {'tool' if tool_calls == 1 else 'tools'}")
+        meta.append(f"{chunks} {'chunk' if chunks == 1 else 'chunks'}")
+    else:
+        body = phase or "waiting"
+        if tool_calls > 0:
+            meta.append(f"{tool_calls} {'tool' if tool_calls == 1 else 'tools'}")
+    meta.append(f"{elapsed:.1f}s")
+    suffix = f" ({', '.join(meta)})"
+    line = f"{prefix}{body}{suffix}"
+    if len(line) > max_cols:
+        avail = max_cols - len(prefix) - len(suffix)
+        if avail >= 8:
+            body = body[: avail - 3] + "..."
+            line = f"{prefix}{body}{suffix}"
+        else:
+            line = line[:max_cols]
+    return line
+
+
+def send_ctrl_progress(res_fd: int, cid: str, obj: dict) -> None:
+    out = dict(obj)
+    if cid:
+        out["cid"] = cid
+    payload = (json.dumps(out, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        write_all_nonblock(res_fd, payload, timeout=0.5)
+    except Exception:
+        pass
 
 
 def write_all_nonblock(fd: int, data: bytes, timeout: float = 10.0) -> None:
@@ -304,7 +744,281 @@ def send_ctrl_reply(res_fd: int, cid: str, obj: dict) -> None:
         pass
 
 
+def _trunc_label(text: str, limit: int = 60) -> str:
+    clean = " ".join(str(text).split())
+    if len(clean) > limit:
+        return clean[: limit - 3] + "..."
+    return clean
+
+
+def _trace_ms(start_ns: int, now_ns: int) -> int:
+    return max(0, int(round((now_ns - start_ns) / 1_000_000)))
+
+
+def _trace_new(start_ns: int) -> dict:
+    return {
+        "start_ns": start_ns,
+        "turn_ack_ms": None,
+        "first_event_ms": None,
+        "turn_complete_ms": None,
+        "stream_delta_count": 0,
+        "assistant_text_count": 0,
+        "event_count": 0,
+        "tool_calls": [],
+        "open_tools": {},
+    }
+
+
+def _trace_codex_item_label(item: dict, itype: str) -> str:
+    raw_cmd = item.get("command")
+    if isinstance(raw_cmd, list) and raw_cmd:
+        cmd = " ".join(str(x) for x in raw_cmd)
+        return _trunc_label(f"{itype}: {cmd}")
+    if isinstance(raw_cmd, str) and raw_cmd.strip():
+        return _trunc_label(f"{itype}: {raw_cmd}")
+    tool = item.get("tool") or item.get("name")
+    if isinstance(tool, str) and tool.strip():
+        srv = item.get("server")
+        if isinstance(srv, str) and srv.strip():
+            return _trunc_label(f"{itype}: {srv}/{tool}")
+        return _trunc_label(f"{itype}: {tool}")
+    query = item.get("query")
+    if isinstance(query, str) and query.strip():
+        return _trunc_label(f"{itype}: {query}")
+    return _trunc_label(itype)
+
+
+def _trace_start_tool(tr: dict, call_id: str, label: str, now_ns: int, status: str = "running") -> dict:
+    entry = {
+        "id": call_id,
+        "name": _trunc_label(label),
+        "at_ms": _trace_ms(tr["start_ns"], now_ns),
+        "start_ns": now_ns,
+        "duration_ms": 0 if status in ("completed", "failed", "error") else None,
+        "status": status,
+    }
+    tr["tool_calls"].append(entry)
+    if status not in ("completed", "failed", "error") and call_id:
+        tr["open_tools"][call_id] = entry
+    return entry
+
+
+def _trace_finish_tool(
+    tr: dict,
+    call_id: str,
+    now_ns: int,
+    status: str = "completed",
+    label: str | None = None,
+    duration_hint_ms: int | None = None,
+) -> None:
+    entry = tr["open_tools"].pop(call_id, None) if call_id else None
+    if entry is not None:
+        if label:
+            entry["name"] = _trunc_label(label)
+        entry["duration_ms"] = _trace_ms(entry["start_ns"], now_ns)
+        entry["status"] = status
+    elif label:
+        dur = max(0, int(duration_hint_ms)) if isinstance(duration_hint_ms, (int, float)) else 0
+        tr["tool_calls"].append(
+            {
+                "id": call_id,
+                "name": _trunc_label(label),
+                "at_ms": _trace_ms(tr["start_ns"], now_ns),
+                "start_ns": now_ns,
+                "duration_ms": dur,
+                "status": status,
+            }
+        )
+
+
+def _trace_record_event(tr: dict, msg: dict, now_ns: int, is_stop: bool = False) -> None:
+    if tr["first_event_ms"] is None:
+        tr["first_event_ms"] = _trace_ms(tr["start_ns"], now_ns)
+    if not is_stop:
+        tr["event_count"] += 1
+
+    method = msg.get("method")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+
+    # Codex app-server events
+    if method == "item/agentMessage/delta":
+        tr["stream_delta_count"] += 1
+        return
+    if method == "item/started":
+        item = params.get("item") if isinstance(params.get("item"), dict) else {}
+        itype = str(item.get("type") or "")
+        if itype and itype not in ("agentMessage", "userMessage", "reasoning", "plan"):
+            cid = str(item.get("id") or f"cdx-tc-{len(tr['tool_calls']) + 1}")
+            _trace_start_tool(tr, cid, _trace_codex_item_label(item, itype), now_ns)
+        return
+    if method == "item/completed":
+        item = params.get("item") if isinstance(params.get("item"), dict) else {}
+        itype = str(item.get("type") or "")
+        if itype and itype not in ("agentMessage", "userMessage", "reasoning", "plan"):
+            cid = str(item.get("id") or "")
+            st = str(item.get("status") or "completed")
+            _trace_finish_tool(
+                tr,
+                cid,
+                now_ns,
+                status=st,
+                label=_trace_codex_item_label(item, itype),
+                duration_hint_ms=item.get("durationMs"),
+            )
+        return
+
+    # ACP session/update events
+    if method == "session/update":
+        upd = params.get("update") if isinstance(params.get("update"), dict) else params
+        kind = upd.get("sessionUpdate") or upd.get("type")
+        if kind == "agent_message_chunk":
+            tr["stream_delta_count"] += 1
+        elif kind == "tool_call":
+            cid = str(upd.get("toolCallId") or upd.get("id") or f"acp-tc-{len(tr['tool_calls']) + 1}")
+            label = str(upd.get("title") or upd.get("name") or upd.get("kind") or "tool")
+            st = str(upd.get("status") or "in_progress")
+            _trace_start_tool(tr, cid, label, now_ns, status=st if st in ("completed", "failed", "error") else "running")
+        elif kind == "tool_call_update":
+            cid = str(upd.get("toolCallId") or upd.get("id") or "")
+            title = upd.get("title") or upd.get("name")
+            st = str(upd.get("status") or "")
+            if st in ("completed", "failed", "error"):
+                _trace_finish_tool(tr, cid, now_ns, status=st, label=str(title) if title else None)
+            elif cid and cid in tr["open_tools"] and title:
+                tr["open_tools"][cid]["name"] = _trunc_label(str(title))
+        return
+
+    # Claude stream-json events
+    m_type = msg.get("type")
+    if m_type == "stream_event":
+        ev = msg.get("event") if isinstance(msg.get("event"), dict) else {}
+        if ev.get("type") == "content_block_delta":
+            tr["stream_delta_count"] += 1
+        return
+    if m_type == "assistant":
+        mobj = msg.get("message") if isinstance(msg.get("message"), dict) else {}
+        content = mobj.get("content")
+        if isinstance(content, str) and content:
+            tr["assistant_text_count"] += 1
+        elif isinstance(content, list):
+            has_text = False
+            for blk in content:
+                if not isinstance(blk, dict):
+                    continue
+                btype = blk.get("type")
+                if btype == "text" and blk.get("text"):
+                    has_text = True
+                elif btype == "tool_use":
+                    cid = str(blk.get("id") or f"cl-tu-{len(tr['tool_calls']) + 1}")
+                    name = str(blk.get("name") or "tool")
+                    inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+                    snippet = ""
+                    for k in ("command", "file_path", "path", "pattern", "query"):
+                        v = inp.get(k)
+                        if isinstance(v, str) and v.strip():
+                            snippet = v.strip()
+                            break
+                    label = f"{name}({snippet})" if snippet else name
+                    _trace_start_tool(tr, cid, label, now_ns)
+            if has_text:
+                tr["assistant_text_count"] += 1
+        return
+    if m_type == "user":
+        mobj = msg.get("message") if isinstance(msg.get("message"), dict) else {}
+        content = mobj.get("content")
+        if isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    cid = str(blk.get("tool_use_id") or "")
+                    st = "failed" if blk.get("is_error") else "completed"
+                    _trace_finish_tool(tr, cid, now_ns, status=st)
+
+
+def _trace_finalize(tr: dict, now_ns: int) -> dict:
+    tr["turn_complete_ms"] = _trace_ms(tr["start_ns"], now_ns)
+    for entry in list(tr["open_tools"].values()):
+        entry["duration_ms"] = _trace_ms(entry["start_ns"], now_ns)
+        entry["status"] = "completed"
+    tr["open_tools"].clear()
+    deltas = tr["stream_delta_count"] if tr["stream_delta_count"] > 0 else tr["assistant_text_count"]
+    return {
+        "turn_ack_ms": tr["turn_ack_ms"],
+        "first_event_ms": tr["first_event_ms"],
+        "turn_complete_ms": tr["turn_complete_ms"],
+        "delta_count": deltas,
+        "event_count": tr["event_count"],
+        "tool_calls": [
+            {
+                "name": tc["name"],
+                "at_ms": tc["at_ms"],
+                "duration_ms": tc["duration_ms"] if tc["duration_ms"] is not None else 0,
+                "status": tc["status"],
+            }
+            for tc in tr["tool_calls"]
+        ],
+    }
+
+
+def _normalize_aggregate_mode(val: object) -> str:
+    if val is False or val is None:
+        return ""
+    if val is True:
+        return "auto"
+    s = str(val).strip().lower()
+    if s in ("", "0", "false", "no", "off", "none"):
+        return ""
+    if s in ("auto", "codex", "acp"):
+        return s
+    return "auto"
+
+
+def _classify_delta_frame(msg: dict, mode: str) -> tuple[str, str]:
+    """Classify high-frequency delta frames as ('message', chunk), ('ignore', ''), or ('', '')."""
+    if not mode or not isinstance(msg, dict):
+        return "", ""
+    method = msg.get("method")
+    if mode in ("auto", "codex"):
+        if method == "item/agentMessage/delta":
+            params = msg.get("params")
+            if isinstance(params, dict):
+                delta = params.get("delta")
+                return "message", delta if isinstance(delta, str) else ""
+            return "message", ""
+        if method in ("item/reasoning/textDelta", "item/reasoning/summaryTextDelta"):
+            return "ignore", ""
+    if mode in ("auto", "acp") and method == "session/update":
+        params = msg.get("params")
+        if isinstance(params, dict):
+            upd = params.get("update") if "update" in params else params
+            if isinstance(upd, dict):
+                kind = upd.get("sessionUpdate") or upd.get("type")
+                if kind == "agent_message_chunk":
+                    content = upd.get("content")
+                    if isinstance(content, dict):
+                        if content.get("type") == "text":
+                            txt = content.get("text")
+                            return "message", txt if isinstance(txt, str) else ""
+                        return "message", ""
+                    if isinstance(content, list):
+                        parts = []
+                        for blk in content:
+                            if isinstance(blk, dict) and blk.get("type") == "text":
+                                txt = blk.get("text")
+                                if isinstance(txt, str):
+                                    parts.append(txt)
+                        return "message", "".join(parts)
+                    return "message", ""
+                if kind == "agent_thought_chunk":
+                    return "ignore", ""
+    return "", ""
+
+
 def run_serve(argv: list[str]) -> int:
+    import shutil
+    import signal
+    import socket
+    import subprocess
+
     mode = ""
     ctrl_dir = ""
     status_file = ""
@@ -342,6 +1056,7 @@ def run_serve(argv: list[str]) -> int:
     req_fifo = os.path.join(ctrl_dir, "ctrl.req.fifo")
     res_fifo = os.path.join(ctrl_dir, "ctrl.res.fifo")
     lock_file = os.path.join(ctrl_dir, "ctrl.lock")
+    alive_file = os.path.join(ctrl_dir, "bridge.alive")
 
     sock = None
     proc = None
@@ -380,7 +1095,15 @@ def run_serve(argv: list[str]) -> int:
 
         ctrl_req_fd = os.open(req_fifo, os.O_RDWR | os.O_NONBLOCK)
         ctrl_res_fd = os.open(res_fifo, os.O_RDWR | os.O_NONBLOCK)
+        with open(alive_file, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()}\n")
+        os.chmod(alive_file, 0o600)
     except Exception as exc:
+        try:
+            if os.path.exists(alive_file):
+                os.unlink(alive_file)
+        except OSError:
+            pass
         write_status(status_file, f"error: {exc}\n")
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -464,6 +1187,16 @@ def run_serve(argv: list[str]) -> int:
                 return True
         return False
 
+    def maybe_emit_progress(op_state: dict | None, force: bool = False) -> None:
+        if not op_state or not op_state.get("progress"):
+            return
+        st = op_state["progress_state"]
+        now = time.monotonic()
+        if force or (st["chunks"] != st["last_emitted_chunks"] and (now - st["last_emit_at"]) >= 0.08):
+            send_ctrl_progress(ctrl_res_fd, op_state["cid"], build_progress_packet(st))
+            st["last_emit_at"] = now
+            st["last_emitted_chunks"] = st["chunks"]
+
     def handle_upstream_msg(msg: dict) -> None:
         nonlocal active_op
         if active_op is None:
@@ -471,6 +1204,9 @@ def run_serve(argv: list[str]) -> int:
             return
 
         if try_auto_reply(msg, active_op.get("auto_reply", [])):
+            tr = active_op.get("trace")
+            if tr is not None and tr["first_event_ms"] is None:
+                tr["first_event_ms"] = _trace_ms(tr["start_ns"], time.monotonic_ns())
             if active_op.get("record_auto_replied"):
                 active_op["notifications"].append(msg)
             return
@@ -503,21 +1239,34 @@ def run_serve(argv: list[str]) -> int:
             return
 
         if op == "stream":
+            tr = active_op.get("trace")
+            now_ns = time.monotonic_ns() if tr is not None else 0
             if is_id_resp:
                 active_op["id_response"] = msg
                 if active_op.get("stop_on_id_response") or ("error" in msg and msg["error"] is not None):
-                    send_ctrl_reply(
-                        ctrl_res_fd,
-                        active_op["cid"],
-                        {
-                            "ok": True,
-                            "response": msg,
-                            "stop_event": None,
-                            "events": active_op["events"],
-                            "notifications": active_op["notifications"],
-                        },
-                    )
+                    if active_op.get("progress"):
+                        st = active_op["progress_state"]
+                        if st["chunks"] != st["last_emitted_chunks"]:
+                            maybe_emit_progress(active_op, force=True)
+                    reply_obj: dict = {
+                        "ok": True,
+                        "response": msg,
+                        "stop_event": None,
+                        "events": active_op["events"],
+                        "notifications": active_op["notifications"],
+                        "aggregated_text": "".join(active_op["delta_chunks"]),
+                        "delta_count": active_op["delta_count"],
+                    }
+                    if tr is not None:
+                        reply_obj["trace"] = _trace_finalize(tr, now_ns)
+                    send_ctrl_reply(ctrl_res_fd, active_op["cid"], reply_obj)
                     active_op = None
+                else:
+                    if tr is not None and tr["turn_ack_ms"] is None:
+                        tr["turn_ack_ms"] = _trace_ms(tr["start_ns"], now_ns)
+                    if active_op.get("progress") and active_op["progress_state"]["phase"] == "waiting":
+                        active_op["progress_state"]["phase"] = "thinking"
+                        maybe_emit_progress(active_op, force=True)
                 return
 
             stop_methods = active_op.get("stop_methods", [])
@@ -527,26 +1276,47 @@ def run_serve(argv: list[str]) -> int:
             if (m_method is not None and m_method in stop_methods) or (
                 m_type is not None and m_type in stop_types
             ):
-                send_ctrl_reply(
-                    ctrl_res_fd,
-                    active_op["cid"],
-                    {
-                        "ok": True,
-                        "response": active_op.get("id_response"),
-                        "stop_event": msg,
-                        "events": active_op["events"],
-                        "notifications": active_op["notifications"],
-                    },
-                )
+                if active_op.get("progress"):
+                    st = active_op["progress_state"]
+                    if st["chunks"] != st["last_emitted_chunks"]:
+                        maybe_emit_progress(active_op, force=True)
+                reply_obj = {
+                    "ok": True,
+                    "response": active_op.get("id_response"),
+                    "stop_event": msg,
+                    "events": active_op["events"],
+                    "notifications": active_op["notifications"],
+                    "aggregated_text": "".join(active_op["delta_chunks"]),
+                    "delta_count": active_op["delta_count"],
+                }
+                if tr is not None:
+                    _trace_record_event(tr, msg, now_ns, is_stop=True)
+                    reply_obj["trace"] = _trace_finalize(tr, now_ns)
+                send_ctrl_reply(ctrl_res_fd, active_op["cid"], reply_obj)
                 active_op = None
                 return
 
+            if tr is not None:
+                _trace_record_event(tr, msg, now_ns, is_stop=False)
             notify_methods = active_op.get("notify_methods", [])
             if m_method is not None and m_method in notify_methods:
                 active_op["notifications"].append(msg)
                 if notify_fd is not None:
                     emit_notify(msg)
             else:
+                if active_op.get("progress"):
+                    sig = extract_progress_update(msg, active_op["progress_state"])
+                    maybe_emit_progress(active_op, force=sig)
+                agg_mode = active_op.get("aggregate_mode", "")
+                if agg_mode:
+                    dkind, dtext = _classify_delta_frame(msg, agg_mode)
+                    if dkind == "message":
+                        if dtext:
+                            active_op["delta_chunks"].append(dtext)
+                        active_op["delta_count"] += 1
+                        return
+                    if dkind == "ignore":
+                        return
                 active_op["events"].append(msg)
 
     def dispatch_ctrl_req(req: dict) -> None:
@@ -589,13 +1359,32 @@ def run_serve(argv: list[str]) -> int:
             except Exception as exc:
                 send_ctrl_reply(ctrl_res_fd, cid, {"ok": False, "error": str(exc)})
         elif op in ("rpc", "stream"):
+            if proc is not None and proc.poll() is not None:
+                send_ctrl_reply(
+                    ctrl_res_fd,
+                    cid,
+                    {"ok": False, "error": "upstream coprocess exited before request", "stale_conn": True},
+                )
+                running = False
+                return
             try:
+                start_ns = time.monotonic_ns()
                 if "message" in req and req["message"] is not None:
                     payload = (
                         json.dumps(req["message"], separators=(",", ":")) + "\n"
                     ).encode("utf-8")
-                    write_all_nonblock(w_fd, payload)
+                    try:
+                        write_all_nonblock(w_fd, payload)
+                    except (BrokenPipeError, ConnectionResetError, OSError) as wexc:
+                        send_ctrl_reply(
+                            ctrl_res_fd,
+                            cid,
+                            {"ok": False, "error": str(wexc), "stale_conn": True},
+                        )
+                        running = False
+                        return
                 op_timeout = float(req.get("timeout", 120.0))
+                want_trace = op == "stream" and bool(req.get("trace", False))
                 active_op = {
                     "op": op,
                     "cid": cid,
@@ -606,6 +1395,12 @@ def run_serve(argv: list[str]) -> int:
                     "notify_methods": list(req.get("notify_methods", ["session/request_permission"])),
                     "auto_reply": list(req.get("auto_reply", [])),
                     "record_auto_replied": bool(req.get("record_auto_replied", False)),
+                    "progress": bool(req.get("progress", False)) if op == "stream" else False,
+                    "progress_state": new_progress_state(),
+                    "trace": _trace_new(start_ns) if want_trace else None,
+                    "aggregate_mode": _normalize_aggregate_mode(req.get("aggregate_deltas", "auto")) if op == "stream" else "",
+                    "delta_chunks": [],
+                    "delta_count": 0,
                     "events": [],
                     "notifications": [],
                     "id_response": None,
@@ -720,6 +1515,11 @@ def run_serve(argv: list[str]) -> int:
                         if isinstance(req, dict):
                             pending_reqs.append(req)
     finally:
+        try:
+            if os.path.exists(alive_file):
+                os.unlink(alive_file)
+        except OSError:
+            pass
         if active_op is not None:
             send_ctrl_reply(ctrl_res_fd, active_op["cid"], {"ok": False, "error": "bridge shutting down"})
         if notify_fd is not None:
@@ -776,6 +1576,7 @@ def run_client(argv: list[str]) -> int:
     req_fifo = os.path.join(ctrl_dir, "ctrl.req.fifo")
     res_fifo = os.path.join(ctrl_dir, "ctrl.res.fifo")
     lock_file = os.path.join(ctrl_dir, "ctrl.lock")
+    alive_file = os.path.join(ctrl_dir, "bridge.alive")
     raw_in = sys.stdin.buffer.read().strip()
     if not raw_in:
         sys.stderr.write("bridge client: empty stdin request\n")
@@ -787,9 +1588,76 @@ def run_client(argv: list[str]) -> int:
         return 2
     cid = f"{os.getpid()}-{time.monotonic_ns()}"
     req["cid"] = cid
+    progress_enabled = should_enable_progress(req)
+    if req.get("op") == "stream":
+        req["progress"] = progress_enabled
     payload = (json.dumps(req, separators=(",", ":")) + "\n").encode("utf-8")
 
-    lock_fh = open(lock_file, "r+", encoding="utf-8")
+    is_tty = sys.stderr.isatty() if progress_enabled else False
+    progress_label = (_clean_progress_text(req.get("progress_label") or "ai", 32) or "ai") if progress_enabled else "ai"
+    spinner_frames = ("-", "\\", "|", "/")
+    spin_idx = 0
+    p_phase = "waiting"
+    p_tool = ""
+    p_tool_calls = 0
+    p_chunks = 0
+    progress_shown = False
+    started_at = time.monotonic()
+    last_render_at = 0.0
+
+    def render_progress() -> None:
+        nonlocal spin_idx, progress_shown, last_render_at
+        if not progress_enabled:
+            return
+        now = time.monotonic()
+        if is_tty:
+            import shutil
+            cols = shutil.get_terminal_size(fallback=(80, 24)).columns
+            max_cols = max(24, min(cols - 1, 160))
+        else:
+            max_cols = 120
+        line = format_progress_line(
+            progress_label,
+            spinner_frames[spin_idx % len(spinner_frames)],
+            p_phase,
+            p_tool,
+            p_tool_calls,
+            p_chunks,
+            max(0.0, now - started_at),
+            max_cols,
+        )
+        spin_idx += 1
+        try:
+            sys.stderr.write("\r\x1b[2K" + line)
+            sys.stderr.flush()
+            progress_shown = True
+            last_render_at = now
+        except Exception:
+            pass
+
+    def clear_progress() -> None:
+        nonlocal progress_shown
+        if progress_shown:
+            try:
+                sys.stderr.write("\r\x1b[2K")
+                sys.stderr.flush()
+            except Exception:
+                pass
+            progress_shown = False
+
+    try:
+        lock_fh = open(lock_file, "r+", encoding="utf-8")
+    except FileNotFoundError:
+        clear_progress()
+        sys.stdout.write(
+            json.dumps(
+                {"ok": False, "error": "bridge control directory missing", "stale_conn": True},
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+        sys.stdout.flush()
+        return 0
     res_fd = None
     req_fd = None
     try:
@@ -804,26 +1672,49 @@ def run_client(argv: list[str]) -> int:
             except BlockingIOError:
                 break
 
-        req_fd = os.open(req_fifo, os.O_WRONLY | os.O_NONBLOCK)
-        write_all_nonblock(req_fd, payload, timeout=min(10.0, timeout))
+        try:
+            req_fd = os.open(req_fifo, os.O_WRONLY | os.O_NONBLOCK)
+            write_all_nonblock(req_fd, payload, timeout=min(10.0, timeout))
+        except OSError as exc:
+            if exc.errno in (errno.ENXIO, errno.ENOENT, errno.EPIPE, errno.ECONNRESET):
+                clear_progress()
+                sys.stdout.write(
+                    json.dumps(
+                        {"ok": False, "error": "bridge is not running", "stale_conn": True},
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                )
+                sys.stdout.flush()
+                return 0
+            raise
         os.close(req_fd)
         req_fd = None
 
         deadline = time.monotonic() + timeout
+        poll_s = 0.1 if progress_enabled else 0.25
         buf = bytearray()
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
+                clear_progress()
                 sys.stderr.write("bridge client: timed out waiting for bridge response\n")
                 return 1
-            readable, _, _ = select.select([res_fd], [], [], min(0.25, rem))
+            readable, _, _ = select.select([res_fd], [], [], min(poll_s, rem))
             if not readable:
+                if progress_enabled:
+                    now = time.monotonic()
+                    if (progress_shown and (now - last_render_at) >= 0.1) or (
+                        not progress_shown and (now - started_at) >= 0.15
+                    ):
+                        render_progress()
                 continue
             try:
                 chunk = os.read(res_fd, 65536)
             except BlockingIOError:
                 continue
             if not chunk:
+                clear_progress()
                 sys.stderr.write("bridge client: bridge closed response channel\n")
                 return 1
             buf.extend(chunk)
@@ -840,14 +1731,27 @@ def run_client(argv: list[str]) -> int:
                 except Exception:
                     continue
                 if isinstance(doc, dict) and str(doc.get("cid", "")) == cid:
+                    if doc.get("_progress"):
+                        p_phase = str(doc.get("phase") or p_phase)
+                        p_tool = str(doc.get("tool") or "")
+                        p_tool_calls = int(doc.get("tool_calls", p_tool_calls) or 0)
+                        p_chunks = int(doc.get("chunks", p_chunks) or 0)
+                        render_progress()
+                        continue
+                    clear_progress()
                     doc.pop("cid", None)
                     sys.stdout.write(json.dumps(doc, separators=(",", ":")) + "\n")
                     sys.stdout.flush()
                     return 0
+    except KeyboardInterrupt:
+        clear_progress()
+        return 130
     except Exception as exc:
+        clear_progress()
         sys.stderr.write(f"bridge client: {exc}\n")
         return 1
     finally:
+        clear_progress()
         if req_fd is not None:
             try:
                 os.close(req_fd)
@@ -1251,7 +2155,7 @@ sys.exit(1)
     # Send a JSON-RPC 2.0 request and wait for the correlated response matching `id`.
     # Usage: ai:transport-rpc [--key KEY] [--timeout SEC] [--auto-reply VEC] METHOD PARAMS_DICT
     fn transport-rpc {
-        _key='' _timeout='120' _auto={{}} _method='' _params=() _conn=() _rid=() _tmo=() _msg=() _req=() _resp=() _ok=() _true=() _notifs=() _n=() _out=() {
+        _key='' _timeout='120' _auto={{}} _method='' _params=() _conn=() _rid=() _tmo=() _msg=() _req=() _resp=() _ok=() _stale=() _true=() _notifs=() _n=() _out=() {
             while (! ~ $#* 0) {
                 switch ($1) {
                 case '--key'
@@ -1306,14 +2210,28 @@ sys.exit(1)
                 timeout: $_tmo,
                 auto_reply: $_auto,
             }}
-            _resp={_transport_ctrl $_conn $_req **{:to-string `{expr $_timeout + 10}}} || {
-                echo 'ai:transport-rpc: bridge communication failed' >[1=2]
-                return 1
+            _transport_last_stale='no'
+            if (~ $_timeout '120') {
+                _resp={_transport_ctrl $_conn $_req '130'} || {
+                    echo 'ai:transport-rpc: bridge communication failed' >[1=2]
+                    return 1
+                }
+            } else {
+                _resp={_transport_ctrl $_conn $_req **{:to-string `{expr $_timeout + 10}}} || {
+                    echo 'ai:transport-rpc: bridge communication failed' >[1=2]
+                    return 1
+                }
             }
             _ok={:get ok false $_resp}
             _true={:to-boolean true}
             if (! ~ **{':eq?' $_ok $_true} true) {
-                echo 'ai:transport-rpc: '^**{:get error 'failed' $_resp} >[1=2]
+                _stale={:get stale_conn false $_resp}
+                if (~ **{':eq?' $_stale $_true} true) {
+                    _transport_last_stale='yes'
+                }
+                if (! ~ $_transport_last_stale 'yes' || ! ~ $_transport_suppress_stale_err 'yes') {
+                    echo 'ai:transport-rpc: '^**{:get error 'failed' $_resp} >[1=2]
+                }
                 return 1
             }
             if (~ **{:get fd '' $_conn} '' && ~ **{':has?' notifications $_resp} true) {
@@ -1328,31 +2246,41 @@ sys.exit(1)
     }
 
     # Send a JSON-RPC or NDJSON turn message and stream events until stop condition.
-    # Usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT
+    # Usage: ai:transport-stream [--key KEY] [--timeout SEC] [--quiet] [--progress-label LABEL] SPEC_DICT
     fn transport-stream {
-        _key='' _timeout='120' _spec=() _conn=() _tmo=() _req=() _resp=() _ok=() _true=() _notifs=() _n=() {
+        _key='' _timeout='120' _quiet='no' _plabel='' _spec=() _conn=() _tmo=() _bfalse=() _req=() _resp=() _ok=() _stale=() _true=() _notifs=() _n=() {
             while (! ~ $#* 0) {
                 switch ($1) {
                 case '--key'
                     if (~ $#* 1) {
-                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT' >[1=2]
+                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] [--quiet] [--progress-label LABEL] SPEC_DICT' >[1=2]
                         return 1
                     }
                     _key=$2
                     shift 2
                 case '--timeout'
                     if (~ $#* 1) {
-                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT' >[1=2]
+                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] [--quiet] [--progress-label LABEL] SPEC_DICT' >[1=2]
                         return 1
                     }
                     _timeout=$2
+                    shift 2
+                case '-q' '--quiet'
+                    _quiet='yes'
+                    shift
+                case '--progress-label'
+                    if (~ $#* 1) {
+                        echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] [--quiet] [--progress-label LABEL] SPEC_DICT' >[1=2]
+                        return 1
+                    }
+                    _plabel=$2
                     shift 2
                 case *
                     break
                 }
             }
             if (! ~ $#* 1 || ! ~ **{':dict?' $1} true) {
-                echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] SPEC_DICT' >[1=2]
+                echo 'usage: ai:transport-stream [--key KEY] [--timeout SEC] [--quiet] [--progress-label LABEL] SPEC_DICT' >[1=2]
                 return 1
             }
             _spec=$1
@@ -1366,15 +2294,61 @@ sys.exit(1)
                 _tmo={:to-integer $_timeout}
                 _req={:assoc timeout $_tmo $_req}
             }
-            _resp={_transport_ctrl $_conn $_req **{:to-string `{expr $_timeout + 10}}} || {
-                echo 'ai:transport-stream: bridge communication failed' >[1=2]
-                return 1
+            if (~ $_quiet 'no' && ~ $#_transport_turn_quiet 1 && ~ $_transport_turn_quiet 'yes') {
+                _quiet='yes'
+            }
+            if (~ $_quiet 'yes' && ! ~ **{':has?' progress $_req} true) {
+                _bfalse={:to-boolean false}
+                _req={:assoc progress $_bfalse $_req}
+            }
+            if (! ~ **{':has?' progress_label $_req} true) {
+                if (~ $_plabel '' && ~ $#_transport_turn_label 1 && ! ~ $_transport_turn_label '') {
+                    _plabel=$_transport_turn_label
+                }
+                if (~ $_plabel '') {
+                    _plabel={:get provider '' $_conn}
+                    if (~ $_plabel '' 'custom') {
+                        _plabel={:get protocol 'ai' $_conn}
+                    }
+                }
+                if (! ~ $_plabel '') {
+                    _req={:assoc progress_label $_plabel $_req}
+                }
+            }
+            if (~ $_trace_stream_enabled 'yes' && ! ~ **{':has?' trace $_req} true) {
+                _true={:to-boolean true}
+                _req={:assoc trace $_true $_req}
+            }
+            _transport_last_stale='no'
+            if (~ $_timeout '120') {
+                _resp={_transport_ctrl $_conn $_req '130'} || {
+                    echo 'ai:transport-stream: bridge communication failed' >[1=2]
+                    return 1
+                }
+            } else {
+                _resp={_transport_ctrl $_conn $_req **{:to-string `{expr $_timeout + 10}}} || {
+                    echo 'ai:transport-stream: bridge communication failed' >[1=2]
+                    return 1
+                }
             }
             _ok={:get ok false $_resp}
             _true={:to-boolean true}
             if (! ~ **{':eq?' $_ok $_true} true) {
-                echo 'ai:transport-stream: '^**{:get error 'failed' $_resp} >[1=2]
+                _stale={:get stale_conn false $_resp}
+                if (~ **{':eq?' $_stale $_true} true) {
+                    _transport_last_stale='yes'
+                }
+                if (! ~ $_transport_last_stale 'yes' || ! ~ $_transport_suppress_stale_err 'yes') {
+                    echo 'ai:transport-stream: '^**{:get error 'failed' $_resp} >[1=2]
+                }
                 return 1
+            }
+            if (~ $_trace_stream_enabled 'yes') {
+                if (~ **{':has?' trace $_resp} true) {
+                    _trace_last_stream={:get trace {{:}} $_resp}
+                } else {
+                    _trace_last_stream={{:}}
+                }
             }
             if (~ **{:get fd '' $_conn} '' && ~ **{':has?' notifications $_resp} true) {
                 _notifs={:get notifications {{}} $_resp}
@@ -1615,10 +2589,12 @@ sys.exit(1)
     }
 
     fn _transport_ensure_conn {
-        _key=$1 _mode=$2 _proto=$3 _prov=$4 _target_vec=$5 _conn=() {
+        _key=$1 _mode=$2 _proto=$3 _prov=$4 _target_vec=$5 _conn=() _tdir='' _alive='' {
             if (~ **{':has?' $_key $_transport_conns} true) {
-                if (transport-ping $_key >[2]/dev/null) {
-                    _conn={:get $_key $_transport_conns}
+                _conn={:get $_key $_transport_conns}
+                _tdir={:get dir '' $_conn}
+                _alive=$_tdir^'/bridge.alive'
+                if (! ~ $_tdir '' && test -f $_alive) {
                     yield $_conn
                 }
                 _transport_close_one $_key >[2]/dev/null
@@ -1630,7 +2606,13 @@ sys.exit(1)
 
     # Uniform persistent transport dispatcher invoked by `ai:ask` when transport != headless.
     fn _transport_run_turn {
-        _cfg=$1 _req=$2 _mode='' _proto='' _prov='' _pol='' _sock='' _ad=() _cmd_tok=() _target_vec={{}} _dcfn=() _key='' _conn=() _cfn=() _new_conn=() _sfn=() _sres=() _sid='' _tfn=() _tres=() _payload=() _has_real_sess=no _ps=() {
+        _cfg=$1 _req=$2 _mode='' _proto='' _prov='' _pol='' _sock='' _ad=() _cmd_tok=() _target_vec={{}} _dcfn=() _key='' _conn=() _cfn=() _new_conn=() _sfn=() _sres=() _sid='' _tfn=() _tquiet='' _tmodel='' _tlabel='' _tres=() _payload=() _has_real_sess=no _ps=() _trace='no' _tr={{:}} _rt={{:}} {
+            _trace={:get trace 'no' $_req}
+            if (~ $_trace 'yes') {
+                _trace_last_turn={{:}}
+                _trace_last_stream={{:}}
+                _tr={{had_conn: 'no', prev_pid: '', conn_reused: 'no', ensure_conn_ms: '0', connect_ms: '0', connect_ran: 'cached', ensure_session_ms: '0', send_turn_ms: '0'}}
+            }
             _mode={_transport_channel_mode $_cfg}
             if (~ $_mode 'headless') {
                 echo 'ai: internal error: _transport_run_turn called for headless transport' >[1=2]
@@ -1683,55 +2665,159 @@ sys.exit(1)
             }
 
             _key={_transport_conn_key $_cfg $_mode $_target_vec}
-            _conn={_transport_ensure_conn $_key $_mode $_proto $_prov $_target_vec} || return 1
-
-            # 1. Protocol connect / handshake (once per live connection).
-            if (! ~ **{:get initialized 'no' $_conn} 'yes') {
-                if (~ **{':has?' connect $_ad} true) {
-                    _cfn={:get connect $_ad}
-                    _new_conn={$_cfn $_conn $_cfg $_req} || {
-                        _transport_close_one $_key >[2]/dev/null
-                        return 1
-                    }
-                    if (~ **{':dict?' $_new_conn} true) {
-                        _conn=$_new_conn
-                    }
+            _rt={{had_conn: 'no', prev_pid: '', reused: 'no', done: 'no', orig_req: $_req}}
+            if (~ **{':has?' $_key $_transport_conns} true) {
+                _conn={:get $_key $_transport_conns}
+                _rt={:assoc had_conn 'yes' $_rt}
+                _rt={:assoc prev_pid **{:get pid '' $_conn} $_rt}
+                if (~ $_trace 'yes') {
+                    _tr={:assoc had_conn 'yes' $_tr}
+                    _tr={:assoc prev_pid **{:get prev_pid '' $_rt} $_tr}
                 }
-                _conn={:assoc initialized 'yes' $_conn}
-                _transport_conns={:assoc $_key $_conn $_transport_conns}
+            }
+            if (~ $_trace 'yes') {
+                _tr={:assoc t0 **{_trace_now_ms} $_tr}
+            }
+            _conn={_transport_ensure_conn $_key $_mode $_proto $_prov $_target_vec} || return 1
+            if (~ **{:get had_conn 'no' $_rt} 'yes' && ! ~ **{:get prev_pid '' $_rt} '' && ~ **{:get pid '' $_conn} **{:get prev_pid '' $_rt}) {
+                _rt={:assoc reused 'yes' $_rt}
+                if (~ $_trace 'yes') {
+                    _tr={:assoc conn_reused 'yes' $_tr}
+                }
+            }
+            if (~ $_trace 'yes') {
+                _tr={:assoc t1 **{_trace_now_ms} $_tr}
+                _tr={:assoc ensure_conn_ms **{_trace_diff_ms **{:get t0 '' $_tr} **{:get t1 '' $_tr}} $_tr}
             }
 
-            # 2. Optional session setup / resume hook.
-            if (~ **{':has?' ensure_session $_ad} true) {
-                _sfn={:get ensure_session $_ad}
-                _sres={$_sfn $_conn $_cfg $_req} || return 1
-                if (~ **{':dict?' $_sres} true) {
-                    if (~ **{':has?' conn $_sres} true) {
-                        _new_conn={:get conn $_sres}
+            while (~ **{:get done 'no' $_rt} 'no') {
+                _req={:get orig_req $_rt}
+
+                # 1. Protocol connect / handshake (once per live connection).
+                if (! ~ **{:get initialized 'no' $_conn} 'yes') {
+                    if (~ **{':has?' connect $_ad} true) {
+                        _cfn={:get connect $_ad}
+                        _new_conn={$_cfn $_conn $_cfg $_req} || {
+                            _transport_close_one $_key >[2]/dev/null
+                            return 1
+                        }
                         if (~ **{':dict?' $_new_conn} true) {
                             _conn=$_new_conn
-                            _transport_conns={:assoc $_key $_conn $_transport_conns}
                         }
                     }
-                    if (~ **{':has?' session_id $_sres} true) {
-                        _sid={:get session_id '' $_sres}
-                        if (! ~ $_sid '') {
-                            _req={:assoc resume_session_id $_sid $_req}
-                        }
+                    _conn={:assoc initialized 'yes' $_conn}
+                    _transport_conns={:assoc $_key $_conn $_transport_conns}
+                    if (~ $_trace 'yes') {
+                        _tr={:assoc t2 **{_trace_now_ms} $_tr}
+                        _tr={:assoc connect_ms **{_trace_diff_ms **{:get t1 '' $_tr} **{:get t2 '' $_tr}} $_tr}
+                        _tr={:assoc connect_ran 'yes' $_tr}
                     }
+                } else if (~ $_trace 'yes') {
+                    _tr={:assoc t2 **{:get t1 '' $_tr} $_tr}
+                    _tr={:assoc connect_ms '0' $_tr}
+                    _tr={:assoc connect_ran 'cached' $_tr}
                 }
-            }
 
-            # 3. Execute turn over the warm connection.
-            _tfn={:get send_turn $_ad}
-            if (! _tres={$_tfn $_conn $_cfg $_req}) {
-                if (! transport-ping $_key >[2]/dev/null) {
-                    _transport_close_one $_key >[2]/dev/null
-                    if (~ $_mode 'stdio') {
-                        echo 'ai: stdio coprocess exited unexpectedly; connection reset for next turn' >[1=2]
+                # 2. Optional session setup / resume hook.
+                _transport_last_stale='no'
+                if (~ **{':has?' ensure_session $_ad} true) {
+                    _sfn={:get ensure_session $_ad}
+                    if (! _transport_suppress_stale_err=**{:get reused 'no' $_rt} { _sres={$_sfn $_conn $_cfg $_req} }) {
+                        if (~ **{:get reused 'no' $_rt} 'yes' && ~ $_transport_last_stale 'yes') {
+                            _transport_close_one $_key >[2]/dev/null
+                            if (~ $_trace 'yes') {
+                                _tr={:assoc t0 **{_trace_now_ms} $_tr}
+                            }
+                            _conn={_transport_open $_key $_mode $_proto $_prov $_target_vec} || return 1
+                            if (~ $_trace 'yes') {
+                                _tr={:assoc t1 **{_trace_now_ms} $_tr}
+                                _tr={:assoc ensure_conn_ms **{_trace_diff_ms **{:get t0 '' $_tr} **{:get t1 '' $_tr}} $_tr}
+                                _tr={:assoc conn_reused 'no' $_tr}
+                            }
+                            _rt={:assoc reused 'no' $_rt}
+                            continue
+                        }
+                        if (! transport-ping $_key >[2]/dev/null) {
+                            _transport_close_one $_key >[2]/dev/null
+                        }
+                        return 1
                     }
+                    if (~ **{':dict?' $_sres} true) {
+                        if (~ **{':has?' conn $_sres} true) {
+                            _new_conn={:get conn $_sres}
+                            if (~ **{':dict?' $_new_conn} true) {
+                                _conn=$_new_conn
+                                _transport_conns={:assoc $_key $_conn $_transport_conns}
+                            }
+                        }
+                        if (~ **{':has?' session_id $_sres} true) {
+                            _sid={:get session_id '' $_sres}
+                            if (! ~ $_sid '') {
+                                _req={:assoc resume_session_id $_sid $_req}
+                            }
+                        }
+                    }
+                    if (~ $_trace 'yes') {
+                        _tr={:assoc t3 **{_trace_now_ms} $_tr}
+                        _tr={:assoc ensure_session_ms **{_trace_diff_ms **{:get t2 '' $_tr} **{:get t3 '' $_tr}} $_tr}
+                    }
+                } else if (~ $_trace 'yes') {
+                    _tr={:assoc t3 **{:get t2 '' $_tr} $_tr}
+                    _tr={:assoc ensure_session_ms '0' $_tr}
                 }
-                return 1
+
+                # 3. Execute turn over the warm connection.
+                _transport_last_stale='no'
+                _tfn={:get send_turn $_ad}
+                _tquiet={:get quiet 'no' $_req}
+                _tmodel={:get model '' $_req}
+                if (~ $_prov '' 'custom') {
+                    _tlabel=$_proto
+                } else {
+                    _tlabel=$_prov
+                }
+                if (! ~ $_tmodel '') {
+                    _tlabel=$_tlabel^'/'^$_tmodel
+                }
+                if (! _transport_turn_quiet=$_tquiet _transport_turn_label=$_tlabel _trace_stream_enabled=$_trace _transport_suppress_stale_err=**{:get reused 'no' $_rt} { _tres={$_tfn $_conn $_cfg $_req} }) {
+                    if (~ **{:get reused 'no' $_rt} 'yes' && ~ $_transport_last_stale 'yes') {
+                        _transport_close_one $_key >[2]/dev/null
+                        if (~ $_trace 'yes') {
+                            _tr={:assoc t0 **{_trace_now_ms} $_tr}
+                        }
+                        _conn={_transport_open $_key $_mode $_proto $_prov $_target_vec} || return 1
+                        if (~ $_trace 'yes') {
+                            _tr={:assoc t1 **{_trace_now_ms} $_tr}
+                            _tr={:assoc ensure_conn_ms **{_trace_diff_ms **{:get t0 '' $_tr} **{:get t1 '' $_tr}} $_tr}
+                            _tr={:assoc conn_reused 'no' $_tr}
+                        }
+                        _rt={:assoc reused 'no' $_rt}
+                        continue
+                    }
+                    if (! transport-ping $_key >[2]/dev/null) {
+                        _transport_close_one $_key >[2]/dev/null
+                        if (~ $_mode 'stdio') {
+                            echo 'ai: stdio coprocess exited unexpectedly; connection reset for next turn' >[1=2]
+                        }
+                    }
+                    return 1
+                }
+                _rt={:assoc done 'yes' $_rt}
+            }
+            if (~ $_trace 'yes') {
+                _tr={:assoc t4 **{_trace_now_ms} $_tr}
+                _trace_last_turn={{
+                    mode: $_mode,
+                    protocol: $_proto,
+                    provider: $_prov,
+                    conn_reused: **{:get conn_reused 'no' $_tr},
+                    ensure_conn_ms: **{:get ensure_conn_ms '0' $_tr},
+                    connect_ms: **{:get connect_ms '0' $_tr},
+                    connect_ran: **{:get connect_ran 'cached' $_tr},
+                    ensure_session_ms: **{:get ensure_session_ms '0' $_tr},
+                    send_turn_ms: **{_trace_diff_ms **{:get t3 '' $_tr} **{:get t4 '' $_tr}},
+                    stream: $_trace_last_stream,
+                }}
             }
             if (~ **{':dict?' $_tres} true && ~ **{':has?' payload $_tres} true) {
                 if (~ **{':has?' conn $_tres} true) {

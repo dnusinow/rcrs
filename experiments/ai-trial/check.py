@@ -2350,9 +2350,1205 @@ while True:
         assert not leftover, f"temp transport dirs leaked after shell exit: {leftover}"
 
 
+def suite_trace(shell_bin: pathlib.Path) -> None:
+    """Verify --trace and RCRS_AI_TRACE=1 phase-timing instrumentation across
+    headless, Codex app-server, ACP, Claude stream-json, and callable responders
+    while keeping stdout / |> structured output untouched."""
+    import re
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-trc-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+
+        # 1. Mock headless custom command
+        make_exe(
+            mock_bin / "mock-headless",
+            """#!/usr/bin/env python3
+import json, sys, time
+_ = sys.stdin.read()
+time.sleep(0.02)
+print(json.dumps({
+    "schema_version": 1,
+    "title": "Headless Trace",
+    "summary": "headless ok",
+    "kind": "review",
+    "items": [{"id": "h1", "label": "headless-item"}],
+}))
+""",
+        )
+
+        # 2. Mock Codex app-server --stdio (with turn_ack, streamed tool call, 4 deltas)
+        make_exe(
+            mock_bin / "codex",
+            """#!/usr/bin/env python3
+import json, os, sys, time
+assert sys.argv[1:3] == ["app-server", "--stdio"], sys.argv
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {})
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "mock-codex/1.0"}}), flush=True)
+    elif m == "initialized":
+        pass
+    elif m == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": f"cdx-trc-{os.getpid()}"}}}), flush=True)
+    elif m == "turn/start":
+        turn_n += 1
+        tid = params["threadId"]
+        turn_id = f"trc-t{turn_n}"
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}}), flush=True)
+        if turn_n == 1:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "item/started",
+                "params": {"threadId": tid, "turnId": turn_id, "item": {"id": "cmd-1", "type": "commandExecution", "command": "git status"}}
+            }), flush=True)
+            time.sleep(0.02)
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "item/completed",
+                "params": {"threadId": tid, "turnId": turn_id, "item": {"id": "cmd-1", "type": "commandExecution", "command": "git status", "status": "completed"}}
+            }), flush=True)
+        bundle = {
+            "schema_version": 1,
+            "title": f"Codex Trace {turn_n}",
+            "summary": f"codex turn {turn_n}",
+            "kind": "review",
+            "cwd": None, "created_at": None, "source": None, "script": None,
+            "session": None, "provenance": None, "reply_to": None,
+            "items": [{
+                "id": f"c{turn_n}", "label": f"codex-item-{turn_n}",
+                "group": None, "detail": None, "path": None, "path_b64": None,
+                "line": None, "end_line": None, "action": None, "tags": None,
+                "value_json": None, "decision": None,
+            }],
+        }
+        body = json.dumps(bundle)
+        parts = [body[i::4] for i in range(4)]
+        # Split into 4 contiguous slices so concatenation reconstructs body
+        step = max(1, len(body) // 4)
+        chunks = [body[0:step], body[step:2*step], body[2*step:3*step], body[3*step:]]
+        for ch in chunks:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": tid, "turnId": turn_id, "itemId": "m1", "delta": ch}
+            }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "turn/completed",
+            "params": {"threadId": tid, "turn": {"id": turn_id, "status": "completed", "items": []}}
+        }), flush=True)
+""",
+        )
+
+        # 3. Mock ACP stdio server (with tool_call + tool_call_update + 3 chunks)
+        make_exe(
+            mock_bin / "agy",
+            """#!/usr/bin/env python3
+import json, os, sys, time
+assert sys.argv[1:] == ["acp"], sys.argv
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {})
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": f"acp-trc-{os.getpid()}"}}), flush=True)
+    elif m == "session/prompt":
+        sid = params["sessionId"]
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Read Cargo.toml", "status": "in_progress"}}
+        }), flush=True)
+        time.sleep(0.02)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed"}}
+        }), flush=True)
+        bundle = {
+            "schema_version": 1,
+            "title": "ACP Trace",
+            "summary": "acp ok",
+            "kind": "review",
+            "items": [{"id": "a1", "label": "acp-item"}],
+        }
+        body = json.dumps(bundle)
+        step = max(1, len(body) // 3)
+        for ch in (body[:step], body[step:2*step], body[2*step:]):
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": ch}}}
+            }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
+""",
+        )
+
+        # 4. Mock Claude stream-json coprocess (with tool_use + tool_result + 2 stream_event deltas)
+        make_exe(
+            mock_bin / "claude",
+            """#!/usr/bin/env python3
+import json, os, sys, time
+sid = f"cl-trc-{os.getpid()}"
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    assert msg.get("type") == "user", msg
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+    print(json.dumps({
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu-1", "name": "Read", "input": {"file_path": "src/main.rs"}}]}
+    }), flush=True)
+    time.sleep(0.02)
+    print(json.dumps({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu-1", "content": "fn main() {}"}]}
+    }), flush=True)
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "part1"}}}), flush=True)
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "part2"}}}), flush=True)
+    bundle = {
+        "schema_version": 1,
+        "title": "Claude Trace",
+        "summary": "claude ok",
+        "kind": "review",
+        "items": [{"id": "cl1", "label": "claude-item"}],
+    }
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "structured_output": bundle}), flush=True)
+""",
+        )
+
+        env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+
+        # A. Headless: --trace, RCRS_AI_TRACE=1, and off (RCRS_AI_TRACE=0 / unset)
+        res_h_flag = run_rcrs(
+            shell_bin,
+            f"""
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define h_prof {{{{provider: custom, transport: headless, cmd: '{mock_bin}/mock-headless'}}}}
+            b={{ai:ask -q --trace --profile h_prof 'headless flag test'}}
+            items={{:get items $b}}
+            cnt={{:count $items}}
+            :to json {{{{title: **{{:get title $b}}, count: $cnt}}}}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_h_flag.returncode == 0, f"headless --trace failed: {res_h_flag.stderr}"
+        assert json.loads(res_h_flag.stdout) == {"title": "Headless Trace", "count": 1}
+        assert "ai:trace [custom/headless]" in res_h_flag.stderr, res_h_flag.stderr
+        assert re.search(r"total=\d+ms", res_h_flag.stderr), res_h_flag.stderr
+        assert re.search(r"exec=\d+ms", res_h_flag.stderr), res_h_flag.stderr
+        assert re.search(r"finalize=\d+ms", res_h_flag.stderr), res_h_flag.stderr
+        assert re.search(r"save=\d+ms", res_h_flag.stderr), res_h_flag.stderr
+
+        env_tr = dict(env, RCRS_AI_TRACE="1")
+        res_h_env = run_rcrs(
+            shell_bin,
+            f"""
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define h_prof {{{{provider: custom, transport: headless, cmd: '{mock_bin}/mock-headless'}}}}
+            b={{ai:ask -q --profile h_prof 'headless env test'}}
+            :to json {{{{title: **{{:get title $b}}}}}}
+            """,
+            cwd=work,
+            env=env_tr,
+        )
+        assert res_h_env.returncode == 0, f"headless RCRS_AI_TRACE=1 failed: {res_h_env.stderr}"
+        assert json.loads(res_h_env.stdout) == {"title": "Headless Trace"}
+        assert "ai:trace [custom/headless]" in res_h_env.stderr, res_h_env.stderr
+
+        res_h_off = run_rcrs(
+            shell_bin,
+            f"""
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define h_prof {{{{provider: custom, transport: headless, cmd: '{mock_bin}/mock-headless'}}}}
+            b={{ai:ask -q --profile h_prof 'headless quiet test'}}
+            :to json {{{{title: **{{:get title $b}}}}}}
+            """,
+            cwd=work,
+            env=dict(env, RCRS_AI_TRACE="0"),
+        )
+        assert res_h_off.returncode == 0, res_h_off.stderr
+        assert "ai:trace" not in res_h_off.stderr, f"unexpected trace when disabled: {res_h_off.stderr}"
+
+        # B. Codex app-server: cold Turn 1 (--trace) + warm reused Turn 2 (RCRS_AI_TRACE=1)
+        res_cdx = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cdx_w {{provider: codex, transport: stdio, policy: read-only}}
+            ai:use cdx_w
+            b1={ai:ask -q --trace 'turn 1'}
+            echo '---SPLIT---' >[1=2]
+            RCRS_AI_TRACE=1 b2={ai:ask -q --resume 'turn 2'}
+            ai:transport-close --all
+            :to json {{
+                t1: **{:get title $b1},
+                t2: **{:get title $b2},
+            }}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_cdx.returncode == 0, f"codex trace failed: {res_cdx.stderr}\nstdout: {res_cdx.stdout}"
+        assert json.loads(res_cdx.stdout) == {"t1": "Codex Trace 1", "t2": "Codex Trace 2"}
+        tr1, tr2 = res_cdx.stderr.split("---SPLIT---", 1)
+        assert "ai:trace [codex/stdio codex-app-server]" in tr1, tr1
+        assert re.search(r"ensure_conn=\d+ms \(spawn\)", tr1), tr1
+        assert re.search(r"connect=\d+ms", tr1) and "(cached)" not in tr1, tr1
+        assert re.search(r"ensure_session=\d+ms", tr1), tr1
+        assert re.search(r"turn_ack=\d+ms", tr1), tr1
+        assert re.search(r"first_event=\d+ms", tr1), tr1
+        assert re.search(r"turn_complete=\d+ms", tr1), tr1
+        assert "deltas=4" in tr1, tr1
+        assert "tool[1]" in tr1 and "git status" in tr1 and re.search(r"@\d+ms\s+dur=\d+ms", tr1), tr1
+        assert re.search(r"finalize=\d+ms\s+save=\d+ms", tr1), tr1
+
+        assert "ai:trace [codex/stdio codex-app-server]" in tr2, tr2
+        assert re.search(r"ensure_conn=\d+ms \(reused\)", tr2), tr2
+        assert "connect=0ms (cached)" in tr2, tr2
+        assert "deltas=4" in tr2, tr2
+
+        # C. ACP stdio: tool_call + tool_call_update + 3 chunks
+        res_acp = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define acp_w {{provider: agy, transport: acp, policy: read-only}}
+            b={ai:ask -q --trace --profile acp_w 'acp trace turn'}
+            ai:transport-close --all
+            :to json {{title: **{:get title $b}}}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_acp.returncode == 0, f"acp trace failed: {res_acp.stderr}\nstdout: {res_acp.stdout}"
+        assert json.loads(res_acp.stdout) == {"title": "ACP Trace"}
+        assert "ai:trace [agy/stdio acp]" in res_acp.stderr, res_acp.stderr
+        assert re.search(r"ensure_conn=\d+ms \(spawn\)", res_acp.stderr), res_acp.stderr
+        assert re.search(r"connect=\d+ms", res_acp.stderr), res_acp.stderr
+        assert re.search(r"ensure_session=\d+ms", res_acp.stderr), res_acp.stderr
+        assert "turn_ack=n/a" in res_acp.stderr, res_acp.stderr
+        assert re.search(r"first_event=\d+ms", res_acp.stderr), res_acp.stderr
+        assert re.search(r"turn_complete=\d+ms", res_acp.stderr), res_acp.stderr
+        assert "deltas=3" in res_acp.stderr, res_acp.stderr
+        assert "tool[1]" in res_acp.stderr and "Read Cargo.toml" in res_acp.stderr, res_acp.stderr
+        assert re.search(r"finalize=\d+ms\s+save=\d+ms", res_acp.stderr), res_acp.stderr
+
+        # D. Claude stream-json: tool_use + tool_result + 2 stream_event deltas
+        res_cl = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cl_w {{provider: claude, transport: stdio, policy: read-only}}
+            b={ai:ask -q --trace --profile cl_w 'claude trace turn'}
+            ai:transport-close --all
+            :to json {{title: **{:get title $b}}}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_cl.returncode == 0, f"claude trace failed: {res_cl.stderr}\nstdout: {res_cl.stdout}"
+        assert json.loads(res_cl.stdout) == {"title": "Claude Trace"}
+        assert "ai:trace [claude/stdio claude-stream-json]" in res_cl.stderr, res_cl.stderr
+        assert re.search(r"ensure_conn=\d+ms \(spawn\)", res_cl.stderr), res_cl.stderr
+        assert re.search(r"connect=\d+ms", res_cl.stderr), res_cl.stderr
+        assert re.search(r"ensure_session=\d+ms", res_cl.stderr), res_cl.stderr
+        assert "turn_ack=n/a" in res_cl.stderr, res_cl.stderr
+        assert re.search(r"first_event=\d+ms", res_cl.stderr), res_cl.stderr
+        assert re.search(r"turn_complete=\d+ms", res_cl.stderr), res_cl.stderr
+        assert "deltas=2" in res_cl.stderr, res_cl.stderr
+        assert "tool[1]" in res_cl.stderr and "Read(src/main.rs)" in res_cl.stderr, res_cl.stderr
+        assert re.search(r"finalize=\d+ms\s+save=\d+ms", res_cl.stderr), res_cl.stderr
+
+        # E. Callable responder + |> pipeline purity (bundle and --turn)
+        res_fn = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            fn fake_resp {
+                one={:to-integer 1}
+                yield {{schema_version: $one, title: 'Fn Trace', summary: 'ok', kind: 'review', items: {{{{id: '1', label: 'x'}}}}}}
+            }
+            r={:ref fake_resp}
+            ai:ask -q --trace --provider custom --responder $r 'callable test' |> :get title |> :to json
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_fn.returncode == 0, f"callable trace failed: {res_fn.stderr}"
+        assert json.loads(res_fn.stdout) == "Fn Trace"
+        assert "ai:trace [custom/responder]" in res_fn.stderr, res_fn.stderr
+        assert re.search(r"responder=\d+ms\s+finalize=\d+ms\s+save=\d+ms", res_fn.stderr), res_fn.stderr
+
+        res_turn = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            fn fake_turn {
+                one={:to-integer 1}
+                yield {{schema_version: $one, comment: 'Turn ok', draft_edit: {{base_revision: $one, source: 'echo hi'}}}}
+            }
+            r={:ref fake_turn}
+            ai:ask -q --turn --trace --provider custom --responder $r 'turn test' |> :get comment |> :to json
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_turn.returncode == 0, f"turn trace failed: {res_turn.stderr}"
+        assert json.loads(res_turn.stdout) == "Turn ok"
+        assert "ai:trace [custom/responder]" in res_turn.stderr, res_turn.stderr
+        assert re.search(r"responder=\d+ms\s+finalize=\d+ms\s+save=\d+ms", res_turn.stderr), res_turn.stderr
+
+
+def suite_warm_turn_optimization(shell_bin: pathlib.Path) -> None:
+    """Verify Ring 2 warm-turn optimizations (rcrs-4el.2):
+    (1) Bridge delta aggregation for Codex item/agentMessage/delta and ACP
+        agent_message_chunk into aggregated_text + delta_count without bloating
+        events, with opt-out via aggregate_deltas=false and non-delta event
+        preservation;
+    (2) Ping-less warm hot path (zero pre-turn transport-ping python3 spawns),
+        while preserving explicit status checks, transparent idle-crash recovery
+        (including bridge SIGKILL), and fail-closed mid-turn crash handling."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-opt-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+        py_log = tmp / "py_calls.log"
+        real_py = sys.executable
+
+        # Lightweight python3 wrapper to count exact bridge client spawns on warm turns.
+        make_exe(
+            mock_bin / "python3",
+            f"""#!/bin/sh
+case "$*" in
+  *bridge.py*client*) printf 'client\\n' >> '{py_log}' ;;
+esac
+exec '{real_py}' "$@"
+""",
+        )
+
+        # 1. Mock Codex server emitting 400 item/agentMessage/delta frames + non-delta item/started.
+        codex_pids = tmp / "codex_pids.log"
+        make_exe(
+            mock_bin / "codex",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+with open({str(codex_pids)!r}, "a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\\n")
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {{}})
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"userAgent": "mock-codex"}}}}), flush=True)
+    elif m == "initialized":
+        pass
+    elif m == "thread/start":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"thread": {{"id": f"th-{{os.getpid()}}"}}}}}}), flush=True)
+    elif m == "turn/start":
+        turn_n += 1
+        tid = params["threadId"]
+        turn_id = f"turn-{{turn_n}}"
+        prompt_text = params["input"][0]["text"]
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"turn": {{"id": turn_id, "status": "inProgress", "items": []}}}}}}), flush=True)
+        if "MID_CRASH" in prompt_text:
+            sys.exit(0)
+        # Non-delta event must stay in events
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "item/started",
+            "params": {{"threadId": tid, "turnId": turn_id, "item": {{"id": "c1", "type": "commandExecution", "command": "git status"}}}}
+        }}), flush=True)
+        bundle = {{
+            "schema_version": 1,
+            "title": f"Codex 400d {{turn_n}}",
+            "summary": f"pid={{os.getpid()}} turn={{turn_n}} " + ("a" * 350),
+            "kind": "review",
+            "cwd": None, "created_at": None, "source": None, "script": None,
+            "session": None, "provenance": None, "reply_to": None,
+            "items": [{{
+                "id": "1", "label": f"pid={{os.getpid()}}", "group": None, "detail": None,
+                "path": None, "path_b64": None, "line": None, "end_line": None,
+                "action": None, "tags": None, "value_json": None, "decision": None
+            }}],
+        }}
+        txt = json.dumps(bundle)
+        # Split into exactly 400 delta frames
+        parts = [txt[i] for i in range(399)] + [txt[399:]]
+        assert len(parts) == 400
+        for part in parts:
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "item/agentMessage/delta",
+                "params": {{"threadId": tid, "turnId": turn_id, "itemId": "m1", "delta": part}}
+            }}), flush=True)
+        if "WITH_COMPLETED" in prompt_text:
+            completed_bundle = dict(bundle)
+            completed_bundle["title"] = "Completed Wins"
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "item/completed",
+                "params": {{"threadId": tid, "turnId": turn_id, "item": {{"id": "m1", "type": "agentMessage", "text": json.dumps(completed_bundle)}}}}
+            }}), flush=True)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "turn/completed",
+            "params": {{"threadId": tid, "turn": {{"id": turn_id, "status": "completed", "items": []}}}}
+        }}), flush=True)
+""",
+        )
+
+        # 2. Mock ACP server emitting 400 agent_message_chunk + 5 agent_thought_chunk + 1 tool_call.
+        acp_pids = tmp / "acp_pids.log"
+        make_exe(
+            mock_bin / "agy",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+with open({str(acp_pids)!r}, "a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\\n")
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {{}})
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": False}}}}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": f"acp-{{os.getpid()}}"}}}}), flush=True)
+    elif m == "session/prompt":
+        turn_n += 1
+        sid = params["sessionId"]
+        prompt_text = params["prompt"][0]["text"]
+        if "MID_CRASH" in prompt_text:
+            sys.exit(0)
+        # Emit 5 thought chunks (must not pollute aggregated_text, delta_count, or events)
+        for ti in range(5):
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {{
+                    "sessionId": sid,
+                    "update": {{
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {{"type": "text", "text": f"THOUGHT-{{ti}} {{{{"}}
+                    }}
+                }}
+            }}), flush=True)
+        # Emit 1 tool_call event (must remain in events!)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-1",
+                    "title": "Read README.md",
+                    "status": "completed"
+                }}
+            }}
+        }}), flush=True)
+        bundle = {{
+            "schema_version": 1,
+            "title": f"ACP 400d {{turn_n}}",
+            "summary": f"pid={{os.getpid()}} turn={{turn_n}} " + ("b" * 350),
+            "kind": "review",
+            "items": [{{"id": "1", "label": f"pid={{os.getpid()}}"}}],
+        }}
+        txt = json.dumps(bundle)
+        parts = [txt[i] for i in range(399)] + [txt[399:]]
+        assert len(parts) == 400
+        for idx, part in enumerate(parts):
+            # Mix dict and list content shapes to verify full ACP spec coverage
+            content = [{{"type": "text", "text": part}}] if (idx % 2 == 1) else {{"type": "text", "text": part}}
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {{
+                    "sessionId": sid,
+                    "update": {{
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": content
+                    }}
+                }}
+            }}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}), flush=True)
+""",
+        )
+
+        env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(real_py).parent])
+
+        # A. Direct bridge delta aggregation checks (Codex + opt-out + ACP)
+        res_agg = run_rcrs(
+            shell_bin,
+            f"""
+            . $RCRS_AI_ROOT^'/ai.rc'
+            bfalse={{:to-boolean false}}
+            btrue={{:to-boolean true}}
+
+            # Codex direct stream: default aggregation vs aggregate_deltas=false
+            ai:transport-connect --key cdx_direct --protocol codex-app-server --cmd '{mock_bin}/codex'
+            _={{ai:transport-rpc --key cdx_direct 'initialize' {{{{clientInfo: {{{{name: 'rcrs'}}}}}}}}}}
+            ai:transport-notify --key cdx_direct 'initialized'
+            th={{ai:transport-rpc --key cdx_direct 'thread/start' {{{{cwd: '{work}'}}}}}}
+            tid={{:get {{{{result, thread, id}}}} $th}}
+
+            rid1={{:to-integer 101}}
+            r_agg={{ai:transport-stream --key cdx_direct {{{{
+                message: {{{{jsonrpc: '2.0', id: $rid1, method: 'turn/start', params: {{{{threadId: $tid, input: {{{{ {{{{type: 'text', text: 'agg'}}}} }}}} }}}} }}}},
+                expect_id: $rid1,
+                stop_on_id_response: $bfalse,
+                stop_methods: {{{{'turn/completed'}}}},
+            }}}}}}
+            cdx_agg_dc={{:get delta_count 'missing' $r_agg}}
+            cdx_agg_txt={{:get aggregated_text '' $r_agg}}
+            cdx_agg_evs={{:get events {{{{}}}} $r_agg}}
+            cdx_agg_evc={{:count $cdx_agg_evs}}
+
+            rid2={{:to-integer 102}}
+            r_raw={{ai:transport-stream --key cdx_direct {{{{
+                message: {{{{jsonrpc: '2.0', id: $rid2, method: 'turn/start', params: {{{{threadId: $tid, input: {{{{ {{{{type: 'text', text: 'raw'}}}} }}}} }}}} }}}},
+                expect_id: $rid2,
+                stop_on_id_response: $bfalse,
+                stop_methods: {{{{'turn/completed'}}}},
+                aggregate_deltas: $bfalse,
+            }}}}}}
+            cdx_raw_dc={{:get delta_count 'missing' $r_raw}}
+            cdx_raw_txt={{:get aggregated_text '' $r_raw}}
+            cdx_raw_evs={{:get events {{{{}}}} $r_raw}}
+            cdx_raw_evc={{:count $cdx_raw_evs}}
+
+            # ACP direct stream: 400 agent_message_chunk + 5 thought chunks + 1 tool_call
+            ai:transport-connect --key acp_direct --protocol acp --cmd '{mock_bin}/agy' 'acp'
+            _={{ai:transport-rpc --key acp_direct 'initialize' {{{{protocolVersion: 1}}}}}}
+            sn={{ai:transport-rpc --key acp_direct 'session/new' {{{{cwd: '{work}', mcpServers: {{{{}}}}}}}}}}
+            sid={{:get {{{{result, sessionId}}}} $sn}}
+
+            rid3={{:to-integer 103}}
+            r_acp={{ai:transport-stream --key acp_direct {{{{
+                message: {{{{jsonrpc: '2.0', id: $rid3, method: 'session/prompt', params: {{{{sessionId: $sid, prompt: {{{{ {{{{type: 'text', text: 'acp agg'}}}} }}}} }}}} }}}},
+                expect_id: $rid3,
+                stop_on_id_response: $btrue,
+            }}}}}}
+            acp_agg_dc={{:get delta_count 'missing' $r_acp}}
+            acp_agg_txt={{:get aggregated_text '' $r_acp}}
+            acp_agg_evs={{:get events {{{{}}}} $r_acp}}
+            acp_agg_evc={{:count $acp_agg_evs}}
+
+            ai:transport-close --all
+            :to json {{{{
+                cdx_agg_dc: $cdx_agg_dc,
+                cdx_agg_txt: $cdx_agg_txt,
+                cdx_agg_evc: $cdx_agg_evc,
+                cdx_raw_dc: $cdx_raw_dc,
+                cdx_raw_txt: $cdx_raw_txt,
+                cdx_raw_evc: $cdx_raw_evc,
+                acp_agg_dc: $acp_agg_dc,
+                acp_agg_txt: $acp_agg_txt,
+                acp_agg_evc: $acp_agg_evc,
+            }}}}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_agg.returncode == 0, f"delta aggregation check failed: {res_agg.stderr}\nstdout: {res_agg.stdout}"
+        agg = json.loads(res_agg.stdout)
+        assert agg["cdx_agg_dc"] == 400, agg
+        assert agg["cdx_agg_evc"] == 1, f"expected only 1 non-delta event in codex events, got {agg['cdx_agg_evc']}"
+        assert json.loads(agg["cdx_agg_txt"])["title"] == "Codex 400d 1", agg
+        assert agg["cdx_raw_dc"] == 0 and agg["cdx_raw_txt"] == "", agg
+        assert agg["cdx_raw_evc"] == 401, f"expected 401 raw events with aggregate_deltas=false, got {agg['cdx_raw_evc']}"
+        assert agg["acp_agg_dc"] == 400, agg
+        assert agg["acp_agg_evc"] == 1, f"expected only 1 non-delta tool_call event in acp events, got {agg['acp_agg_evc']}"
+        assert "THOUGHT-" not in agg["acp_agg_txt"], agg["acp_agg_txt"]
+        assert json.loads(agg["acp_agg_txt"])["title"] == "ACP 400d 1", agg
+
+        # B. Ping-less warm hot path + 400-delta end-to-end ai:ask + idle-crash & bridge-SIGKILL recovery + mid-turn crash
+        py_log.write_text("", encoding="utf-8")
+        res_hot = run_rcrs(
+            shell_bin,
+            f"""
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cdx_w {{{{provider: codex, transport: stdio, policy: read-only}}}}
+            ai:define acp_w {{{{provider: agy, transport: acp, policy: read-only}}}}
+            ai:use cdx_w
+
+            # Cold Codex turn
+            c1={{ai:ask -q 'cold codex'}} || exit 1
+            # Reset python3 client log before warm turn 2
+            printf '' > '{py_log}'
+            c2={{ai:ask -q --resume 'warm codex'}} || exit 1
+            cdx_warm_clients=`{{wc -l < '{py_log}' | tr -d ' '}}
+            c3={{ai:ask -q --resume 'WITH_COMPLETED'}} || exit 1
+
+            # Cold + warm ACP turn
+            a1={{ai:ask -q --profile acp_w 'cold acp'}} || exit 1
+            printf '' > '{py_log}'
+            a2={{ai:ask -q --profile acp_w --resume 'warm acp' $a1}} || exit 1
+            acp_warm_clients=`{{wc -l < '{py_log}' | tr -d ' '}}
+
+            # Explicit status check still pings and reports connected
+            cfg_live={{ai:config}}
+
+            # Idle crash of coprocess -> transparent respawn on next turn
+            last_cdx=`{{tail -n 1 '{codex_pids}'}}
+            kill $last_cdx >[2]/dev/null
+            python3 -c 'import time; time.sleep(0.15)'
+            c4={{ai:ask -q 'after idle coprocess crash'}} || exit 1
+
+            # Idle SIGKILL of bridge.py process itself -> transparent respawn on next turn!
+            for (_af in '{tmp}'/store/transport-*/bridge.alive) {{
+                if (test -f $_af) {{
+                    _bpid=`{{cat $_af}}
+                    kill -9 $_bpid >[2]/dev/null
+                }}
+            }}
+            python3 -c 'import time; time.sleep(0.05)'
+            c5={{ai:ask -q 'after bridge sigkill'}} || exit 1
+
+            # Mid-turn crash must FAIL cleanly (no silent retry!) and next turn recovers
+            mid_rc='ok'
+            if (! ai:ask -q --resume 'MID_CRASH' >/dev/null) {{
+                mid_rc='failed_cleanly'
+            }}
+            c6={{ai:ask -q 'after mid crash'}} || exit 1
+
+            ai:transport-close --all
+            c1_items={{:get items $c1}}
+            c1_first={{:first $c1_items}}
+            c4_items={{:get items $c4}}
+            c4_first={{:first $c4_items}}
+            c5_items={{:get items $c5}}
+            c5_first={{:first $c5_items}}
+            :to json {{{{
+                c2_title: **{{:get title $c2}},
+                c3_title: **{{:get title $c3}},
+                a2_title: **{{:get title $a2}},
+                cdx_warm_clients: $cdx_warm_clients,
+                acp_warm_clients: $acp_warm_clients,
+                live_state: **{{:get {{{{connection, state}}}} $cfg_live}},
+                c1_lbl: **{{:get label $c1_first}},
+                c4_lbl: **{{:get label $c4_first}},
+                c5_lbl: **{{:get label $c5_first}},
+                mid_rc: $mid_rc,
+                c6_title: **{{:get title $c6}},
+            }}}}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_hot.returncode == 0, f"hot path / recovery check failed: {res_hot.stderr}\nstdout: {res_hot.stdout}"
+        hot = json.loads(res_hot.stdout)
+        assert hot["c2_title"] == "Codex 400d 2", hot
+        assert hot["c3_title"] == "Completed Wins", hot
+        assert hot["a2_title"] == "ACP 400d 2", hot
+        assert hot["cdx_warm_clients"] == "1", f"expected exactly 1 bridge client spawn (no pre-turn ping) on warm Codex turn, got {hot['cdx_warm_clients']}"
+        assert hot["acp_warm_clients"] == "1", f"expected exactly 1 bridge client spawn (no pre-turn ping) on warm ACP turn, got {hot['acp_warm_clients']}"
+        assert hot["live_state"] == "connected", hot
+        assert hot["c4_lbl"] != hot["c1_lbl"], f"idle crash must respawn fresh coprocess: {hot}"
+        assert hot["c5_lbl"] != hot["c4_lbl"], f"bridge SIGKILL must respawn fresh coprocess: {hot}"
+        assert hot["mid_rc"] == "failed_cleanly", hot
+        assert hot["c6_title"] == "Codex 400d 1", hot
+
+
+def suite_streaming_progress(shell_bin: pathlib.Path) -> None:
+    """Verify live updating TTY stderr progress indicator during streaming turns
+    across Codex app-server, ACP, and Claude stream-json: shows active tool calls,
+    streaming chunk counts, and elapsed seconds; erases cleanly before returning
+    structured data; auto-enables on TTY unless -q/--quiet or RCRS_AI_PROGRESS=0;
+    can be forced via RCRS_AI_PROGRESS=1 without corrupting stdout or |>."""
+    import pty
+    import re
+    import select as pyselect
+
+    def run_rcrs_raw(
+        script: str,
+        *,
+        cwd: pathlib.Path,
+        env: dict[str, str],
+    ) -> tuple[int, str, str]:
+        cp = subprocess.run(
+            [str(shell_bin), "--clean", "-c", script],
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+        )
+        return (
+            cp.returncode,
+            cp.stdout.decode("utf-8", errors="replace"),
+            cp.stderr.decode("utf-8", errors="replace"),
+        )
+
+    def run_rcrs_pty_stderr(
+        script: str,
+        *,
+        cwd: pathlib.Path,
+        env: dict[str, str],
+    ) -> tuple[int, str, str]:
+        master_fd, slave_fd = pty.openpty()
+        proc = subprocess.Popen(
+            [str(shell_bin), "--clean", "-c", script],
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=slave_fd,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        err_chunks: list[bytes] = []
+        os.set_blocking(master_fd, False)
+        try:
+            while True:
+                rlist, _, _ = pyselect.select([master_fd], [], [], 0.05)
+                if rlist:
+                    try:
+                        data = os.read(master_fd, 65536)
+                        if data:
+                            err_chunks.append(data)
+                        else:
+                            break
+                    except OSError:
+                        break
+                elif proc.poll() is not None:
+                    while True:
+                        r2, _, _ = pyselect.select([master_fd], [], [], 0.02)
+                        if not r2:
+                            break
+                        try:
+                            data = os.read(master_fd, 65536)
+                            if not data:
+                                break
+                            err_chunks.append(data)
+                        except OSError:
+                            break
+                    break
+            stdout_bytes = proc.stdout.read() if proc.stdout is not None else b""
+            rc = proc.wait(timeout=10.0)
+        finally:
+            os.close(master_fd)
+            if proc.stdout is not None:
+                proc.stdout.close()
+        return rc, stdout_bytes.decode("utf-8", errors="replace"), b"".join(err_chunks).decode("utf-8", errors="replace")
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-prog-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+
+        # 1. Mock Codex app-server --stdio emitting commandExecution tool call + 3 deltas
+        make_exe(
+            mock_bin / "codex",
+            """#!/usr/bin/env python3
+import json, sys, time
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {})
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "mock-codex/1.0"}}), flush=True)
+    elif m == "initialized":
+        pass
+    elif m == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "cdx-prog-1"}}}), flush=True)
+    elif m == "turn/start":
+        tid = params["threadId"]
+        prompt = params["input"][0]["text"]
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "t1", "status": "inProgress", "items": []}}}), flush=True)
+        cmd = ["zsh", "-lc", "git status\\n\\x1b[31mINJECT"] if "ANSI_TOOL" in prompt else ["zsh", "-lc", "git status"]
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "item/started",
+            "params": {"threadId": tid, "turnId": "t1", "item": {"id": "cmd-1", "type": "commandExecution", "command": cmd}},
+        }), flush=True)
+        time.sleep(0.02)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "item/completed",
+            "params": {"threadId": tid, "turnId": "t1", "item": {"id": "cmd-1", "type": "commandExecution", "command": cmd}},
+        }), flush=True)
+        bundle = {
+            "schema_version": 1,
+            "title": "Codex Progress",
+            "summary": "codex progress ok",
+            "kind": "review",
+            "cwd": None,
+            "created_at": None,
+            "source": None,
+            "script": None,
+            "session": None,
+            "provenance": None,
+            "reply_to": None,
+            "items": [{
+                "id": "1",
+                "label": "codex-item",
+                "group": None,
+                "detail": None,
+                "path": None,
+                "path_b64": None,
+                "line": None,
+                "end_line": None,
+                "action": None,
+                "tags": None,
+                "value_json": None,
+                "decision": None,
+            }],
+        }
+        txt = json.dumps(bundle)
+        n = len(txt) // 3
+        for part in (txt[:n], txt[n : 2 * n], txt[2 * n :]):
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "item/agentMessage/delta",
+                "params": {"threadId": tid, "turnId": "t1", "itemId": "m1", "delta": part},
+            }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "turn/completed",
+            "params": {"threadId": tid, "turn": {"id": "t1", "status": "completed", "items": []}},
+        }), flush=True)
+""",
+        )
+
+        # 2. Mock ACP server (`agy acp`) emitting tool_call + tool_call_update + 4 agent_message_chunk
+        make_exe(
+            mock_bin / "agy",
+            """#!/usr/bin/env python3
+import json, sys, time
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {})
+    if m == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-prog-1"}}), flush=True)
+    elif m == "session/prompt":
+        sid = params["sessionId"]
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "git status", "kind": "execute", "status": "in_progress"}},
+        }), flush=True)
+        time.sleep(0.02)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed"}},
+        }), flush=True)
+        bundle = {
+            "schema_version": 1,
+            "title": "ACP Progress",
+            "summary": "acp progress ok",
+            "kind": "review",
+            "items": [{"id": "1", "label": "acp-item"}],
+        }
+        txt = json.dumps(bundle)
+        step = max(1, len(txt) // 4)
+        parts = [txt[0:step], txt[step : 2 * step], txt[2 * step : 3 * step], txt[3 * step :]]
+        for part in parts:
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": part}}},
+            }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
+""",
+        )
+
+        # 3. Mock Claude stream-json emitting tool_use + tool_result + 2 stream text_delta + result
+        make_exe(
+            mock_bin / "claude",
+            """#!/usr/bin/env python3
+import json, sys, time
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    assert msg.get("type") == "user", msg
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "cl-prog-1"}), flush=True)
+    print(json.dumps({
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu-1", "name": "Bash", "input": {"command": "git status"}}]},
+    }), flush=True)
+    time.sleep(0.02)
+    print(json.dumps({
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu-1", "content": "clean"}]},
+    }), flush=True)
+    for part in ("part1", "part2"):
+        print(json.dumps({
+            "type": "stream_event",
+            "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": part}},
+        }), flush=True)
+    bundle = {
+        "schema_version": 1,
+        "title": "Claude Progress",
+        "summary": "claude progress ok",
+        "kind": "review",
+        "items": [{"id": "1", "label": "cl-item"}],
+    }
+    print(json.dumps({
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "session_id": "cl-prog-1",
+        "structured_output": bundle,
+    }), flush=True)
+""",
+        )
+
+        env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+        env_force = dict(env, RCRS_AI_PROGRESS="1")
+
+        # A. Codex app-server with RCRS_AI_PROGRESS=1
+        rc_cdx, out_cdx, err_cdx = run_rcrs_raw(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cdx_w {{provider: codex, model: 'gpt-5', transport: stdio, policy: read-only}}
+            ai:use cdx_w
+            title={ai:ask 'check status' |> :get title}
+            ai:transport-close --all
+            :to json $title
+            """,
+            cwd=work,
+            env=env_force,
+        )
+        assert rc_cdx == 0, f"codex progress failed: {err_cdx}"
+        assert json.loads(out_cdx) == "Codex Progress", out_cdx
+        assert "ai [codex/gpt-5]" in err_cdx, repr(err_cdx)
+        assert "tool: git status" in err_cdx, repr(err_cdx)
+        assert "streaming (1 tool, 3 chunks," in err_cdx, repr(err_cdx)
+        assert re.search(r"\d+\.\ds\)", err_cdx), repr(err_cdx)
+        # Progress line must stay single-line (no newlines) and be erased cleanly (\r\x1b[2K) before ai:summary
+        summary_idx = err_cdx.find("Codex Progress")
+        assert summary_idx > 0, repr(err_cdx)
+        prog_prefix = err_cdx[:summary_idx]
+        assert "\n" not in prog_prefix, f"progress must stay on a single line: {prog_prefix!r}"
+        assert prog_prefix.endswith("\r\x1b[2K"), repr(prog_prefix)
+
+        # B. Control/ANSI sanitization in tool command display
+        rc_ansi, out_ansi, err_ansi = run_rcrs_raw(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cdx_w {{provider: codex, model: 'gpt-5', transport: stdio, policy: read-only}}
+            ai:use cdx_w
+            _b={ai:ask 'ANSI_TOOL'}
+            ai:transport-close --all
+            :to json **{:get title $_b}
+            """,
+            cwd=work,
+            env=env_force,
+        )
+        assert rc_ansi == 0, err_ansi
+        assert json.loads(out_ansi) == "Codex Progress", out_ansi
+        assert "\x1b[31m" not in err_ansi, f"raw ANSI escape leaked: {err_ansi!r}"
+        assert "tool: git status INJECT" in err_ansi, repr(err_ansi)
+        ansi_sum_idx = err_ansi.find("Codex Progress")
+        assert ansi_sum_idx > 0 and "\n" not in err_ansi[:ansi_sum_idx], repr(err_ansi[:ansi_sum_idx])
+
+        # C. ACP with RCRS_AI_PROGRESS=1
+        rc_acp, out_acp, err_acp = run_rcrs_raw(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_w {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_w
+            title={ai:ask 'check status' |> :get title}
+            ai:transport-close --all
+            :to json $title
+            """,
+            cwd=work,
+            env=env_force,
+        )
+        assert rc_acp == 0, f"acp progress failed: {err_acp}"
+        assert json.loads(out_acp) == "ACP Progress", out_acp
+        assert "ai [agy]" in err_acp, repr(err_acp)
+        assert "tool: git status" in err_acp, repr(err_acp)
+        assert "streaming (1 tool, 4 chunks," in err_acp, repr(err_acp)
+        acp_sum_idx = err_acp.find("ACP Progress")
+        assert acp_sum_idx > 0 and err_acp[:acp_sum_idx].endswith("\r\x1b[2K"), repr(err_acp)
+
+        # D. Claude stream-json with RCRS_AI_PROGRESS=1
+        rc_cl, out_cl, err_cl = run_rcrs_raw(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cl_w {{provider: claude, model: sonnet, transport: stdio, policy: read-only}}
+            ai:use cl_w
+            title={ai:ask 'check status' |> :get title}
+            ai:transport-close --all
+            :to json $title
+            """,
+            cwd=work,
+            env=env_force,
+        )
+        assert rc_cl == 0, f"claude progress failed: {err_cl}"
+        assert json.loads(out_cl) == "Claude Progress", out_cl
+        assert "ai [claude/sonnet]" in err_cl, repr(err_cl)
+        assert "tool: Bash: git status" in err_cl, repr(err_cl)
+        assert "streaming (1 tool, 2 chunks," in err_cl, repr(err_cl)
+        cl_sum_idx = err_cl.find("Claude Progress")
+        assert cl_sum_idx > 0 and err_cl[:cl_sum_idx].endswith("\r\x1b[2K"), repr(err_cl)
+
+        # E. Non-TTY default (unset RCRS_AI_PROGRESS), RCRS_AI_PROGRESS=0, and -q/--quiet suppression
+        rc_def, _out_def, err_def = run_rcrs_raw(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_w {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_w
+            _b={ai:ask 'check status'}
+            ai:transport-close --all
+            :to json **{:get title $_b}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert rc_def == 0, err_def
+        assert "\x1b[2K" not in err_def and "tool: git status" not in err_def, repr(err_def)
+
+        rc_qf, out_qf, err_qf = run_rcrs_raw(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_w {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_w
+            b1={ai:ask -q 'quiet short'}
+            b2={ai:ask --quiet 'quiet long'}
+            ai:transport-close --all
+            :to json {{a: **{:get title $b1}, b: **{:get title $b2}}}
+            """,
+            cwd=work,
+            env=env_force,
+        )
+        assert rc_qf == 0, err_qf
+        assert json.loads(out_qf) == {"a": "ACP Progress", "b": "ACP Progress"}
+        assert err_qf == "", f"-q/--quiet must suppress all progress even when RCRS_AI_PROGRESS=1: {err_qf!r}"
+
+        # F. Real PTY auto-detection (no RCRS_AI_PROGRESS set), plus -q and RCRS_AI_PROGRESS=0 suppression on real PTY
+        rc_tty, out_tty, err_tty = run_rcrs_pty_stderr(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_w {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_w
+            title={ai:ask 'pty auto check' |> :get title}
+            ai:transport-close --all
+            :to json $title
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert rc_tty == 0, f"pty auto progress failed: {err_tty!r}"
+        assert json.loads(out_tty) == "ACP Progress", out_tty
+        assert "tool: git status" in err_tty and "streaming (1 tool, 4 chunks," in err_tty, repr(err_tty)
+        assert "\x1b[2K" in err_tty, repr(err_tty)
+
+        rc_tty_q, out_tty_q, err_tty_q = run_rcrs_pty_stderr(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_w {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_w
+            title={ai:ask -q 'pty quiet check' |> :get title}
+            ai:transport-close --all
+            :to json $title
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert rc_tty_q == 0, f"pty quiet failed: {err_tty_q!r}"
+        assert json.loads(out_tty_q) == "ACP Progress", out_tty_q
+        assert err_tty_q == "", f"-q must suppress progress on real TTY: {err_tty_q!r}"
+
+        rc_tty_off, out_tty_off, err_tty_off = run_rcrs_pty_stderr(
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_w {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_w
+            title={ai:ask 'pty disabled check' |> :get title}
+            ai:transport-close --all
+            :to json $title
+            """,
+            cwd=work,
+            env=dict(env, RCRS_AI_PROGRESS="0"),
+        )
+        assert rc_tty_off == 0, f"pty disabled failed: {err_tty_off!r}"
+        assert json.loads(out_tty_off) == "ACP Progress", out_tty_off
+        assert "\x1b[2K" not in err_tty_off and "tool: git status" not in err_tty_off, f"RCRS_AI_PROGRESS=0 must suppress progress on real TTY: {err_tty_off!r}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default=str(REPO_ROOT / "target/debug/rcrs"))
+    parser.add_argument("--suite", action="append", default=[], help="Run only named suite(s)")
     args = parser.parse_args()
     shell_bin = pathlib.Path(args.shell).resolve()
     if not shell_bin.exists():
@@ -2372,7 +3568,13 @@ def main() -> int:
         ("codex_app_server", suite_codex_app_server),
         ("claude_stream_json", suite_claude_stream_json),
         ("transport_lifecycle", suite_transport_lifecycle),
+        ("trace", suite_trace),
+        ("warm_turn_optimization", suite_warm_turn_optimization),
+        ("streaming_progress", suite_streaming_progress),
     ]
+    if args.suite:
+        wanted = set(args.suite)
+        suites = [(name, fn) for name, fn in suites if name in wanted]
     failed = 0
     for name, fn in suites:
         try:

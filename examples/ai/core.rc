@@ -10,6 +10,12 @@ namespace ai {
     if (~ $#sessions 0) {
         sessions={{:}}
     }
+    if (~ $#_trace_clock_kind 0) {
+        _trace_clock_kind=''
+    }
+    if (~ $#_trace_clock_bin 0) {
+        _trace_clock_bin=''
+    }
 
     fn _safe_path {
         _p=$1 {
@@ -182,6 +188,67 @@ namespace ai {
                 _next=`{env 'AI_N='^$_n awk 'BEGIN { print ENVIRON["AI_N"] + 1 }'}
             }
             yield $_next
+        }
+    }
+
+    fn _trace_env_enabled {
+        if (~ $#RCRS_AI_TRACE 1 && ! ~ $RCRS_AI_TRACE '' '0' 'false' 'no' 'off') {
+            return 0
+        }
+        return 1
+    }
+
+    fn _trace_now_ms {
+        _bin='' _ts='' {
+            if (~ $_trace_clock_kind '') {
+                if (_bin={_find_in_path 'perl'}) {
+                    ifs=$nl { _ts=`{$_bin '-MTime::HiRes=clock_gettime,CLOCK_MONOTONIC' -e 'printf "%.0f\n", clock_gettime(CLOCK_MONOTONIC)*1000' >[2]/dev/null} }
+                    if (~ $#_ts 1 && ! ~ $_ts '') {
+                        _trace_clock_kind='perl'
+                        _trace_clock_bin=$_bin
+                        yield $_ts
+                    }
+                }
+                if (_bin={_find_in_path 'python3'}) {
+                    ifs=$nl { _ts=`{$_bin -c 'import time; print(time.monotonic_ns() // 1000000)' >[2]/dev/null} }
+                    if (~ $#_ts 1 && ! ~ $_ts '') {
+                        _trace_clock_kind='python3'
+                        _trace_clock_bin=$_bin
+                        yield $_ts
+                    }
+                }
+                _trace_clock_kind='date'
+                _trace_clock_bin='date'
+            }
+            if (~ $_trace_clock_kind 'perl') {
+                ifs=$nl { _ts=`{$_trace_clock_bin '-MTime::HiRes=clock_gettime,CLOCK_MONOTONIC' -e 'printf "%.0f\n", clock_gettime(CLOCK_MONOTONIC)*1000' >[2]/dev/null} }
+                if (~ $#_ts 1 && ! ~ $_ts '') {
+                    yield $_ts
+                }
+            } else if (~ $_trace_clock_kind 'python3') {
+                ifs=$nl { _ts=`{$_trace_clock_bin -c 'import time; print(time.monotonic_ns() // 1000000)' >[2]/dev/null} }
+                if (~ $#_ts 1 && ! ~ $_ts '') {
+                    yield $_ts
+                }
+            }
+            ifs=$nl { _ts=`{date '+%s000' >[2]/dev/null} }
+            if (~ $#_ts 1 && ! ~ $_ts '') {
+                yield $_ts
+            }
+            yield '0'
+        }
+    }
+
+    fn _trace_diff_ms {
+        _a=$1 _b=$2 _d='' {
+            if (~ $_a '' || ~ $_b '') {
+                yield '0'
+            }
+            ifs=$nl { _d=`{expr $_b - $_a >[2]/dev/null} }
+            if (~ $#_d 1 && ! ~ $_d '' && ! ~ $_d -*) {
+                yield $_d
+            }
+            yield '0'
         }
     }
 

@@ -167,7 +167,10 @@ namespace ai {
     }
 
     fn _codex_extract_agent_text {
-        _stop_ev=$1 _events=$2 _items=() _it=() _completed_text='' _delta_text='' _ev=() _m='' _ev_it=() {
+        _stop_ev=$1 _events=$2 _agg_text='' _items=() _it=() _completed_text='' _delta_text='' _ev=() _m='' _ev_it=() {
+            if (~ $#* 3) {
+                _agg_text=$3
+            }
             # 1. Prefer final agentMessage item inside `turn/completed` payload if present.
             if (~ **{':dict?' $_stop_ev} true) {
                 _items={:get {{params, turn, items}} {{}} $_stop_ev}
@@ -183,7 +186,7 @@ namespace ai {
                 yield $_completed_text
             }
 
-            # 2. Otherwise inspect streamed `item/completed` and `item/agentMessage/delta` events.
+            # 2. Otherwise inspect streamed `item/completed` and fallback `item/agentMessage/delta` events.
             for (_ev in *{$_events}) {
                 if (! ~ **{':dict?' $_ev} true) {
                     continue
@@ -201,12 +204,15 @@ namespace ai {
             if (! ~ $_completed_text '') {
                 yield $_completed_text
             }
+            if (! ~ $_agg_text '') {
+                yield $_agg_text
+            }
             yield $_delta_text
         }
     }
 
     fn _codex_send_turn {
-        _conn=$1 _cfg=$2 _req=$3 _key='' _tid='' _cwd='' _prompt='' _pol='' _model='' _schema_path='' _s_path='' _schema_doc=() _bfalse=() _btrue=() _rec_auto=() _rules=() _params=() _rid=() _msg=() _spec=() _res=() _resp=() _stop_ev=() _tstatus='' _terr='' _events=() _text='' _doc=() {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _tid='' _cwd='' _prompt='' _pol='' _model='' _schema_path='' _s_path='' _schema_doc=() _bfalse=() _btrue=() _rec_auto=() _rules=() _params=() _rid=() _msg=() _spec=() _res=() _resp=() _stop_ev=() _tstatus='' _terr='' _events=() _agg_text='' _text='' _doc=() {
             _key={:get key '' $_conn}
             _tid={:get resume_session_id '' $_req}
             if (~ $_tid '') {
@@ -268,6 +274,7 @@ namespace ai {
                 notify_methods: {{'inbox/count', 'session/request_permission'}},
                 auto_reply: $_rules,
                 record_auto_replied: $_rec_auto,
+                aggregate_deltas: 'codex',
             }}
 
             _res={transport-stream --key $_key $_spec} || return 1
@@ -287,7 +294,8 @@ namespace ai {
             }
 
             _events={:get events {{}} $_res}
-            _text={_codex_extract_agent_text $_stop_ev $_events}
+            _agg_text={:get aggregated_text '' $_res}
+            _text={_codex_extract_agent_text $_stop_ev $_events $_agg_text}
             if (~ $_text '') {
                 echo 'ai: codex-app-server turn completed with empty assistant message' >[1=2]
                 return 1

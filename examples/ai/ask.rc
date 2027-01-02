@@ -4,6 +4,117 @@
 # Expects core.rc and config.rc to be sourced first.
 
 namespace ai {
+    if (~ $#_ask_trace_active 0) {
+        _ask_trace_active='no'
+    }
+    if (~ $#_ask_trace_exec_ms 0) {
+        _ask_trace_exec_ms='0'
+    }
+    if (~ $#_ask_trace_fin_ms 0) {
+        _ask_trace_fin_ms='0'
+    }
+
+    fn _ask_trace_opt_ms {
+        _d=$1 _k=$2 _v=() {
+            if (! ~ **{':dict?' $_d} true || ! ~ **{':has?' $_k $_d} true) {
+                yield 'n/a'
+            }
+            _v={:get $_k $_d}
+            if (~ **{':null?' $_v} true) {
+                yield 'n/a'
+            }
+            yield **{:to-string $_v}^'ms'
+        }
+    }
+
+    fn _ask_trace_mark {
+        _k=$1 {
+            _tr={:assoc $_k **{_trace_now_ms} $_tr}
+        }
+    }
+
+    fn _ask_trace_span {
+        _out=$1 _from=$2 _to=$3 _a='' _b='' {
+            _a={:get $_from '' $_tr}
+            _b={:get $_to '' $_tr}
+            _tr={:assoc $_out **{_trace_diff_ms $_a $_b} $_tr}
+        }
+    }
+
+    fn _ask_trace_emit {
+        _kind=$1 _prov=$2 _s0_key=$3 _s1='' _total='' _save='' {
+            _s1={_trace_now_ms}
+            _total={_trace_diff_ms **{:get start '' $_tr} $_s1}
+            _save={_trace_diff_ms **{:get $_s0_key '' $_tr} $_s1}
+            _ask_print_trace $_kind $_prov $_total **{:get exec '0' $_tr} **{:get fin '0' $_tr} $_save
+        }
+    }
+
+    fn _ask_print_trace {
+        _kind=$1 _prov=$2 _total_ms=$3 _exec_ms=$4 _fin_ms=$5 _save_ms=$6 _tr=() _mode='' _proto='' _ec_ms='0' _ec_tag='spawn' _cn_ms='0' _cn_ran='' _cn_tag='' _es_ms='0' _st_ms='0' _stream=() _tack_s='n/a' _fev_s='n/a' _tc_s='n/a' _deltas_s='0' _events_s='0' _tcs=() _tc=() _ti='1' _tname='' _tat='' _tdur='' _tst='' {
+            if (~ $_kind 'warm') {
+                if (! ~ $#_trace_last_turn 0 && ~ **{':dict?' $_trace_last_turn} true) {
+                    _tr=$_trace_last_turn
+                } else {
+                    _tr={{:}}
+                }
+                _mode={:get mode 'stdio' $_tr}
+                _proto={:get protocol '' $_tr}
+                _ec_ms={:get ensure_conn_ms '0' $_tr}
+                if (~ **{:get conn_reused 'no' $_tr} 'yes') {
+                    _ec_tag='reused'
+                } else if (~ $_mode 'unix') {
+                    _ec_tag='connect'
+                } else {
+                    _ec_tag='spawn'
+                }
+                _cn_ms={:get connect_ms '0' $_tr}
+                _cn_ran={:get connect_ran 'cached' $_tr}
+                if (~ $_cn_ran 'cached') {
+                    _cn_tag=' (cached)'
+                }
+                _es_ms={:get ensure_session_ms '0' $_tr}
+                _st_ms={:get send_turn_ms '0' $_tr}
+                _stream={:get stream {{:}} $_tr}
+                _tack_s={_ask_trace_opt_ms $_stream 'turn_ack_ms'}
+                _fev_s={_ask_trace_opt_ms $_stream 'first_event_ms'}
+                _tc_s={_ask_trace_opt_ms $_stream 'turn_complete_ms'}
+                if (~ **{':dict?' $_stream} true && ~ **{':has?' delta_count $_stream} true) {
+                    _deltas_s={:to-string **{:get delta_count 0 $_stream}}
+                }
+                if (~ **{':dict?' $_stream} true && ~ **{':has?' event_count $_stream} true) {
+                    _events_s={:to-string **{:get event_count 0 $_stream}}
+                }
+                printf 'ai:trace [%s/%s %s] total=%sms\n' $_prov $_mode $_proto $_total_ms >[1=2]
+                printf '  ensure_conn=%sms (%s)  connect=%sms%s  ensure_session=%sms\n' $_ec_ms $_ec_tag $_cn_ms $_cn_tag $_es_ms >[1=2]
+                printf '  turn_ack=%s  first_event=%s  turn_complete=%s (wall=%sms)  deltas=%s  events=%s\n' $_tack_s $_fev_s $_tc_s $_st_ms $_deltas_s $_events_s >[1=2]
+                if (~ **{':dict?' $_stream} true && ~ **{':has?' tool_calls $_stream} true) {
+                    _tcs={:get tool_calls {{}} $_stream}
+                    if (~ **{':vector?' $_tcs} true) {
+                        for (_tc in *{$_tcs}) {
+                            if (~ **{':dict?' $_tc} true) {
+                                _tname={:to-string **{:get name 'tool' $_tc}}
+                                _tat={:to-string **{:get at_ms 0 $_tc}}
+                                _tdur={:to-string **{:get duration_ms 0 $_tc}}
+                                _tst={:to-string **{:get status 'completed' $_tc}}
+                                printf '  tool[%s] %s  @%sms  dur=%sms  (%s)\n' $_ti $_tname $_tat $_tdur $_tst >[1=2]
+                                _ti={_inc_str $_ti}
+                            }
+                        }
+                    }
+                }
+                printf '  finalize=%sms  save=%sms\n' $_fin_ms $_save_ms >[1=2]
+            } else if (~ $_kind 'responder') {
+                printf 'ai:trace [%s/responder] total=%sms\n' $_prov $_total_ms >[1=2]
+                printf '  responder=%sms  finalize=%sms  save=%sms\n' $_exec_ms $_fin_ms $_save_ms >[1=2]
+            } else {
+                printf 'ai:trace [%s/headless] total=%sms\n' $_prov $_total_ms >[1=2]
+                printf '  exec=%sms  finalize=%sms  save=%sms\n' $_exec_ms $_fin_ms $_save_ms >[1=2]
+            }
+            return 0
+        }
+    }
+
     fn _ask_is_bundle_like {
         _d=$1 {
             if (! ~ **{':dict?' $_d} true) {
@@ -302,9 +413,12 @@ namespace ai {
     }
 
     fn _ask_run_provider {
-        _provider=$1 _bin=$2 _argv_vec=$3 _prompt_file=$4 _out_file=$5 _want_turn=$6 _resume_sid=$7 _events_file=$8 _argv=() _a=() _rc='' _s_out='' _raw_doc=() _res=() {
+        _provider=$1 _bin=$2 _argv_vec=$3 _prompt_file=$4 _out_file=$5 _want_turn=$6 _resume_sid=$7 _events_file=$8 _argv=() _a=() _rc='' _s_out='' _raw_doc=() _res=() _tp0='' _tp1='' _tp2='' {
             for (_a in *{$_argv_vec}) {
                 _argv=($_argv $_a)
+            }
+            if (~ $_ask_trace_active 'yes') {
+                _tp0={_trace_now_ms}
             }
             if (~ $_provider 'codex') {
                 $_bin $_argv < $_prompt_file > $_events_file
@@ -318,6 +432,10 @@ namespace ai {
             } else {
                 $_bin $_argv < $_prompt_file > $_out_file
                 _rc=$status
+            }
+            if (~ $_ask_trace_active 'yes') {
+                _tp1={_trace_now_ms}
+                _ask_trace_exec_ms={_trace_diff_ms $_tp0 $_tp1}
             }
             _exit_code $_rc || {
                 echo 'ai: provider "'^$_provider^'" exited nonzero' >[1=2]
@@ -333,6 +451,10 @@ namespace ai {
                 return 1
             }
             _res={_ask_finalize_doc $_raw_doc $_provider $_want_turn $_events_file} || return 1
+            if (~ $_ask_trace_active 'yes') {
+                _tp2={_trace_now_ms}
+                _ask_trace_fin_ms={_trace_diff_ms $_tp1 $_tp2}
+            }
             yield $_res
         }
     }
@@ -442,13 +564,16 @@ namespace ai {
         }
     }
 
-    fn ask {
+    fn _ask_main {
         if (! whatis 'ai:ensure-bundle' >/dev/null >[2]/dev/null || ! whatis 'ai:_cfg_resolve' >/dev/null >[2]/dev/null) {
             echo 'ai: core.rc and config.rc must be sourced before ask.rc' >[1=2]
             return 1
         }
 
         _quiet=no _use_stdin=no _want_turn=no _do_resume=no _new_sess=no _ephemeral=no _has_explicit_sid=no _explicit_sid='' _has_slug=no _slug='' _has_draft=no _draft_src='' _has_rev=no _base_rev='' _has_resp_fn=no _resp_fn=() _ov={{:}} _expect='' _end_opts=no _pos=() _arg=() _cfg=() _provider='' _model='' _transport='' _protocol='' _is_warm=no _policy='' _prompt='' _has_in=no _raw_in=() _in_bundle=() _in_json='' _resume_sid='' _schema='' _bin='' _argv_vec={{}} _extra_args={{}} _tmps=() _result=() _saved=() _pwd_v='' _full_prompt_text='' _treq=() _raw_doc=() {
+            if (_trace_env_enabled) {
+                _trace=yes
+            }
             for (_arg in $*) {
                 if (! ~ $_expect '') {
                     switch ($_expect) {
@@ -505,6 +630,9 @@ namespace ai {
                         continue
                     case '-q' '--quiet'
                         _quiet=yes
+                        continue
+                    case '--trace'
+                        _trace=yes
                         continue
                     case '--stdin'
                         _use_stdin=yes
@@ -618,6 +746,10 @@ namespace ai {
                 return 1
             }
 
+            if (~ $_trace yes) {
+                _ask_trace_mark start
+            }
+
             # Resolve harness configuration (flags > session > profile > env > auto-detect).
             _cfg={_cfg_resolve $_ov} || return 1
             _provider={:get provider $_cfg}
@@ -706,9 +838,20 @@ namespace ai {
                 if (! ~ $_resume_sid '') {
                     _req={:assoc session {{provider: $_provider, id: $_resume_sid}} $_req}
                 }
+                if (~ $_trace yes) {
+                    _ask_trace_mark r0
+                }
                 _result={$_resp_fn $_req} || return 1
+                if (~ $_trace yes) {
+                    _ask_trace_mark r1
+                    _ask_trace_span exec r0 r1
+                }
                 if (~ $_want_turn yes) {
                     _result={ensure-turn $_result} || return 1
+                    if (~ $_trace yes) {
+                        _ask_trace_mark f1
+                        _ask_trace_span fin r1 f1
+                    }
                     last_turn=$_result
                     if (~ **{':has?' session $_result} true) {
                         _ret_sess={:get session $_result}
@@ -728,6 +871,9 @@ namespace ai {
                             last=$_saved
                         }
                     }
+                    if (~ $_trace yes) {
+                        _ask_trace_emit responder $_provider f1
+                    }
                     if (~ $_quiet no) {
                         _cmt={:get comment $_result}
                         printf '%s\n' $_cmt >[1=2]
@@ -735,6 +881,10 @@ namespace ai {
                     yield $_result
                 } else {
                     _result={ensure-bundle $_result} || return 1
+                    if (~ $_trace yes) {
+                        _ask_trace_mark f1
+                        _ask_trace_span fin r1 f1
+                    }
                     if (~ $_has_slug yes) {
                         _saved={save $_slug $_result} || return 1
                     } else {
@@ -747,6 +897,9 @@ namespace ai {
                             _rsp={:get provider $_ret_sess}
                             sessions={:assoc $_rsp $_ret_sess $sessions}
                         }
+                    }
+                    if (~ $_trace yes) {
+                        _ask_trace_emit responder $_provider f1
                     }
                     if (~ $_quiet no) {
                         _s_ign={summary $_saved}
@@ -953,6 +1106,8 @@ namespace ai {
                     draft_source: $_draft_src,
                     base_revision: $_base_rev,
                     has_input: $_has_in,
+                    quiet: $_quiet,
+                    trace: $_trace,
                 }}
                 if (~ $_has_in yes) {
                     _treq={:assoc input_bundle $_in_bundle $_treq}
@@ -961,19 +1116,40 @@ namespace ai {
                     _cleanup $_tmps
                     return 1
                 }
+                if (~ $_trace yes) {
+                    _ask_trace_mark f0
+                }
                 _result={_ask_finalize_doc $_raw_doc $_provider $_want_turn ''}
                 _rc=$status
                 _cleanup $_tmps
                 if (! ~ $_rc '' || ~ $#_result 0) {
                     return 1
                 }
+                if (~ $_trace yes) {
+                    _ask_trace_mark s0
+                    _ask_trace_span fin f0 s0
+                }
             } else {
                 _argv_vec={_ask_build_headless_argv $_provider $_policy $_model $_ephemeral $_resume_sid $_schema $_out_file $_prompt_file $_extra_args $_argv_vec}
-                _result={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file $_want_turn $_resume_sid $_events_file}
-                _rc=$status
+                if (~ $_trace yes) {
+                    _ask_trace_exec_ms='0'
+                    _ask_trace_fin_ms='0'
+                    _ask_trace_active='yes' {
+                        _result={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file $_want_turn $_resume_sid $_events_file}
+                        _rc=$status
+                    }
+                    _tr={:assoc exec $_ask_trace_exec_ms $_tr}
+                    _tr={:assoc fin $_ask_trace_fin_ms $_tr}
+                } else {
+                    _result={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file $_want_turn $_resume_sid $_events_file}
+                    _rc=$status
+                }
                 _cleanup $_tmps
                 if (! ~ $_rc '' || ~ $#_result 0) {
                     return 1
+                }
+                if (~ $_trace yes) {
+                    _ask_trace_mark s0
                 }
             }
 
@@ -997,6 +1173,13 @@ namespace ai {
                         last=$_saved
                     }
                 }
+                if (~ $_trace yes) {
+                    if (~ $_is_warm yes) {
+                        _ask_trace_emit warm $_provider s0
+                    } else {
+                        _ask_trace_emit headless $_provider s0
+                    }
+                }
                 if (~ $_quiet no) {
                     _cmt={:get comment $_result}
                     printf '%s\n' $_cmt >[1=2]
@@ -1016,11 +1199,24 @@ namespace ai {
                         sessions={:assoc $_rsp $_ret_sess $sessions}
                     }
                 }
+                if (~ $_trace yes) {
+                    if (~ $_is_warm yes) {
+                        _ask_trace_emit warm $_provider s0
+                    } else {
+                        _ask_trace_emit headless $_provider s0
+                    }
+                }
                 if (~ $_quiet no) {
                     _s_ign={summary $_saved}
                 }
                 yield $_saved
             }
+        }
+    }
+
+    fn ask {
+        _trace=no _tr={{:}} {
+            _ask_main $*
         }
     }
 }

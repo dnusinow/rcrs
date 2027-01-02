@@ -356,16 +356,20 @@ sys.exit(1)
                 notify_methods: {{'inbox/count'}},
                 auto_reply: $_rules,
                 record_auto_replied: $_rec_auto,
+                aggregate_deltas: 'acp',
             }}
             _res={transport-stream --key $_key $_spec} || return 1
             _resp={:get response {{:}} $_res}
             _acp_check_rpc_error $_resp 'session/prompt' || return 1
 
-            _events={:get events {{}} $_res}
-            for (_ev in *{$_events}) {
-                _chunk={_acp_extract_chunk_text $_ev}
-                if (! ~ $_chunk '') {
-                    _text=$_text^$_chunk
+            _text={:get aggregated_text '' $_res}
+            if (~ $_text '') {
+                _events={:get events {{}} $_res}
+                for (_ev in *{$_events}) {
+                    _chunk={_acp_extract_chunk_text $_ev}
+                    if (! ~ $_chunk '') {
+                        _text=$_text^$_chunk
+                    }
                 }
             }
             if (~ $_text '') {

@@ -181,4 +181,6 @@ $b |> :update items lam{ :filter lam{ :get group '' $1 |> ':eq?' high } $1 }
 | `RCRS_AI_CLIPBOARD_CMD` | `pbcopy`, `wl-copy`, `xclip` | Clipboard for `ai:handback --copy` |
 | `RCRS_AI_PROFILE`, `RCRS_AI_PROVIDER`, `RCRS_AI_MODEL`, `RCRS_AI_TRANSPORT`, `RCRS_AI_PROTOCOL`, `RCRS_AI_SOCKET` | Auto-detect installed CLI | Env defaults |
 | `RCRS_AI_CODEX_BIN`, `RCRS_AI_AGY_BIN`, `RCRS_AI_CLAUDE_BIN`, `RCRS_AI_CUSTOM_CMD` | Provider CLI on `PATH` | Provider executables |
+| `RCRS_AI_PROGRESS` | Auto on TTY (`0` disables, `1` forces) | Live stderr progress status line during warm streaming turns (suppressed by `-q`/`--quiet`) |
+| `RCRS_AI_TRACE` | Off (`1` enables; same as `ai:ask --trace`) | Print per-phase millisecond timing breakdown (`ensure_conn`, `connect`, `ensure_session`, `turn_ack`, `first_event`, tool calls, `turn_complete`, deltas, `finalize`, `save`) to stderr |
 | `RCRS_AI_INBOX_SOURCE`, `RCRS_AI_INBOX_SINK` | Local `$RCRS_AI_DIR` decisions store | External Yes/No queue bridge |
