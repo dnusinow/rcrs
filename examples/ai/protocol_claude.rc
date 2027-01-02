@@ -1,0 +1,364 @@
+# Native Claude Code persistent bidirectional `stream-json` coprocess adapter for `namespace ai`.
+# Runs `claude --print --verbose --permission-mode plan --input-format stream-json --output-format stream-json`
+# as a lazy per-shell coprocess (or connects to a `stream-json` Unix socket), preserving
+# `--bare`, `--disallowedTools`, `--tools ''` (`--no-tools`), `--inherit-config`, `--json-schema`,
+# and warm multi-turn session reuse without per-turn CLI boot overhead.
+# Users who prefer ACP or external ACP daemons can still use `protocol: acp` (`claude-agent-acp`).
+# Expects core.rc, config.rc, and transport.rc to be sourced first.
+
+namespace ai {
+    fn _claude_find_live_cmd_for_session {
+        _want_sid=$1 _pol=$2 _model=$3 _schema=$4 _k='' _c=() _meta=() _msid='' _mpol='' _mmod='' _msch='' _mcmd=() {
+            if (~ $_want_sid '') {
+                return 1
+            }
+            for (_k in *{:keys $_transport_conns}) {
+                _c={:get $_k $_transport_conns}
+                if (! ~ **{:get protocol '' $_c} 'claude-stream-json') {
+                    continue
+                }
+                _meta={:get meta {{:}} $_c}
+                _msid={:get session_id '' $_meta}
+                if (! ~ $_msid $_want_sid) {
+                    continue
+                }
+                _mpol={:get policy '' $_meta}
+                _mmod={:get model '' $_meta}
+                _msch={:get schema_path '' $_meta}
+                if (~ $_mpol $_pol && ~ $_mmod $_model && ~ $_msch $_schema) {
+                    if (~ **{':has?' cmd_vec $_meta} true) {
+                        _mcmd={:get cmd_vec $_meta}
+                        if (~ **{':vector?' $_mcmd} true && ! ~ **{':empty?' $_mcmd} true) {
+                            yield $_mcmd
+                        }
+                    }
+                }
+            }
+            return 1
+        }
+    }
+
+    fn _claude_build_base_cmd {
+        _cfg=$1 _req=$2 _include_resume=$3 _bin='' _pol='' _model='' _schema='' _eph='' _want_sid='' _cmd={{}} _ea=() _a='' {
+            if (~ **{':has?' bin $_cfg} true) {
+                _bin={:get bin $_cfg}
+            } else if (~ $#RCRS_AI_CLAUDE_BIN 1 && ! _is_blank $RCRS_AI_CLAUDE_BIN) {
+                _bin=$RCRS_AI_CLAUDE_BIN
+            } else if (~ $#RCRS_APKG_CLAUDE_BIN 1 && ! _is_blank $RCRS_APKG_CLAUDE_BIN) {
+                _bin=$RCRS_APKG_CLAUDE_BIN
+            } else {
+                _bin='claude'
+            }
+            _pol={:get policy 'read-only' $_cfg}
+            _model={:get model '' $_cfg}
+            _schema={:get schema_path '' $_req}
+            _eph={:get ephemeral 'no' $_req}
+            _want_sid={:get resume_session_id '' $_req}
+
+            _cmd={{$_bin, '--print', '--verbose', '--permission-mode', 'plan', '--input-format', 'stream-json', '--output-format', 'stream-json'}}
+            if (~ $_pol 'read-only' 'no-tools') {
+                for (_a in '--bare' '--disallowedTools' 'mcp__*,WebFetch,WebSearch') {
+                    _cmd={:conj $_a $_cmd}
+                }
+            }
+            if (~ $_pol 'no-tools') {
+                _cmd={:conj '--tools' $_cmd}
+                _cmd={:conj '' $_cmd}
+            }
+            if (~ $_eph 'yes') {
+                _cmd={:conj '--no-session-persistence' $_cmd}
+            } else if (~ $_include_resume 'yes' && ! ~ $_want_sid '') {
+                _cmd={:conj '--resume' $_cmd}
+                _cmd={:conj $_want_sid $_cmd}
+            }
+            if (! ~ $_model '') {
+                _cmd={:conj '--model' $_cmd}
+                _cmd={:conj $_model $_cmd}
+            }
+            if (! ~ $_schema '') {
+                _cmd={:conj '--json-schema' $_cmd}
+                _cmd={:conj $_schema $_cmd}
+            }
+            _ea={:get extra_args {{}} $_cfg}
+            for (_a in *{$_ea}) {
+                _cmd={:conj $_a $_cmd}
+            }
+            yield $_cmd
+        }
+    }
+
+    fn _claude_default_cmd {
+        _cfg=$1 _req=$2 _want_sid='' _new_s='no' _eph='no' _pol='' _model='' _schema='' _live_cmd=() _cmd=() {
+            _want_sid={:get resume_session_id '' $_req}
+            _new_s={:get new_session 'no' $_req}
+            _eph={:get ephemeral 'no' $_req}
+            _pol={:get policy 'read-only' $_cfg}
+            _model={:get model '' $_cfg}
+            _schema={:get schema_path '' $_req}
+
+            # If resuming a session already live in a warm coprocess with matching policy/model/schema,
+            # return its exact command vector so `_transport_conn_key` hits that warm connection!
+            if (~ $_new_s 'no' && ~ $_eph 'no' && ! ~ $_want_sid '') {
+                if (_live_cmd={_claude_find_live_cmd_for_session $_want_sid $_pol $_model $_schema}) {
+                    yield $_live_cmd
+                }
+                _cmd={_claude_build_base_cmd $_cfg $_req 'yes'} || return 1
+                yield $_cmd
+            }
+            _cmd={_claude_build_base_cmd $_cfg $_req 'no'} || return 1
+            yield $_cmd
+        }
+    }
+
+    fn _claude_connect {
+        _conn=$1 _cfg=$2 _req=$3 _pol='' _model='' _schema='' _cmd=() _meta=() _upd=() {
+            _pol={:get policy 'read-only' $_cfg}
+            _model={:get model '' $_cfg}
+            _schema={:get schema_path '' $_req}
+            if (~ **{:get mode '' $_conn} 'stdio') {
+                if (~ **{':has?' cmd $_cfg} true) {
+                    _cmd={:get cmd $_cfg}
+                    if (~ **{':string?' $_cmd} true) {
+                        _cmd={_parse_cmd $_cmd} || return 1
+                    }
+                } else {
+                    _cmd={_claude_default_cmd $_cfg $_req} || return 1
+                }
+            } else {
+                _cmd={{}}
+            }
+            _meta={{
+                session_id: '',
+                turns_run: '0',
+                policy: $_pol,
+                model: $_model,
+                schema_path: $_schema,
+                cmd_vec: $_cmd,
+            }}
+            _upd={:assoc meta $_meta $_conn}
+            yield $_upd
+        }
+    }
+
+    fn _claude_ensure_session {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _mode='' _prov='' _meta=() _cur_sid='' _turns='0' _want_sid='' _new_s='no' _eph='no' _need_respawn=no _cmd=() _fresh=() _upd=() {
+            _key={:get key '' $_conn}
+            _mode={:get mode '' $_conn}
+            _prov={:get provider 'claude' $_conn}
+            _meta={:get meta {{:}} $_conn}
+            _cur_sid={:get session_id '' $_meta}
+            _turns={:get turns_run '0' $_meta}
+            _want_sid={:get resume_session_id '' $_req}
+            _new_s={:get new_session 'no' $_req}
+            _eph={:get ephemeral 'no' $_req}
+
+            # If this stdio coprocess already ran turns on a prior session and the caller asked for
+            # a fresh/ephemeral/non-resumed conversation (or a different session ID), respawn cleanly.
+            if (~ $_mode 'stdio' && ! ~ $_turns '0') {
+                if (~ $_new_s 'yes' || ~ $_eph 'yes' || ~ $_want_sid '') {
+                    _need_respawn=yes
+                } else if (! ~ $_cur_sid '' && ! ~ $_want_sid $_cur_sid) {
+                    _need_respawn=yes
+                }
+            }
+
+            if (~ $_need_respawn 'yes') {
+                if (~ **{':has?' cmd $_cfg} true) {
+                    _cmd={:get cmd $_cfg}
+                    if (~ **{':string?' $_cmd} true) {
+                        _cmd={_parse_cmd $_cmd} || return 1
+                    }
+                } else if (~ $_new_s 'no' && ~ $_eph 'no' && ! ~ $_want_sid '') {
+                    _cmd={_claude_build_base_cmd $_cfg $_req 'yes'} || return 1
+                } else {
+                    _cmd={_claude_build_base_cmd $_cfg $_req 'no'} || return 1
+                }
+                _fresh={_transport_open $_key 'stdio' 'claude-stream-json' $_prov $_cmd} || return 1
+                _meta={:assoc session_id '' $_meta}
+                _meta={:assoc turns_run '0' $_meta}
+                _meta={:assoc cmd_vec $_cmd $_meta}
+                _fresh={:assoc meta $_meta $_fresh}
+                _upd={:assoc initialized 'yes' $_fresh}
+                yield {{conn: $_upd, session_id: $_want_sid}}
+            }
+
+            yield {{conn: $_conn, session_id: $_want_sid}}
+        }
+    }
+
+    fn _claude_extract_assistant_text {
+        _events=$1 _ev=() _t='' _content=() _blk=() _out='' {
+            for (_ev in *{$_events}) {
+                if (! ~ **{':dict?' $_ev} true) {
+                    continue
+                }
+                _t={:get type '' $_ev}
+                if (! ~ $_t 'assistant') {
+                    continue
+                }
+                _content={:get {{message, content}} {{}} $_ev}
+                if (~ **{':string?' $_content} true) {
+                    _out=$_out^$_content
+                } else if (~ **{':vector?' $_content} true) {
+                    for (_blk in *{$_content}) {
+                        if (~ **{':dict?' $_blk} true && ~ **{:get type '' $_blk} 'text') {
+                            _out=$_out^**{:get text '' $_blk}
+                        }
+                    }
+                }
+            }
+            yield $_out
+        }
+    }
+
+    fn _claude_parse_payload {
+        _stop_ev=$1 _events=$2 _cand=() _parsed=() _txt='' {
+            if (~ **{':has?' structured_output $_stop_ev} true) {
+                _cand={:get structured_output $_stop_ev}
+                if (! ~ **{':null?' $_cand} true) {
+                    if (~ **{':dict?' $_cand} true) {
+                        yield $_cand
+                    }
+                    if (~ **{':string?' $_cand} true && ! ~ $_cand '') {
+                        if (_parsed={:parse json $_cand >[2]/dev/null}) {
+                            yield $_parsed
+                        }
+                    }
+                }
+            }
+            if (~ **{':has?' result $_stop_ev} true) {
+                _cand={:get result $_stop_ev}
+                if (! ~ **{':null?' $_cand} true) {
+                    if (~ **{':dict?' $_cand} true) {
+                        yield $_cand
+                    }
+                    if (~ **{':string?' $_cand} true && ! ~ $_cand '') {
+                        if (_parsed={:parse json $_cand >[2]/dev/null}) {
+                            yield $_parsed
+                        }
+                        if (whatis 'ai:_acp_parse_json_text' >/dev/null >[2]/dev/null) {
+                            if (_parsed={_acp_parse_json_text $_cand >[2]/dev/null}) {
+                                yield $_parsed
+                            }
+                        }
+                    }
+                }
+            }
+            _txt={_claude_extract_assistant_text $_events}
+            if (! ~ $_txt '') {
+                if (_parsed={:parse json $_txt >[2]/dev/null}) {
+                    yield $_parsed
+                }
+                if (whatis 'ai:_acp_parse_json_text' >/dev/null >[2]/dev/null) {
+                    if (_parsed={_acp_parse_json_text $_txt >[2]/dev/null}) {
+                        yield $_parsed
+                    }
+                }
+            }
+            echo 'ai: claude-stream-json turn result contained no valid JSON payload' >[1=2]
+            return 1
+        }
+    }
+
+    fn _claude_send_turn {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _sid='' _prompt='' _bfalse=() _btrue=() _msg=() _spec=() _res=() _stop_ev=() _events=() _is_err=() _sub='' _errmsg='' _da=() _out_sid='' _ev=() _doc=() _meta=() _turns='' _upd=() {
+            _key={:get key '' $_conn}
+            _sid={:get resume_session_id '' $_req}
+            _prompt={:get prompt '' $_req}
+            _bfalse={:to-boolean false}
+            _btrue={:to-boolean true}
+
+            _msg={{
+                type: 'user',
+                message: {{
+                    role: 'user',
+                    content: $_prompt,
+                }},
+            }}
+            if (! ~ $_sid '') {
+                _msg={:assoc session_id $_sid $_msg}
+            }
+
+            _spec={{
+                message: $_msg,
+                stop_on_id_response: $_bfalse,
+                stop_types: {{'result'}},
+                notify_methods: {{'inbox/count', 'session/request_permission'}},
+            }}
+
+            _res={transport-stream --key $_key $_spec} || return 1
+            _stop_ev={:get stop_event {{:}} $_res}
+            _events={:get events {{}} $_res}
+
+            if (~ **{':has?' is_error $_stop_ev} true) {
+                _is_err={:get is_error $_stop_ev}
+                if (~ **{':eq?' $_is_err $_btrue} true) {
+                    _errmsg={:to-string **{:get result **{:get subtype 'error' $_stop_ev} $_stop_ev}}
+                    echo 'ai: claude-stream-json error: '^$_errmsg >[1=2]
+                    return 1
+                }
+            }
+            _sub={:get subtype '' $_stop_ev}
+            if (~ $_sub error*) {
+                _errmsg={:to-string **{:get result $_sub $_stop_ev}}
+                echo 'ai: claude-stream-json '^$_sub^': '^$_errmsg >[1=2]
+                return 1
+            }
+            if (~ **{':has?' denied_actions $_stop_ev} true && ! ~ **{':has?' structured_output $_stop_ev} true) {
+                _da={:get denied_actions $_stop_ev}
+                if (~ **{':vector?' $_da} true && ! ~ **{':empty?' $_da} true) {
+                    echo 'ai: claude-stream-json turn was blocked by denied_actions' >[1=2]
+                    return 1
+                }
+            }
+
+            _out_sid={:get session_id '' $_stop_ev}
+            if (~ $_out_sid '') {
+                for (_ev in *{$_events}) {
+                    if (~ **{':dict?' $_ev} true && ~ **{':has?' session_id $_ev} true) {
+                        _out_sid={:get session_id '' $_ev}
+                        if (! ~ $_out_sid '') {
+                            break
+                        }
+                    }
+                }
+            }
+            if (~ $_out_sid '') {
+                _out_sid=$_sid
+            }
+
+            _doc={_claude_parse_payload $_stop_ev $_events} || return 1
+
+            _meta={:get meta {{:}} $_conn}
+            _turns=`{expr **{:get turns_run '0' $_meta} + 1}
+            _meta={:assoc turns_run $_turns $_meta}
+            if (! ~ $_out_sid '') {
+                _meta={:assoc session_id $_out_sid $_meta}
+            }
+            _upd={:assoc meta $_meta $_conn}
+
+            yield {{
+                payload: $_doc,
+                session_id: $_out_sid,
+                conn: $_upd,
+            }}
+        }
+    }
+
+    # Register native `claude-stream-json` wire protocol adapter on load.
+    if (whatis 'ai:register-protocol' >/dev/null >[2]/dev/null) {
+        _cl_dc=() _cl_cn=() _cl_es=() _cl_st=() {
+            _cl_dc={:ref _claude_default_cmd}
+            _cl_cn={:ref _claude_connect}
+            _cl_es={:ref _claude_ensure_session}
+            _cl_st={:ref _claude_send_turn}
+            register-protocol 'claude-stream-json' {{
+                default_cmd: $_cl_dc,
+                connect: $_cl_cn,
+                ensure_session: $_cl_es,
+                send_turn: $_cl_st,
+                supports_no_tools: 'yes',
+            }}
+        }
+    }
+}

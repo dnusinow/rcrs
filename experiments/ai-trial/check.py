@@ -1992,6 +1992,211 @@ while True:
             t_unix.join(timeout=2.0)
 
 
+def suite_claude_stream_json(shell_bin: pathlib.Path) -> None:
+    """Verify native Claude Code persistent stream-json coprocess adapter:
+    read-only (--bare + --disallowedTools), --no-tools (--tools ''), --inherit-config
+    (keeps --permission-mode plan without --bare), warm multi-turn session reuse,
+    --new-session respawn, external --session resume with 1 boot across 2 turns,
+    --turn schema separation + result fence fallback, and error/denied_actions handling."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-cl-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+        log_file = tmp / "claude_boots.jsonl"
+
+        make_exe(
+            mock_bin / "claude",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+assert "--print" in args and "--verbose" in args, args
+assert "--permission-mode" in args and args[args.index("--permission-mode") + 1] == "plan", args
+assert "--input-format" in args and args[args.index("--input-format") + 1] == "stream-json", args
+assert "--output-format" in args and args[args.index("--output-format") + 1] == "stream-json", args
+
+log_path = {str(log_file)!r}
+resume_arg = args[args.index("--resume") + 1] if "--resume" in args else None
+schema_arg = args[args.index("--json-schema") + 1] if "--json-schema" in args else ""
+is_turn_schema = schema_arg.endswith("turn.schema.json")
+has_bare = "--bare" in args
+has_no_tools = "--tools" in args and args[args.index("--tools") + 1] == ""
+
+with open(log_path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({{
+        "event": "boot",
+        "pid": os.getpid(),
+        "argv": args,
+        "resume": resume_arg,
+        "is_turn": is_turn_schema,
+        "bare": has_bare,
+        "no_tools": has_no_tools,
+    }}) + "\\n")
+
+sid = resume_arg or f"cl-sess-{{os.getpid()}}"
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    assert msg.get("type") == "user", msg
+    prompt = msg["message"]["content"]
+    turn_n += 1
+
+    # Emit system init + assistant streaming event before result
+    print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid}}), flush=True)
+    print(json.dumps({{"type": "assistant", "message": {{"role": "assistant", "content": [{{"type": "text", "text": "thinking..."}}]}}}}), flush=True)
+
+    if "ERR_TURN" in prompt:
+        print(json.dumps({{
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "session_id": sid,
+            "result": "simulated claude stream error"
+        }}), flush=True)
+        continue
+
+    if "DENIED_TURN" in prompt:
+        print(json.dumps({{
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": sid,
+            "denied_actions": [{{"tool": "Bash"}}],
+            "result": "blocked"
+        }}), flush=True)
+        continue
+
+    if is_turn_schema:
+        # Test markdown-fenced JSON fallback inside `result` when `structured_output` is omitted
+        turn_doc = {{
+            "schema_version": 1,
+            "comment": f"Claude warm turn {{turn_n}} pid={{os.getpid()}}",
+            "draft_edit": {{"base_revision": 1, "source": "ai:git status |> :get items"}}
+        }}
+        print(json.dumps({{
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": sid,
+            "result": "```json\\n" + json.dumps(turn_doc) + "\\n```"
+        }}), flush=True)
+    else:
+        bundle_doc = {{
+            "schema_version": 1,
+            "title": f"Claude Warm {{turn_n}}",
+            "summary": f"pid={{os.getpid()}} turn={{turn_n}} bare={{has_bare}} no_tools={{has_no_tools}} sid={{sid}}",
+            "kind": "review",
+            "items": [{{"id": str(turn_n), "label": f"cl-item-{{turn_n}}"}}]
+        }}
+        print(json.dumps({{
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": sid,
+            "structured_output": bundle_doc
+        }}), flush=True)
+""",
+        )
+
+        env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+        res = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define cl_ro {{provider: claude, model: sonnet, transport: stdio, policy: read-only}}
+            ai:define cl_nt {{provider: claude, model: sonnet, transport: stdio, policy: no-tools}}
+            ai:define cl_inh {{provider: claude, model: sonnet, transport: stdio, policy: inherit-config}}
+            ai:use cl_ro
+
+            # 1. Warm multi-turn reuse (1 boot for b1 + b2)
+            b1={ai:ask -q 'first claude prompt'}
+            b2={ai:ask -q --resume 'second claude prompt'}
+
+            # 2. --new-session respawns fresh coprocess, then b4 reuses THAT warm process!
+            b3={ai:ask -q --new-session 'fresh topic'}
+            b4={ai:ask -q --resume 'follow up on fresh'}
+
+            # 3. Native --no-tools and --inherit-config on separate keyed connections
+            b_nt={ai:ask -q --profile cl_nt 'no tools check'}
+            b_inh={ai:ask -q --profile cl_inh 'inherit config check'}
+
+            # 4. --turn uses turn.schema.json on its own keyed connection + result fence parse
+            t1={ai:ask -q --turn 'draft a pipeline'}
+
+            # 5. External --session resume launches ONCE with --resume ext-cl-77 and reuses on Turn 2!
+            e1={ai:ask -q --session 'ext-cl-77' 'external 1'}
+            e2={ai:ask -q --resume 'external 2' $e1}
+
+            # 6. Error and denied_actions propagation
+            err_ok='no'
+            if (! ai:ask -q --resume 'ERR_TURN' $e2 >/dev/null) {
+                err_ok='yes'
+            }
+            den_ok='no'
+            if (! ai:ask -q --resume 'DENIED_TURN' $e2 >/dev/null) {
+                den_ok='yes'
+            }
+
+            ai:transport-close --all
+
+            :to json {{
+                b1_sess: **{:get {{session, id}} $b1},
+                b2_sess: **{:get {{session, id}} $b2},
+                b3_sess: **{:get {{session, id}} $b3},
+                b4_sess: **{:get {{session, id}} $b4},
+                b1_sum: **{:get summary $b1},
+                b2_sum: **{:get summary $b2},
+                b_nt_sum: **{:get summary $b_nt},
+                b_inh_sum: **{:get summary $b_inh},
+                t1_src: **{:get {{draft_edit, source}} $t1},
+                e1_sess: **{:get {{session, id}} $e1},
+                e2_sess: **{:get {{session, id}} $e2},
+                e1_sum: **{:get summary $e1},
+                e2_sum: **{:get summary $e2},
+                err_ok: $err_ok,
+                den_ok: $den_ok,
+            }}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res.returncode == 0, f"claude_stream_json failed: {res.stderr}\nstdout: {res.stdout}"
+        assert "simulated claude stream error" in res.stderr, res.stderr
+        assert "denied_actions" in res.stderr, res.stderr
+        out = json.loads(res.stdout)
+
+        assert out["b1_sess"] == out["b2_sess"], out
+        assert "turn=1" in out["b1_sum"] and "turn=2" in out["b2_sum"], out
+        assert out["b3_sess"] != out["b1_sess"] and out["b3_sess"] == out["b4_sess"], out
+        assert "bare=True no_tools=True" in out["b_nt_sum"], out
+        assert "bare=False no_tools=False" in out["b_inh_sum"], out
+        assert out["t1_src"] == "ai:git status |> :get items", out
+        assert out["e1_sess"] == "ext-cl-77" and out["e2_sess"] == "ext-cl-77", out
+        assert "turn=1" in out["e1_sum"] and "turn=2" in out["e2_sum"], out
+        assert out["err_ok"] == "yes" and out["den_ok"] == "yes", out
+
+        boots = [json.loads(ln) for ln in log_file.read_text().splitlines() if ln.strip()]
+        # Exactly 6 boots:
+        # 1) ro initial (reused by b1+b2)
+        # 2) ro --new-session (reused by b3+b4)
+        # 3) no-tools (b_nt)
+        # 4) inherit-config (b_inh)
+        # 5) turn schema (t1)
+        # 6) external --resume ext-cl-77 (reused by e1+e2+err+den!)
+        assert len(boots) == 6, f"expected 6 boots across 11 turns, got {len(boots)}: {boots}"
+        ext_boots = [b for b in boots if b["resume"] == "ext-cl-77"]
+        assert len(ext_boots) == 1, ext_boots
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default=str(REPO_ROOT / "target/debug/rcrs"))
@@ -2012,6 +2217,7 @@ def main() -> int:
         ("transport_runtime", suite_transport_runtime),
         ("acp_adapter", suite_acp_adapter),
         ("codex_app_server", suite_codex_app_server),
+        ("claude_stream_json", suite_claude_stream_json),
     ]
     failed = 0
     for name, fn in suites:
