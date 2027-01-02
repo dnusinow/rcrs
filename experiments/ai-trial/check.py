@@ -2197,6 +2197,159 @@ while True:
         assert len(ext_boots) == 1, ext_boots
 
 
+def suite_transport_lifecycle(shell_bin: pathlib.Path) -> None:
+    """Verify warm-transport UX, ai:transport status|restart|close, live state in
+    ai:status & ai:config, transparent idle-crash recovery, actionable missing-socket
+    diagnostics, and zero orphaned coprocesses/temp dirs on shell exit via sigexit."""
+    import time as pytime
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-life-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+        pid_log = tmp / "srv_pids.log"
+
+        make_exe(
+            mock_bin / "agy",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+with open({str(pid_log)!r}, "a", encoding="utf-8") as fh:
+    fh.write(f"{{os.getpid()}}\\n")
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": False}}}}}}), flush=True)
+    elif m == "session/new":
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": f"s-{{os.getpid()}}"}}}}), flush=True)
+    elif m == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        payload = {{
+            "schema_version": 1,
+            "title": f"Life {{os.getpid()}}",
+            "summary": f"pid={{os.getpid()}}",
+            "kind": "review",
+            "items": [{{"id": "1", "label": f"pid={{os.getpid()}}"}}],
+        }}
+        print(json.dumps({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": sid, "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": json.dumps(payload)}}}}}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}), flush=True)
+""",
+        )
+
+        env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+
+        # 1. status/config live states, restart, close, idle crash auto-respawn, and unix hint
+        res = run_rcrs(
+            shell_bin,
+            f"""
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_warm {{{{provider: agy, transport: acp, policy: read-only}}}}
+            ai:use agy_warm
+
+            c_idle={{ai:config}}
+            ifs='' {{ st_idle=`{{ai:status}} }}
+            ifs='' {{ ts_idle=`{{ai:transport status}} }}
+
+            b1={{ai:ask -q 'turn 1'}} || exit 1
+            c_conn={{ai:config}}
+            ifs='' {{ st_conn=`{{ai:status}} }}
+            ifs='' {{ ts_conn=`{{ai:transport status}} }}
+
+            # Restart resets the warm connection -> next turn spawns fresh PID
+            ai:transport restart >[2]/dev/null
+            c_after_rst={{ai:config}}
+            b2={{ai:ask -q 'turn 2'}} || exit 1
+
+            # Kill coprocess while idle between turns -> Turn 3 auto-respawns transparently!
+            last_pid=`{{tail -n 1 '{pid_log}'}}
+            kill $last_pid >[2]/dev/null
+            python3 -c 'import time; time.sleep(0.15)'
+            b3={{ai:ask -q 'turn 3 after idle crash'}} || exit 1
+
+            # ai:transport close tears down cleanly
+            ai:transport close --all
+            c_closed={{ai:config}}
+
+            # External unix socket unreachable gives actionable external-daemon hint (never silently falls back)
+            unix_rc='ok'
+            if (! ai:ask --provider custom --transport unix --protocol acp --socket '{tmp}/nope.sock' 'hi' >/dev/null) {{
+                unix_rc='failed_cleanly'
+            }}
+
+            :to json {{{{
+                idle_state: **{{:get {{{{connection, state}}}} $c_idle}},
+                conn_state: **{{:get {{{{connection, state}}}} $c_conn}},
+                rst_state: **{{:get {{{{connection, state}}}} $c_after_rst}},
+                closed_state: **{{:get {{{{connection, state}}}} $c_closed}},
+                st_idle: $st_idle,
+                st_conn: $st_conn,
+                ts_idle: $ts_idle,
+                ts_conn: $ts_conn,
+                b1_sum: **{{:get summary $b1}},
+                b2_sum: **{{:get summary $b2}},
+                b3_sum: **{{:get summary $b3}},
+                unix_rc: $unix_rc,
+            }}}}
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res.returncode == 0, f"transport_lifecycle failed: {res.stderr}\nstdout: {res.stdout}"
+        out = json.loads(res.stdout)
+        assert out["idle_state"] == "idle", out
+        assert out["conn_state"] == "connected", out
+        assert out["rst_state"] == "idle", out
+        assert out["closed_state"] == "idle", out
+        assert "state=idle" in out["st_idle"] and "state=connected" in out["st_conn"], out
+        assert "state=idle" in out["ts_idle"] and "state=connected" in out["ts_conn"], out
+        assert out["b1_sum"] != out["b2_sum"], f"restart must respawn new PID: {out}"
+        assert out["b2_sum"] != out["b3_sum"], f"idle crash must respawn new PID: {out}"
+        assert out["unix_rc"] == "failed_cleanly", out
+        assert "managed outside rcrs" in res.stderr, res.stderr
+
+        # 2. Shell exit WITHOUT calling ai:transport-close must leave ZERO orphan processes or transport-* dirs
+        pid_log.write_text("", encoding="utf-8")
+        res_exit = run_rcrs(
+            shell_bin,
+            """
+            . $RCRS_AI_ROOT^'/ai.rc'
+            ai:define agy_warm {{provider: agy, transport: acp, policy: read-only}}
+            ai:use agy_warm
+            _b={ai:ask -q 'leave warm on exit'} || exit 1
+            exit 0
+            """,
+            cwd=work,
+            env=env,
+        )
+        assert res_exit.returncode == 0, res_exit.stderr
+        pids = [int(ln.strip()) for ln in pid_log.read_text().splitlines() if ln.strip()]
+        assert len(pids) == 1, pids
+        # Allow brief teardown grace window then verify process is dead and no transport-* dirs linger
+        dead = False
+        for _ in range(30):
+            try:
+                os.kill(pids[0], 0)
+                pytime.sleep(0.05)
+            except ProcessLookupError:
+                dead = True
+                break
+        assert dead, f"coprocess PID {pids[0]} leaked as orphan after shell exit!"
+        store_dir = tmp / "store"
+        leftover = [p.name for p in store_dir.glob("transport-*")]
+        assert not leftover, f"temp transport dirs leaked after shell exit: {leftover}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default=str(REPO_ROOT / "target/debug/rcrs"))
@@ -2218,6 +2371,7 @@ def main() -> int:
         ("acp_adapter", suite_acp_adapter),
         ("codex_app_server", suite_codex_app_server),
         ("claude_stream_json", suite_claude_stream_json),
+        ("transport_lifecycle", suite_transport_lifecycle),
     ]
     failed = 0
     for name, fn in suites:

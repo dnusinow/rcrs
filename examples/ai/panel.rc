@@ -119,7 +119,7 @@ value_json: '^`{:to json **{:get value () $_obs}}
     }
 
     fn _panel_show_header {
-        _st=$1 _badge='' _src='' _rev='' _cur='' _cwd='' _sess=() _obs=() _att=() _obs_rev='' _stale='' _cnt='' {
+        _st=$1 _badge='' _src='' _rev='' _cur='' _cwd='' _cfg=() _tr='' _proto='' _tstate='' _sess=() _obs=() _att=() _obs_rev='' _stale='' _cnt='' {
             _badge={status --short}
             _src={:get source '' $_st}
             _rev={:to-string **{:get revision 0 $_st}}
@@ -127,6 +127,14 @@ value_json: '^`{:to json **{:get value () $_obs}}
             _cwd={:to-string **{:get cwd $PWD $_st}}
             printf '\n── ai:panel [%s] ──\n' $_badge >[1=2]
             printf '  cwd: %s  rev: %s  cursor: %s\n' $_cwd $_rev $_cur >[1=2]
+            if (_cfg={config >[2]/dev/null}) {
+                _tr={:get transport 'headless' $_cfg}
+                if (! ~ $_tr 'headless') {
+                    _proto={:get protocol '' $_cfg}
+                    _tstate={:get {{connection, state}} 'idle' $_cfg}
+                    printf '  transport: %s (%s) [%s]\n' $_tr $_proto $_tstate >[1=2]
+                }
+            }
             if (~ $_src '') {
                 printf '  draft: <empty>\n' >[1=2]
             } else {

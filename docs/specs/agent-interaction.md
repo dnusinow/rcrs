@@ -215,7 +215,7 @@ All agent-specific protocols, provider CLI adapters, and workflow helpers live i
 | `ai:ask [OPTIONS] PROMPT [BUNDLE]` | Producer or Stage | Sends a turn to the active harness profile (or one-shot override via `--profile`, `--provider` / positional provider, `--model`, `--transport`, `--protocol`, `--socket`). Supports `--resume`, `--session ID`, `--new-session`, `--ephemeral`, `--turn`, `--slug`, `--stdin`, `--inherit-config`, `--no-tools`, `-q`/`--quiet`. Prints prose to stderr; yields `Bundle` (or full `Turn` with `--turn`). |
 | `ai:define NAME SPEC` | Configuration | Registers or updates a named harness profile dictionary (`provider`, `model`, `transport`, `protocol`, `policy`, `bin`/`cmd`/`socket`, `extra_args`) in `~/.config/rcrs/rc` or the live session. |
 | `ai:use [PROFILE\|PROVIDER] [--save\|--reset]` | Live switcher | Switches the active harness profile or provider for the current shell immediately (`--save` persists to user config; `--reset` returns to saved/startup default). With no arguments, opens the interactive picker (`fzf`/fallback) over defined profiles and auto-detected installed CLIs. |
-| `ai:model [MODEL]`, `ai:transport [MODE]`, `ai:protocol [PROTO]`, `ai:policy [MODE]` | Single-knob switchers | Rapidly flip just model, transport lifetime (`headless` \| `stdio` \| `acp` \| `unix`), wire protocol (`acp` \| `codex-app-server` \| `claude-stream-json` \| registered custom), or isolation policy (`read-only` \| `inherit-config` \| `no-tools`) for the current shell; with no argument prints/picks options. |
+| `ai:model [MODEL]`, `ai:transport [MODE\|status\|restart\|close]`, `ai:protocol [PROTO]`, `ai:policy [MODE]` | Single-knob switchers & lifecycle | Rapidly flip model, transport lifetime (`headless` \| `stdio` \| `acp` \| `unix`), wire protocol (`acp` \| `codex-app-server` \| `claude-stream-json` \| registered custom), or isolation policy (`read-only` \| `inherit-config` \| `no-tools`) for the current shell; `ai:transport status\|restart\|close` inspects or resets active warm connections. |
 | `ai:config`, `ai:status [--short]` | Introspection | `ai:config` yields the effective harness configuration with per-field provenance (flag, session override, profile, env, auto-detected default) for `\|>` inspection; `ai:status --short` prints a compact badge (e.g., `review (codex:gpt-5)`) for prompt themes. |
 | `ai:browse [OPTIONS] [BUNDLE]` | Interactive Stage (`Bundle -> Bundle`) | Multi-select picker (`--single`, `--label FN`, `--group FN`, `--preview FN`, `--actions DICT`) with lossless index round-trip. Defaults to `fzf` (or configured `$RCRS_AI_PICKER` / callable), falling back to built-in `MenuHost` picker when absent. Cancel returns status `1`, yields nothing, leaves `ai:last` untouched, and short-circuits `\|>`. |
 | `ai:decide [OPTIONS] [BUNDLE]` | Interactive Stage (`Bundle -> Verdicts`) | Single-keystroke Yes/No card stepper (`y` yes, `n` no, `d` defer, `c` comment, `o` `ai:jump`, `?` full detail, `q` quit) over any piped `Bundle` or external JSON stream. Defaults to configurable external TUI (`fzf`/custom), falling back to built-in `MenuHost` stepper when absent. |
@@ -247,13 +247,23 @@ ai:define fast {{
     policy: no-tools,
 }}
 
+# Native Codex app-server over lazy per-shell stdio coprocess
 ai:define review {{
     provider: codex,
     model: 'gpt-5',
-    transport: acp,
+    transport: stdio,
     policy: read-only,
 }}
 
+# Native Claude Code persistent stream-json coprocess
+ai:define claude-warm {{
+    provider: claude,
+    model: sonnet,
+    transport: stdio,
+    policy: read-only,
+}}
+
+# Standard ACP servers (agy acp, opencode acp, gemini --acp, claude-agent-acp)
 ai:define local-acp {{
     provider: custom,
     transport: acp,
@@ -261,6 +271,7 @@ ai:define local-acp {{
     policy: read-only,
 }}
 
+# External user-managed Unix-domain socket daemon (lifecycle stays outside rcrs)
 ai:define factory {{
     provider: codex,
     transport: unix,
@@ -289,12 +300,16 @@ ai:use review
 ai:use fast                        # switch active profile for this shell only
 ai:use claude                      # switch directly to a provider (built-in defaults)
 ai:model opus                      # flip just the model for this shell
-ai:transport acp                   # flip just the transport for this shell
+ai:transport stdio                 # flip just the transport for this shell
+ai:protocol acp                    # flip just the wire protocol for this shell
+ai:transport status                # inspect live warm connection state
+ai:transport restart               # reset warm connection (lazy coprocess respawns on next turn)
+ai:transport close --all           # close all warm connections in this shell
 ai:policy no-tools                 # tighten or relax read-only policy for this shell
 ai:use                             # pick interactively (fzf / fallback) across profiles & detected CLIs
 ai:use --reset                     # return to saved / rcrc default (like `config follow`)
 ai:use fast --save                 # persist selection for future shells
-ai:config                          # inspect effective settings + provenance (yields dict for |>)
+ai:config                          # inspect effective settings, provenance & connection state
 ai:ask --profile fast 'One-liner for largest files'   # one-shot override, leaves session unchanged
 ```
 

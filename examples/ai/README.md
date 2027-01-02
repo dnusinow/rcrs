@@ -46,9 +46,55 @@ fn prompt_ai_inbox {
 
 ## Harness Profiles & Fast In-Session Switching
 
-Define profiles in `~/.config/rcrs/rc` or interactively:
+Define profiles in `~/.config/rcrs/rc` or interactively. Transport lifetime (`headless`, lazy per-shell `stdio` coprocess, or external `unix` socket daemon) is orthogonal to wire protocol (`acp`, `codex-app-server`, `claude-stream-json`). External daemon startup and supervision remain strictly outside `rcrs`.
 
 ```rc
+# Codex warm per-shell coprocess (`codex app-server --stdio`, boots once per shell)
+ai:define codex-warm {{
+    provider: codex,
+    model: 'gpt-5',
+    transport: stdio,
+    policy: read-only,
+}}
+
+# Codex shared external Unix daemon (run `codex app-server --listen unix:///tmp/codex.sock` externally)
+ai:define codex-daemon {{
+    provider: codex,
+    transport: unix,
+    socket: '/tmp/codex.sock',
+    policy: read-only,
+}}
+
+# Claude Code warm bidirectional stream-json coprocess (supports native --no-tools)
+ai:define claude-warm {{
+    provider: claude,
+    model: sonnet,
+    transport: stdio,
+    policy: read-only,
+}}
+
+# Standard ACP harnesses over lazy stdio coprocess (agy acp, opencode acp, gemini --acp, claude-agent-acp)
+ai:define agy-acp {{
+    provider: agy,
+    transport: acp,
+    policy: read-only,
+}}
+
+ai:define opencode-acp {{
+    provider: custom,
+    transport: acp,
+    cmd: {{opencode, acp}},
+    policy: read-only,
+}}
+
+ai:define gemini-acp {{
+    provider: custom,
+    transport: acp,
+    cmd: {{gemini, '--acp'}},
+    policy: read-only,
+}}
+
+# Stateless zero-setup headless profile
 ai:define fast {{
     provider: agy,
     model: flash,
@@ -56,17 +102,10 @@ ai:define fast {{
     policy: no-tools,
 }}
 
-ai:define review {{
-    provider: codex,
-    model: 'gpt-5',
-    transport: headless,
-    policy: read-only,
-}}
-
-ai:use review
+ai:use codex-warm
 ```
 
-Switch rapidly during a shell session (scoped to the current shell unless `--save` is passed):
+Switch rapidly or manage warm connections during a shell session (scoped to the current shell unless `--save` is passed):
 
 ```rc
 ai:use fast                        # switch active profile
@@ -74,10 +113,13 @@ ai:use claude                      # switch provider directly
 ai:model opus                      # flip just model
 ai:transport stdio                 # flip transport lifetime (headless|stdio|acp|unix)
 ai:protocol codex-app-server       # flip wire protocol (acp|codex-app-server|claude-stream-json|custom)
+ai:transport status                # show live connection state and active warm connections
+ai:transport restart               # reset warm connection (lazy coprocess respawns on next turn)
+ai:transport close --all           # tear down all warm connections in this shell
 ai:policy no-tools                 # flip just isolation policy
 ai:use                             # interactive picker over profiles + detected CLIs
 ai:use --reset                     # return to startup / saved default
-ai:config                          # inspect effective settings + provenance (yields dict)
+ai:config                          # inspect effective settings, provenance & live connection state
 ai:status --short                  # compact label for programmable prompt themes
 ```
 

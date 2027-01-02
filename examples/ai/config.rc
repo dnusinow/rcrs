@@ -489,11 +489,20 @@ namespace ai {
     }
 
     fn config {
-        _cfg_resolve
+        _res=() _state='headless' _cnt=() _conns=() {
+            _res={_cfg_resolve} || return 1
+            if (whatis 'ai:_transport_state_for_cfg' >/dev/null >[2]/dev/null) {
+                _state={_transport_state_for_cfg $_res}
+                _conns={transport-connections}
+                _cnt={:count $_conns}
+                _res={:assoc connection {{state: $_state, active_connections: $_cnt}} $_res}
+            }
+            yield $_res
+        }
     }
 
     fn status {
-        _short=no _cfg=() _prof='' _prov='' _model='' _tr='' _proto='' _pol='' _out='' {
+        _short=no _cfg=() _prof='' _prov='' _model='' _tr='' _proto='' _pol='' _state='' _out='' {
             if (~ $#* 1 && ~ $1 '--short') {
                 _short=yes
             } else if (! ~ $#* 0) {
@@ -523,7 +532,12 @@ namespace ai {
             } else if (~ $_tr 'headless') {
                 printf 'harness: %s [transport=%s policy=%s]\n' $_out $_tr $_pol
             } else {
-                printf 'harness: %s [transport=%s protocol=%s policy=%s]\n' $_out $_tr $_proto $_pol
+                if (whatis 'ai:_transport_state_for_cfg' >/dev/null >[2]/dev/null) {
+                    _state={_transport_state_for_cfg $_cfg}
+                    printf 'harness: %s [transport=%s protocol=%s state=%s policy=%s]\n' $_out $_tr $_proto $_state $_pol
+                } else {
+                    printf 'harness: %s [transport=%s protocol=%s policy=%s]\n' $_out $_tr $_proto $_pol
+                }
             }
             return 0
         }
@@ -665,19 +679,37 @@ namespace ai {
                 printf '%s\n' $_t
                 return 0
             }
-            if (! ~ $#* 1 || ! ~ **{':string?' $1} true) {
-                echo 'usage: ai:transport [headless|stdio|acp|unix|--reset]' >[1=2]
-                return 1
-            }
-            if (~ $1 '--reset') {
+            switch ($1) {
+            case 'status'
+                shift
+                transport-status $*
+                return $status
+            case 'restart'
+                shift
+                transport-restart $*
+                return $status
+            case 'close'
+                shift
+                transport-close $*
+                return $status
+            case '--reset'
+                if (! ~ $#* 1) {
+                    echo 'usage: ai:transport [headless|stdio|acp|unix|--reset|status|restart|close]' >[1=2]
+                    return 1
+                }
                 session_transport=''
-            } else if (~ $1 headless stdio acp unix) {
+                return 0
+            case 'headless' 'stdio' 'acp' 'unix'
+                if (! ~ $#* 1) {
+                    echo 'usage: ai:transport [headless|stdio|acp|unix|--reset|status|restart|close]' >[1=2]
+                    return 1
+                }
                 session_transport=$1
-            } else {
-                echo 'ai: unknown transport (expected headless, stdio, acp, or unix): '^$1 >[1=2]
+                return 0
+            case *
+                echo 'ai: unknown transport or subcommand (expected headless, stdio, acp, unix, --reset, status, restart, or close): '^$1 >[1=2]
                 return 1
             }
-            return 0
         }
     }
 

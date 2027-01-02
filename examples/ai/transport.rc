@@ -247,6 +247,7 @@ import fcntl
 import json
 import os
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -615,9 +616,11 @@ def run_serve(argv: list[str]) -> int:
         else:
             send_ctrl_reply(ctrl_res_fd, cid, {"ok": False, "error": f"unknown control op: {op}"})
 
+    owner_exited = False
     try:
         while running:
             if not owner_alive(owner_pid):
+                owner_exited = True
                 break
             if active_op is None and pending_reqs:
                 dispatch_ctrl_req(pending_reqs.pop(0))
@@ -748,6 +751,8 @@ def run_serve(argv: list[str]) -> int:
                 os.close(ctrl_res_fd)
             except OSError:
                 pass
+        if owner_exited and ctrl_dir:
+            shutil.rmtree(ctrl_dir, ignore_errors=True)
     return 0
 
 
@@ -1018,6 +1023,9 @@ sys.exit(1)
             if (! _transport_wait_ready $_status_file $_err_file) {
                 kill $_bpid >[2]/dev/null
                 rm -rf -- $_tdir >[2]/dev/null
+                if (~ $_mode 'unix') {
+                    echo 'ai: hint: external unix daemon lifecycle is managed outside rcrs; start your agent server/daemon or switch with "ai:transport stdio" / "ai:transport headless"' >[1=2]
+                }
                 return 1
             }
 
@@ -1053,6 +1061,9 @@ sys.exit(1)
                 meta: {{:}},
             }}
             _transport_conns={:assoc $_key $_conn $_transport_conns}
+            if (whatis _ai_ensure_sigexit >/dev/null >[2]/dev/null) {
+                _ai_ensure_sigexit
+            }
             yield $_conn
         }
     }
@@ -1413,6 +1424,94 @@ sys.exit(1)
         }
     }
 
+    # Compute live connection state ('headless' | 'connected' | 'idle' | 'disconnected') for a resolved config dict.
+    fn _transport_state_for_cfg {
+        _cfg=$1 _mode='' _prov='' _proto='' _k='' _c=() _found=no {
+            _mode={_transport_channel_mode $_cfg}
+            if (~ $_mode 'headless') {
+                yield 'headless'
+            }
+            _prov={:get provider '' $_cfg}
+            _proto={:get protocol '' $_cfg}
+            for (_k in *{:keys $_transport_conns}) {
+                _c={:get $_k $_transport_conns}
+                if (~ **{:get mode '' $_c} $_mode && ~ **{:get protocol '' $_c} $_proto && ~ **{:get provider '' $_c} $_prov) {
+                    _found=yes
+                    if (transport-ping $_k >[2]/dev/null) {
+                        yield 'connected'
+                    } else {
+                        _transport_close_one $_k >[2]/dev/null
+                    }
+                }
+            }
+            if (~ $_mode 'stdio') {
+                yield 'idle'
+            }
+            yield 'disconnected'
+        }
+    }
+
+    fn transport-status {
+        _cfg=() _tr='' _proto='' _mode='' _state='' _sock='' _conns=() _cnt='' _c=() {
+            _cfg={_cfg_resolve} || return 1
+            _tr={:get transport 'headless' $_cfg}
+            _proto={:get protocol '' $_cfg}
+            _mode={_transport_channel_mode $_cfg}
+            _state={_transport_state_for_cfg $_cfg}
+            _sock={:get socket '' $_cfg}
+            _conns={transport-connections}
+            _cnt={:to-string **{:count $_conns}}
+            if (~ $_tr 'headless') {
+                printf 'transport: headless (active warm connections: %s)\n' $_cnt
+            } else if (~ $_mode 'unix' && ! ~ $_sock '') {
+                printf 'transport: %s (protocol=%s state=%s socket=%s active=%s)\n' $_tr $_proto $_state $_sock $_cnt
+            } else {
+                printf 'transport: %s (protocol=%s state=%s active=%s)\n' $_tr $_proto $_state $_cnt
+            }
+            for (_c in *{$_conns}) {
+                printf '  - [%s/%s] provider=%s target=%s\n' **{:get mode '' $_c} **{:get protocol '' $_c} **{:get provider '' $_c} **{:get target '' $_c}
+            }
+            return 0
+        }
+    }
+
+    fn transport-restart {
+        _cfg=() _mode='' _k='' _c=() _closed=0 {
+            if (~ $#* 1 && ~ $1 '--all') {
+                transport-close --all
+                echo 'ai: closed all warm transport connections (lazy coprocesses will respawn on next turn)' >[1=2]
+                return 0
+            }
+            if (~ $#* 1) {
+                if (~ **{':has?' $1 $_transport_conns} true) {
+                    _transport_close_one $1
+                    echo 'ai: reset warm transport connection: '^$1 >[1=2]
+                    return 0
+                }
+                echo 'ai: no active transport connection with key: '^$1 >[1=2]
+                return 1
+            }
+            _cfg={_cfg_resolve} || return 1
+            _mode={_transport_channel_mode $_cfg}
+            for (_k in *{:keys $_transport_conns}) {
+                _c={:get $_k $_transport_conns}
+                if (~ **{:get mode '' $_c} $_mode && ~ **{:get protocol '' $_c} **{:get protocol '' $_cfg} && ~ **{:get provider '' $_c} **{:get provider '' $_cfg}) {
+                    _transport_close_one $_k
+                    _closed=`{expr $_closed + 1}
+                }
+            }
+            if (~ $_closed '0') {
+                transport-close --all
+            }
+            if (~ $_mode 'unix') {
+                echo 'ai: reset unix client connection (external daemon is managed outside rcrs; next turn will reconnect)' >[1=2]
+            } else {
+                echo 'ai: reset warm transport connection (next turn will spawn a fresh coprocess)' >[1=2]
+            }
+            return 0
+        }
+    }
+
     fn _transport_close_one {
         _key=$1 _conn=() _proto='' _ad=() _cfn=() _fd='' _bpid='' _tdir='' {
             if (! ~ **{':has?' $_key $_transport_conns} true) {
@@ -1625,7 +1724,15 @@ sys.exit(1)
 
             # 3. Execute turn over the warm connection.
             _tfn={:get send_turn $_ad}
-            _tres={$_tfn $_conn $_cfg $_req} || return 1
+            if (! _tres={$_tfn $_conn $_cfg $_req}) {
+                if (! transport-ping $_key >[2]/dev/null) {
+                    _transport_close_one $_key >[2]/dev/null
+                    if (~ $_mode 'stdio') {
+                        echo 'ai: stdio coprocess exited unexpectedly; connection reset for next turn' >[1=2]
+                    }
+                }
+                return 1
+            }
             if (~ **{':dict?' $_tres} true && ~ **{':has?' payload $_tres} true) {
                 if (~ **{':has?' conn $_tres} true) {
                     _new_conn={:get conn $_tres}
@@ -1659,6 +1766,15 @@ sys.exit(1)
                 yield $_payload
             }
             yield $_tres
+        }
+    }
+}
+
+# Global helper to lazily register a shell-exit cleanup hook without overriding a user's sigexit.
+fn _ai_ensure_sigexit {
+    if (! whatis sigexit >/dev/null >[2]/dev/null) {
+        fn sigexit {
+            ai:transport-close --all >[2]/dev/null
         }
     }
 }
