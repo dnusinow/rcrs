@@ -242,13 +242,46 @@ namespace ai {
         }
     }
 
+    fn _ask_codex_thread_id {
+        _events_file=$1 _se='' _tid=() {
+            if (~ $_events_file '') {
+                yield ''
+            }
+            _se={_safe_path $_events_file}
+            if (! test -s $_se) {
+                yield ''
+            }
+            if (ifs=$nl {
+                _tid=`{
+                    awk '
+                        match($0, /"thread_id"[ \t]*:[ \t]*"[^"]+"/) {
+                            s = substr($0, RSTART, RLENGTH)
+                            sub(/^"thread_id"[ \t]*:[ \t]*"/, "", s)
+                            sub(/"$/, "", s)
+                            print s
+                            exit 0
+                        }
+                    ' < $_se
+                }
+            }) {
+                if (~ $#_tid 1 && ! ~ $_tid '') {
+                    yield $_tid
+                }
+            }
+            yield ''
+        }
+    }
+
     fn _ask_run_provider {
-        _provider=$1 _bin=$2 _argv_vec=$3 _prompt_file=$4 _out_file=$5 _want_turn=$6 _resume_sid=$7 _argv=() _a=() _rc='' _s_out='' _raw_doc=() _unwrapped=() _payload=() _sid='' _norm=() _res=() {
+        _provider=$1 _bin=$2 _argv_vec=$3 _prompt_file=$4 _out_file=$5 _want_turn=$6 _resume_sid=$7 _events_file=$8 _argv=() _a=() _rc='' _s_out='' _raw_doc=() _unwrapped=() _payload=() _sid='' _ev_sid='' _norm=() _res=() _da=() {
             for (_a in *{$_argv_vec}) {
                 _argv=($_argv $_a)
             }
             if (~ $_provider 'codex') {
-                $_bin $_argv < $_prompt_file > /dev/null
+                $_bin $_argv < $_prompt_file > $_events_file
+                _rc=$status
+            } else if (~ $_provider 'agy') {
+                $_bin $_argv > $_out_file
                 _rc=$status
             } else if (~ $_provider 'custom' && ! ~ $_resume_sid '') {
                 env 'RCRS_AI_SESSION_ID='^$_resume_sid $_bin $_argv < $_prompt_file > $_out_file
@@ -270,9 +303,22 @@ namespace ai {
                 echo 'ai: provider "'^$_provider^'" returned invalid JSON' >[1=2]
                 return 1
             }
+            if (~ **{':dict?' $_raw_doc} true && ~ **{':has?' denied_actions $_raw_doc} true && ! ~ **{':has?' structured_output $_raw_doc} true) {
+                _da={:get denied_actions $_raw_doc}
+                if (~ **{':vector?' $_da} true && ! ~ **{':empty?' $_da} true) {
+                    echo 'ai: provider "'^$_provider^'" headless run was blocked by denied_actions (re-prompt for read-only file tools or configure permissions)' >[1=2]
+                    return 1
+                }
+            }
             _unwrapped={_ask_unwrap_envelope $_raw_doc $_want_turn} || return 1
             _payload={:get payload $_unwrapped}
             _sid={:get session_id '' $_unwrapped}
+            if (~ $_sid '' && ~ $_provider 'codex') {
+                _ev_sid={_ask_codex_thread_id $_events_file}
+                if (! ~ $_ev_sid '') {
+                    _sid=$_ev_sid
+                }
+            }
             if (~ $_want_turn yes) {
                 _norm={_ask_normalize_turn $_payload $_provider $_sid} || return 1
                 _res={ensure-turn $_norm} || return 1
@@ -690,6 +736,11 @@ namespace ai {
                 return 1
             }
             _tmps=($_tmps $_out_file)
+            _events_file={_mktemp $_dir 'events'} || {
+                _cleanup $_tmps
+                return 1
+            }
+            _tmps=($_tmps $_events_file)
 
             if (~ $_use_stdin yes) {
                 _stdin_file={_mktemp $_dir 'stdin'} || {
@@ -738,36 +789,53 @@ namespace ai {
             # Build provider-specific argv.
             if (~ $_provider 'codex') {
                 if (! ~ $_resume_sid '') {
-                    _argv_vec={{'exec', 'resume', $_resume_sid}}
+                    # codex exec resume [OPTIONS] [SESSION_ID] [PROMPT] (no --sandbox or --color on resume)
+                    _argv_vec={{'exec', 'resume'}}
+                    if (~ $_ephemeral yes) {
+                        _argv_vec={:conj '--ephemeral' $_argv_vec}
+                    }
+                    _argv_vec={:conj '--skip-git-repo-check' $_argv_vec}
+                    if (~ $_policy 'read-only') {
+                        for (_arg in '--ignore-user-config' '--ignore-rules' '--disable' 'apps' '--disable' 'plugins' '--disable' 'hooks' '--disable' 'multi_agent_v2' '--web-search' 'disabled' '-c' 'approval_policy="never"' '-c' 'mcp_servers={}') {
+                            _argv_vec={:conj $_arg $_argv_vec}
+                        }
+                    }
+                    if (! ~ $_model '') {
+                        _argv_vec={:conj '-m' $_argv_vec}
+                        _argv_vec={:conj $_model $_argv_vec}
+                    }
+                    for (_arg in *{$_extra_args}) {
+                        _argv_vec={:conj $_arg $_argv_vec}
+                    }
+                    for (_arg in '--output-schema' $_schema '-o' $_out_file '--json' $_resume_sid '-') {
+                        _argv_vec={:conj $_arg $_argv_vec}
+                    }
                 } else {
-                    _argv_vec={{'exec'}}
-                }
-                _argv_vec={:conj '--sandbox' $_argv_vec}
-                _argv_vec={:conj 'read-only' $_argv_vec}
-                if (~ $_ephemeral yes) {
-                    _argv_vec={:conj '--ephemeral' $_argv_vec}
-                }
-                _argv_vec={:conj '--skip-git-repo-check' $_argv_vec}
-                if (~ $_policy 'read-only') {
-                    for (_arg in '--ignore-user-config' '--ignore-rules' '--disable' 'apps' '--disable' 'plugins' '--disable' 'hooks' '--disable' 'multi_agent_v2' '--web-search' 'disabled' '-c' 'approval_policy="never"' '-c' 'mcp_servers={}') {
+                    _argv_vec={{'exec', '--sandbox', 'read-only'}}
+                    if (~ $_ephemeral yes) {
+                        _argv_vec={:conj '--ephemeral' $_argv_vec}
+                    }
+                    _argv_vec={:conj '--skip-git-repo-check' $_argv_vec}
+                    if (~ $_policy 'read-only') {
+                        for (_arg in '--ignore-user-config' '--ignore-rules' '--disable' 'apps' '--disable' 'plugins' '--disable' 'hooks' '--disable' 'multi_agent_v2' '--web-search' 'disabled' '-c' 'approval_policy="never"' '-c' 'mcp_servers={}') {
+                            _argv_vec={:conj $_arg $_argv_vec}
+                        }
+                    }
+                    if (! ~ $_model '') {
+                        _argv_vec={:conj '-m' $_argv_vec}
+                        _argv_vec={:conj $_model $_argv_vec}
+                    }
+                    for (_arg in *{$_extra_args}) {
+                        _argv_vec={:conj $_arg $_argv_vec}
+                    }
+                    for (_arg in '--output-schema' $_schema '-o' $_out_file '--json' '--color' 'never' '-') {
                         _argv_vec={:conj $_arg $_argv_vec}
                     }
                 }
-                if (! ~ $_model '') {
-                    _argv_vec={:conj '-m' $_argv_vec}
-                    _argv_vec={:conj $_model $_argv_vec}
-                }
-                for (_arg in *{$_extra_args}) {
-                    _argv_vec={:conj $_arg $_argv_vec}
-                }
-                for (_arg in '--output-schema' $_schema '-o' $_out_file '--color' 'never' '-') {
-                    _argv_vec={:conj $_arg $_argv_vec}
-                }
             } else if (~ $_provider 'agy') {
-                _argv_vec={{'--print', '--sandbox', '--mode', 'plan'}}
-                if (~ $_policy 'read-only') {
-                    _argv_vec={:conj '--disable-slash-commands' $_argv_vec}
-                }
+                # agy 1.6.7 expects the prompt attached to --print=<PROMPT>.
+                ifs='' { _full_prompt=`{cat $_prompt_file} }
+                _argv_vec={{'--sandbox', '--mode', 'plan'}}
                 if (! ~ $_resume_sid '') {
                     _argv_vec={:conj '--resume' $_argv_vec}
                     _argv_vec={:conj $_resume_sid $_argv_vec}
@@ -779,7 +847,7 @@ namespace ai {
                 for (_arg in *{$_extra_args}) {
                     _argv_vec={:conj $_arg $_argv_vec}
                 }
-                for (_arg in '--output-format' 'json' '--json-schema' $_schema) {
+                for (_arg in '--output-format' 'json' '--json-schema' $_schema '--print='^$_full_prompt) {
                     _argv_vec={:conj $_arg $_argv_vec}
                 }
             } else if (~ $_provider 'claude') {
@@ -819,7 +887,7 @@ namespace ai {
                 }
             }
 
-            _result={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file $_want_turn $_resume_sid}
+            _result={_ask_run_provider $_provider $_bin $_argv_vec $_prompt_file $_out_file $_want_turn $_resume_sid $_events_file}
             _rc=$status
             _cleanup $_tmps
             if (! ~ $_rc '' || ~ $#_result 0) {

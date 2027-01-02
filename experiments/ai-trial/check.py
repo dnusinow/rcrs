@@ -651,7 +651,7 @@ def suite_ask(shell_bin: pathlib.Path) -> None:
         codex_log = tmp / "codex_argv.json"
         claude_log = tmp / "claude_argv.json"
 
-        # Mock codex writing strict bundle or turn to -o <file> with session_id
+        # Mock codex writing strict bundle or turn to -o <file> and thread.started event to stdout (--json)
         make_exe(
             mock_bin / "codex",
             f"""#!/usr/bin/env python3
@@ -660,43 +660,38 @@ args = sys.argv[1:]
 open({str(codex_log)!r}, "w").write(json.dumps(args))
 out_file = args[args.index("-o") + 1]
 schema = args[args.index("--output-schema") + 1]
+print(json.dumps({{"type": "thread.started", "thread_id": "codex-thread-42"}}))
 if "turn" in schema:
     doc = {{
-        "session_id": "codex-thread-42",
-        "structured_output": {{
-            "schema_version": 1,
-            "comment": "Proposed pipeline",
-            "draft_edit": {{"base_revision": 1, "source": ":read json jobs.json", "summary": "Read jobs"}},
-            "bundle": None
-        }}
+        "schema_version": 1,
+        "comment": "Proposed pipeline",
+        "draft_edit": {{"base_revision": 1, "source": ":read json jobs.json", "summary": "Read jobs"}},
+        "bundle": None
     }}
 else:
     doc = {{
-        "thread_id": "codex-thread-42",
-        "result": json.dumps({{
-            "schema_version": 1,
-            "title": "Codex Findings",
-            "summary": "Found one item.",
-            "kind": "explore",
-            "cwd": None,
-            "created_at": None,
-            "source": None,
-            "script": None,
-            "items": [{{
-                "id": "1",
-                "label": "Row 1",
-                "group": "high",
-                "detail": None,
-                "path": None,
-                "path_b64": None,
-                "line": None,
-                "end_line": None,
-                "action": None,
-                "tags": None,
-                "value_json": json.dumps({{"status": "error", "n": 3}}),
-                "decision": None
-            }}]
-        }})
+        "schema_version": 1,
+        "title": "Codex Findings",
+        "summary": "Found one item.",
+        "kind": "explore",
+        "cwd": None,
+        "created_at": None,
+        "source": None,
+        "script": None,
+        "items": [{{
+            "id": "1",
+            "label": "Row 1",
+            "group": "high",
+            "detail": None,
+            "path": None,
+            "path_b64": None,
+            "line": None,
+            "end_line": None,
+            "action": None,
+            "tags": None,
+            "value_json": json.dumps({{"status": "error", "n": 3}}),
+            "decision": None
+        }}]
     }}
 open(out_file, "w").write(json.dumps(doc))
 """,
@@ -783,7 +778,9 @@ print(json.dumps({{
         )
         assert res_r.returncode == 0, res_r.stderr
         codex_argv = json.loads(codex_log.read_text())
-        assert codex_argv[:3] == ["exec", "resume", "codex-thread-42"], f"bad resume argv: {codex_argv}"
+        assert codex_argv[:2] == ["exec", "resume"], f"bad resume argv: {codex_argv}"
+        assert codex_argv[-2:] == ["codex-thread-42", "-"], f"bad resume tail: {codex_argv}"
+        assert "--sandbox" not in codex_argv and "--color" not in codex_argv, f"forbidden resume flags: {codex_argv}"
 
         # 2. Fail-closed --no-tools on codex
         res_nt = run_rcrs(
