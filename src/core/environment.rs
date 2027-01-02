@@ -90,10 +90,12 @@ pub(super) fn function_prefix(dialect: Dialect) -> &'static [u8] {
 }
 
 // `rcrs#child` contains a versioned JSON envelope. Names and function source
-// are byte arrays and structured values are passive native data text. For a
-// larger envelope the entry is `chunks:N` and `rcrs#child.0` through
-// `rcrs#child.<N-1>` contain contiguous raw slices. Capping each slice keeps
-// every entry below the Linux per-string exec limit.
+// are encoded as UTF-8 JSON strings when valid UTF-8 (or JSON byte arrays for
+// arbitrary non-UTF-8 bytes, while decoding accepts both forms), and structured
+// values are passive native data text. For a larger envelope the entry is
+// `chunks:N` and `rcrs#child.0` through `rcrs#child.<N-1>` contain contiguous
+// raw slices. Capping each slice keeps every entry below the Linux per-string
+// exec limit.
 // Ordinary variables use the dialect name/word codecs. A name that collides
 // with a transport key, escape prefix or classic function key is prefixed
 // with `rcrs#child#` after dialect name encoding.
@@ -181,35 +183,95 @@ pub(super) fn escaped_child_word(name: &[u8], dialect: Dialect) -> Option<&[u8]>
     .then_some(raw)
 }
 
+/// Compact JSON byte field: serializes valid UTF-8 as a JSON string (~3.4x
+/// smaller than decimal byte arrays) and falls back to a JSON byte array for
+/// arbitrary non-UTF-8 bytes. Deserialization accepts both forms for full
+/// backward compatibility with v1 byte-array envelopes.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub(super) struct WireBytes(pub(super) Vec<u8>);
+
+impl From<Vec<u8>> for WireBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl Serialize for WireBytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match std::str::from_utf8(&self.0) {
+            Ok(text) => serializer.serialize_str(text),
+            Err(_) => self.0.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WireBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct WireBytesVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for WireBytesVisitor {
+            type Value = WireBytes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a UTF-8 string or byte array")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(WireBytes(value.as_bytes().to_vec()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(WireBytes(value.into_bytes()))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    bytes.push(byte);
+                }
+                Ok(WireBytes(bytes))
+            }
+        }
+
+        deserializer.deserialize_any(WireBytesVisitor)
+    }
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct NativeChild<Functions = Vec<NamedDefinition>, Imports = Vec<(Vec<u8>, Vec<u8>)>> {
-    pub(super) namespaces: Vec<Vec<u8>>,
+pub(super) struct NativeChild<
+    Functions = Vec<NamedDefinition>,
+    Imports = Vec<(WireBytes, WireBytes)>,
+> {
+    pub(super) namespaces: Vec<WireBytes>,
     pub(super) functions: Functions,
     pub(super) function_imports: Imports,
-    pub(super) variable_imports: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) variable_imports: Vec<(WireBytes, WireBytes)>,
     pub(super) exports: Vec<ExportedBinding>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NamedDefinition {
-    pub(super) name: Vec<u8>,
-    pub(super) namespace: Vec<u8>,
+    pub(super) name: WireBytes,
+    pub(super) namespace: WireBytes,
     pub(super) body: DefinitionBody,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum DefinitionBody {
-    Source(Vec<u8>),
-    Builtin(Vec<u8>),
+    Source(WireBytes),
+    Builtin(WireBytes),
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExportedBinding {
-    pub(super) name: Vec<u8>,
+    pub(super) name: WireBytes,
     pub(super) value: Option<String>,
 }
 
@@ -281,4 +343,98 @@ pub(super) fn decode_native_child(
         exports: passive.exports,
         ..NativeChild::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_bytes_encodes_utf8_compactly_and_preserves_non_utf8_and_v1_arrays() {
+        let non_utf8_body = vec![
+            b'{', b' ', b'e', b'c', b'h', b'o', b' ', 0xff, 0xfe, b' ', b'}',
+        ];
+        let state = NativeChild {
+            namespaces: vec![WireBytes(b"ai".to_vec()), WireBytes(vec![b'n', 0x80])],
+            functions: vec![
+                NamedDefinition {
+                    name: WireBytes(b"ai:greet".to_vec()),
+                    namespace: WireBytes(b"ai".to_vec()),
+                    body: DefinitionBody::Source(WireBytes(b"{ echo hello }".to_vec())),
+                },
+                NamedDefinition {
+                    name: WireBytes(b"raw".to_vec()),
+                    namespace: WireBytes(Vec::new()),
+                    body: DefinitionBody::Source(WireBytes(non_utf8_body.clone())),
+                },
+                NamedDefinition {
+                    name: WireBytes(b"alias_get".to_vec()),
+                    namespace: WireBytes(Vec::new()),
+                    body: DefinitionBody::Builtin(b"rcrs:get".to_vec().into()),
+                },
+            ],
+            function_imports: vec![(
+                WireBytes(b"greet".to_vec()),
+                WireBytes(b"ai:greet".to_vec()),
+            )],
+            variable_imports: vec![(WireBytes(b"last".to_vec()), WireBytes(b"ai:last".to_vec()))],
+            exports: vec![ExportedBinding {
+                name: WireBytes(b"cfg".to_vec()),
+                value: Some("{{port: 3}}".into()),
+            }],
+        };
+
+        let encoded = encode_native_child(&state, Dialect::Plan9Port).unwrap();
+        // UTF-8 names and function source serialize as compact JSON strings, not byte arrays.
+        assert!(encoded.contains("\"ai:greet\""), "{encoded}");
+        assert!(encoded.contains("\"{ echo hello }\""), "{encoded}");
+        // Arbitrary non-UTF-8 bytes fall back to JSON byte arrays without loss.
+        assert!(encoded.contains("[110,128]"), "{encoded}");
+        assert!(encoded.contains("255,254"), "{encoded}");
+
+        let decoded = decode_native_child(encoded.as_bytes(), Dialect::Plan9Port, true).unwrap();
+        assert_eq!(decoded.namespaces, state.namespaces);
+        assert_eq!(decoded.function_imports, state.function_imports);
+        assert_eq!(decoded.variable_imports, state.variable_imports);
+        assert_eq!(decoded.functions.len(), 3);
+        assert_eq!(decoded.functions[0].name, WireBytes(b"ai:greet".to_vec()));
+        match &decoded.functions[1].body {
+            DefinitionBody::Source(bytes) => assert_eq!(bytes.0, non_utf8_body),
+            DefinitionBody::Builtin(_) => panic!("expected Source body"),
+        }
+
+        // Legacy v1 decimal byte arrays continue to decode cleanly.
+        let legacy_v1 = serde_json::json!({
+            "version": 1,
+            "mode": "native",
+            "dialect": "plan9port",
+            "state": {
+                "namespaces": [[97, 105]],
+                "functions": [{
+                    "name": [102],
+                    "namespace": [],
+                    "body": {"source": [123, 32, 116, 114, 117, 101, 32, 125]}
+                }],
+                "function_imports": [],
+                "variable_imports": [],
+                "exports": []
+            }
+        })
+        .to_string();
+        let decoded_v1 =
+            decode_native_child(legacy_v1.as_bytes(), Dialect::Plan9Port, true).unwrap();
+        assert_eq!(decoded_v1.namespaces, vec![WireBytes(b"ai".to_vec())]);
+        match &decoded_v1.functions[0].body {
+            DefinitionBody::Source(bytes) => assert_eq!(bytes.0, b"{ true }"),
+            DefinitionBody::Builtin(_) => panic!("expected Source body"),
+        }
+
+        // Malformed wire byte values must be rejected.
+        for bad in ["123", "false", "null", "[999]", "[\"x\"]", "{}"] {
+            assert!(
+                serde_json::from_str::<WireBytes>(bad).is_err(),
+                "should reject malformed WireBytes: {bad}"
+            );
+        }
+    }
 }

@@ -1,7 +1,7 @@
 //! Native child state is prepared as a complete, validated snapshot before exec.
 use super::{Argument, Bytes, Command, Error, Shell, environment, format, namespaces, syntax};
 use crate::data;
-use environment::{DefinitionBody, ExportedBinding, NamedDefinition, NativeChild};
+use environment::{DefinitionBody, ExportedBinding, NamedDefinition, NativeChild, WireBytes};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn unexportable_variable(name: &[u8]) -> bool {
@@ -31,9 +31,9 @@ fn valid_export(name: &[u8]) -> bool {
         && !super::SEPARATORS.iter().any(|(key, _)| *key == name)
 }
 
-fn validate_imports(imports: Vec<(Bytes, Bytes)>) -> Result<HashMap<Bytes, Bytes>, String> {
+fn validate_imports(imports: Vec<(WireBytes, WireBytes)>) -> Result<HashMap<Bytes, Bytes>, String> {
     let mut result = HashMap::new();
-    for (name, target) in imports {
+    for (WireBytes(name), WireBytes(target)) in imports {
         if !valid_binding(&name)
             || !valid_binding(&target)
             || name == target
@@ -145,18 +145,26 @@ impl Shell {
             return Ok(None);
         };
         let child: NativeChild = NativeChild {
-            namespaces: state.namespaces.names.keys().cloned().collect(),
+            namespaces: state
+                .namespaces
+                .names
+                .keys()
+                .cloned()
+                .map(WireBytes)
+                .collect(),
             function_imports: state
                 .namespaces
                 .function_imports
                 .clone()
                 .into_iter()
+                .map(|(k, v)| (WireBytes(k), WireBytes(v)))
                 .collect(),
             variable_imports: state
                 .namespaces
                 .variable_imports
                 .clone()
                 .into_iter()
+                .map(|(k, v)| (WireBytes(k), WireBytes(v)))
                 .collect(),
             functions: state
                 .named_definitions()
@@ -165,11 +173,16 @@ impl Shell {
                         return None;
                     }
                     Some(NamedDefinition {
-                        name: name.clone(),
-                        namespace: namespace.to_vec(),
+                        name: WireBytes(name.clone()),
+                        namespace: WireBytes(namespace.to_vec()),
                         body: builtin.map_or_else(
-                            || DefinitionBody::Source(format::function_body(body, self.dialect)),
-                            |name| DefinitionBody::Builtin(name.to_vec()),
+                            || {
+                                DefinitionBody::Source(WireBytes(format::function_body(
+                                    body,
+                                    self.dialect,
+                                )))
+                            },
+                            |name| DefinitionBody::Builtin(WireBytes(name.to_vec())),
                         ),
                     })
                 })
@@ -179,7 +192,7 @@ impl Shell {
                 .iter()
                 .map(|key| {
                     Ok(ExportedBinding {
-                        name: key.clone(),
+                        name: WireBytes(key.clone()),
                         value: self.serialize_export(key)?,
                     })
                 })
@@ -188,7 +201,7 @@ impl Shell {
         if child
             .namespaces
             .iter()
-            .all(|namespace| namespace == b"rcrs")
+            .all(|namespace| namespace.0 == b"rcrs")
             && child.function_imports.is_empty()
             && child.variable_imports.is_empty()
             && child.functions.is_empty()
@@ -212,34 +225,41 @@ impl Shell {
 
     fn load_native_child(&mut self, bytes: &[u8], import_functions: bool) -> Result<(), String> {
         let child = environment::decode_native_child(bytes, self.dialect, import_functions)?;
-        let mut namespaces = child.namespaces.into_iter().collect::<HashSet<_>>();
+        let mut namespaces = child
+            .namespaces
+            .into_iter()
+            .map(|wb| wb.0)
+            .collect::<HashSet<_>>();
         if namespaces.iter().any(|name| !valid_namespace(name)) {
             return Err("invalid namespace name".into());
         }
         let variable_imports = validate_imports(child.variable_imports)?;
         let mut exports = HashMap::new();
         for export in child.exports {
-            if !valid_export(&export.name) {
+            let name = export.name.0;
+            if !valid_export(&name) {
                 return Err("invalid structured export name".into());
             }
             let value = export
                 .value
                 .map(|text| data::parse("rcrs", text.as_bytes()))
                 .transpose()?;
-            if exports.insert(export.name, value).is_some() {
+            if exports.insert(name, value).is_some() {
                 return Err("duplicate structured export".into());
             }
         }
         let mut definitions = HashMap::new();
         for function in child.functions {
-            if !valid_binding(&function.name)
-                || namespaces::is_library_name(&function.name)
-                || (!function.namespace.is_empty() && !valid_namespace(&function.namespace))
+            let name = function.name.0;
+            let namespace = function.namespace.0;
+            if !valid_binding(&name)
+                || namespaces::is_library_name(&name)
+                || (!namespace.is_empty() && !valid_namespace(&namespace))
             {
                 return Err("invalid inherited function name or namespace".into());
             }
             let (body, builtin) = match function.body {
-                DefinitionBody::Source(bytes) => {
+                DefinitionBody::Source(WireBytes(bytes)) => {
                     if !bytes.starts_with(b"{") {
                         return Err("expected an inherited function body".into());
                     }
@@ -257,18 +277,18 @@ impl Shell {
                     };
                     (*body, None)
                 }
-                DefinitionBody::Builtin(operation) => {
+                DefinitionBody::Builtin(WireBytes(operation)) => {
                     if !namespaces::library_members().any(|member| member == operation) {
                         return Err("unknown inherited library callable".into());
                     }
                     (Command::List(Vec::new()), Some(operation))
                 }
             };
-            if !function.namespace.is_empty() {
-                namespaces.insert(function.namespace.clone());
+            if !namespace.is_empty() {
+                namespaces.insert(namespace.clone());
             }
             if definitions
-                .insert(function.name, (body, function.namespace, builtin))
+                .insert(name, (body, namespace, builtin))
                 .is_some()
             {
                 return Err("duplicate inherited function".into());

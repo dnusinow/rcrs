@@ -807,14 +807,41 @@ fn exported_root_values_follow_the_visible_capture_frame() {
 
 #[test]
 fn native_child_state_round_trips_across_environment_chunks() {
-    // JSON's byte arrays put this above both the transport chunk threshold
-    // and Linux's 128-KiB maximum for a single entry, but below ARG_MAX.
-    let body = "a".repeat(48_000);
+    // Exceeds both the 32-KiB transport chunk threshold and Linux's 128-KiB
+    // maximum for a single environment string, even with compact UTF-8 encoding.
+    let body = "a".repeat(140_000);
     let script = format!("fn wide {{ value='{body}'; printf '%s\\n' $#value }}; $0 -c wide");
     for dialect in ["plan9port", "rakitzis"] {
         let output = inherited_child(dialect, &script);
         assert!(output.status.success(), "{dialect}: {output:?}");
         assert_eq!(output.stdout, b"1\n", "{dialect}: {output:?}");
+        assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
+    }
+}
+
+#[test]
+fn native_child_state_round_trips_non_utf8_function_bytes() {
+    for dialect in ["plan9port", "rakitzis"] {
+        let mut script = Vec::new();
+        script.extend_from_slice(b"fn raw { printf '%s' '");
+        script.extend_from_slice(&[0xff, 0xfe, b'Z']);
+        script.extend_from_slice(b"' }; $0 -c raw");
+        let output = common::rcrs_command()
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args(["--dialect", dialect, "--structured-data", "-s"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(&script)?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        assert!(output.status.success(), "{dialect}: {output:?}");
+        assert_eq!(output.stdout, [0xff, 0xfe, b'Z'], "{dialect}: {output:?}");
         assert!(output.stderr.is_empty(), "{dialect}: {output:?}");
     }
 }

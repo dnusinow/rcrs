@@ -428,17 +428,28 @@ fn native_child_record_is_mode_checked_passively_and_ignored_in_classic() {
             "{ printf '%s\\n' hook }",
             "{{port: 3}}",
         );
-        let normal = run(&valid, "--structured-data", false);
-        assert!(normal.status.success(), "{normal:?}");
-        assert_eq!(normal.stdout, b"body\n1\nhook\n");
-        assert!(normal.stderr.is_empty(), "{normal:?}");
-        for (output, expected) in [
-            (run(&valid, "--structured-data", true), b"body\n1\n"),
-            (run(&valid, "--rc-compat", false), b"body\n0\n"),
-        ] {
-            assert!(output.status.success(), "{output:?}");
-            assert_eq!(&output.stdout, expected);
-            assert!(output.stderr.is_empty(), "{output:?}");
+        let compact_valid = json!({
+            "version": 1, "mode": "native", "dialect": dialect,
+            "state": {
+                "namespaces": [], "function_imports": [], "variable_imports": [],
+                "functions": [{"name": "sigexit", "namespace": "", "body": {"source": "{ printf '%s\\n' hook }"}}],
+                "exports": [{"name": "cfg", "value": "{{port: 3}}"}]
+            }
+        })
+        .to_string();
+        for record in [&valid, &compact_valid] {
+            let normal = run(record, "--structured-data", false);
+            assert!(normal.status.success(), "{normal:?}");
+            assert_eq!(normal.stdout, b"body\n1\nhook\n");
+            assert!(normal.stderr.is_empty(), "{normal:?}");
+            for (output, expected) in [
+                (run(record, "--structured-data", true), b"body\n1\n"),
+                (run(record, "--rc-compat", false), b"body\n0\n"),
+            ] {
+                assert!(output.status.success(), "{output:?}");
+                assert_eq!(&output.stdout, expected);
+                assert!(output.stderr.is_empty(), "{output:?}");
+            }
         }
         for record in [
             payload(2, "native", dialect, "{ true }", "{{port: 3}}"),
