@@ -22,6 +22,10 @@ const MODULES: &[(&str, &str)] = &[
         "protocol_acp.rc",
         include_str!("../../examples/ai/protocol_acp.rc"),
     ),
+    (
+        "protocol_codex.rc",
+        include_str!("../../examples/ai/protocol_codex.rc"),
+    ),
     ("ask.rc", include_str!("../../examples/ai/ask.rc")),
     (
         "producers.rc",
@@ -148,6 +152,10 @@ mod tests {
             assert!(
                 shell.functions().any(|name| name == b"ai:_acp_send_turn"),
                 "ai:_acp_send_turn missing for {dialect:?}"
+            );
+            assert!(
+                shell.functions().any(|name| name == b"ai:_codex_send_turn"),
+                "ai:_codex_send_turn missing for {dialect:?}"
             );
         }
     }

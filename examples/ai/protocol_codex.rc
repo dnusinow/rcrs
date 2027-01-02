@@ -1,0 +1,327 @@
+# Native Codex `app-server` JSON-RPC 2.0 persistent transport adapter for `namespace ai`.
+# Supports both lazy per-shell stdio coprocess (`codex app-server --stdio`) and
+# external user-managed Unix-domain socket daemons (`codex app-server --listen unix://PATH`
+# or `codex app-server daemon` socket).
+# Expects core.rc, config.rc, and transport.rc to be sourced first.
+
+namespace ai {
+    fn _codex_default_cmd {
+        _cfg=$1 _bin='' _pol='' _cmd={{}} _ea=() _a='' {
+            if (~ **{':has?' bin $_cfg} true) {
+                _bin={:get bin $_cfg}
+            } else if (~ $#RCRS_AI_CODEX_BIN 1 && ! _is_blank $RCRS_AI_CODEX_BIN) {
+                _bin=$RCRS_AI_CODEX_BIN
+            } else if (~ $#RCRS_APKG_CODEX_BIN 1 && ! _is_blank $RCRS_APKG_CODEX_BIN) {
+                _bin=$RCRS_APKG_CODEX_BIN
+            } else {
+                _bin='codex'
+            }
+            _cmd={{$_bin, 'app-server', '--stdio'}}
+            _pol={:get policy 'read-only' $_cfg}
+            if (~ $_pol 'read-only') {
+                for (_a in '--disable' 'apps' '--disable' 'plugins' '--disable' 'hooks' '--disable' 'multi_agent_v2' '-c' 'approval_policy="never"' '-c' 'mcp_servers={}') {
+                    _cmd={:conj $_a $_cmd}
+                }
+            }
+            _ea={:get extra_args {{}} $_cfg}
+            for (_a in *{$_ea}) {
+                _cmd={:conj $_a $_cmd}
+            }
+            yield $_cmd
+        }
+    }
+
+    fn _codex_check_rpc_error {
+        _resp=$1 _ctx=$2 _err=() _msg='' {
+            if (~ **{':dict?' $_resp} true && ~ **{':has?' error $_resp} true) {
+                _err={:get error $_resp}
+                if (! ~ **{':null?' $_err} true) {
+                    if (~ **{':dict?' $_err} true) {
+                        _msg={:to-string **{:get message 'codex app-server error' $_err}}
+                    } else {
+                        _msg={:to-string $_err}
+                    }
+                    echo 'ai: codex-app-server '^$_ctx^': '^$_msg >[1=2]
+                    return 1
+                }
+            }
+            return 0
+        }
+    }
+
+    fn _codex_auto_reply_rules {
+        _bfalse=() _btrue=() _notify_perm=() _rules=() {
+            _bfalse={:to-boolean false}
+            _btrue={:to-boolean true}
+            _notify_perm=$_bfalse
+            if (~ $#RCRS_AI_CODEX_INBOX_APPROVALS 1 && ! ~ $RCRS_AI_CODEX_INBOX_APPROVALS '' '0' 'false' 'no') {
+                _notify_perm=$_btrue
+            }
+            _rules={{
+                {{method: 'item/commandExecution/requestApproval', result: {{decision: 'decline'}}, notify: $_notify_perm}},
+                {{method: 'item/fileChange/requestApproval', result: {{decision: 'decline'}}, notify: $_notify_perm}},
+                {{method: 'item/permissions/requestApproval', result: {{permissions: {{:}}}}, notify: $_notify_perm}},
+                {{method: 'execCommandApproval', result: {{decision: 'denied'}}, notify: $_notify_perm}},
+                {{method: 'applyPatchApproval', result: {{decision: 'denied'}}, notify: $_notify_perm}},
+            }}
+            yield $_rules
+        }
+    }
+
+    fn _codex_connect {
+        _conn=$1 _key='' _bfalse=() _params=() _resp=() _meta=() _upd=() {
+            _key={:get key '' $_conn}
+            _bfalse={:to-boolean false}
+            _params={{
+                clientInfo: {{
+                    name: 'rcrs',
+                    title: 'rcrs shell',
+                    version: '0.3.0',
+                }},
+                capabilities: {{
+                    experimentalApi: $_bfalse,
+                }},
+            }}
+            _resp={transport-rpc --key $_key --timeout 30 'initialize' $_params} || return 1
+            _codex_check_rpc_error $_resp 'initialize' || return 1
+            transport-notify --key $_key 'initialized' || return 1
+            _meta={{
+                live_threads: {{:}},
+            }}
+            _upd={:assoc meta $_meta $_conn}
+            yield $_upd
+        }
+    }
+
+    fn _codex_ensure_session {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _meta=() _live=() _cwd='' _want_tid='' _new_s='no' _eph='no' _model='' _pol='' _beph=() _params=() _resp=() _tid='' _upd=() {
+            _key={:get key '' $_conn}
+            _meta={:get meta {{:}} $_conn}
+            _live={:get live_threads {{:}} $_meta}
+            _cwd={:get cwd $PWD $_req}
+            _want_tid={:get resume_session_id '' $_req}
+            _new_s={:get new_session 'no' $_req}
+            _eph={:get ephemeral 'no' $_req}
+            _model={:get model '' $_req}
+            _pol={:get policy 'read-only' $_req}
+
+            # 1. Reuse already-live thread on this warm connection (zero extra RPC).
+            if (~ $_new_s 'no' && ~ $_eph 'no' && ! ~ $_want_tid '' && ~ **{':has?' $_want_tid $_live} true) {
+                yield {{conn: $_conn, session_id: $_want_tid}}
+            }
+
+            # 2. Resume an existing thread ID via `thread/resume`.
+            if (~ $_new_s 'no' && ~ $_eph 'no' && ! ~ $_want_tid '') {
+                _params={{
+                    threadId: $_want_tid,
+                    cwd: $_cwd,
+                    sandbox: 'read-only',
+                }}
+                if (~ $_pol 'read-only') {
+                    _params={:assoc approvalPolicy 'never' $_params}
+                }
+                if (! ~ $_model '') {
+                    _params={:assoc model $_model $_params}
+                }
+                _resp={transport-rpc --key $_key --timeout 30 'thread/resume' $_params} || return 1
+                _codex_check_rpc_error $_resp 'thread/resume' || return 1
+                _tid={:get {{result, thread, id}} '' $_resp}
+                if (~ $_tid '') {
+                    _tid=$_want_tid
+                }
+                _live={:assoc $_tid 'yes' $_live}
+                _meta={:assoc live_threads $_live $_meta}
+                _upd={:assoc meta $_meta $_conn}
+                yield {{conn: $_upd, session_id: $_tid}}
+            }
+
+            # 3. Start a fresh thread via `thread/start`.
+            if (~ $_eph 'yes') {
+                _beph={:to-boolean true}
+            } else {
+                _beph={:to-boolean false}
+            }
+            _params={{
+                cwd: $_cwd,
+                sandbox: 'read-only',
+                ephemeral: $_beph,
+            }}
+            if (~ $_pol 'read-only') {
+                _params={:assoc approvalPolicy 'never' $_params}
+            }
+            if (! ~ $_model '') {
+                _params={:assoc model $_model $_params}
+            }
+            _resp={transport-rpc --key $_key --timeout 30 'thread/start' $_params} || return 1
+            _codex_check_rpc_error $_resp 'thread/start' || return 1
+            _tid={:get {{result, thread, id}} '' $_resp}
+            if (~ $_tid '') {
+                echo 'ai: codex-app-server thread/start response missing thread.id' >[1=2]
+                return 1
+            }
+            _live={:assoc $_tid 'yes' $_live}
+            _meta={:assoc live_threads $_live $_meta}
+            _upd={:assoc meta $_meta $_conn}
+            yield {{conn: $_upd, session_id: $_tid}}
+        }
+    }
+
+    fn _codex_extract_agent_text {
+        _stop_ev=$1 _events=$2 _items=() _it=() _completed_text='' _delta_text='' _ev=() _m='' _ev_it=() {
+            # 1. Prefer final agentMessage item inside `turn/completed` payload if present.
+            if (~ **{':dict?' $_stop_ev} true) {
+                _items={:get {{params, turn, items}} {{}} $_stop_ev}
+                if (~ **{':vector?' $_items} true) {
+                    for (_it in *{$_items}) {
+                        if (~ **{':dict?' $_it} true && ~ **{:get type '' $_it} 'agentMessage') {
+                            _completed_text={:get text '' $_it}
+                        }
+                    }
+                }
+            }
+            if (! ~ $_completed_text '') {
+                yield $_completed_text
+            }
+
+            # 2. Otherwise inspect streamed `item/completed` and `item/agentMessage/delta` events.
+            for (_ev in *{$_events}) {
+                if (! ~ **{':dict?' $_ev} true) {
+                    continue
+                }
+                _m={:get method '' $_ev}
+                if (~ $_m 'item/completed') {
+                    _ev_it={:get {{params, item}} {{:}} $_ev}
+                    if (~ **{':dict?' $_ev_it} true && ~ **{:get type '' $_ev_it} 'agentMessage') {
+                        _completed_text={:get text '' $_ev_it}
+                    }
+                } else if (~ $_m 'item/agentMessage/delta') {
+                    _delta_text=$_delta_text^**{:get {{params, delta}} '' $_ev}
+                }
+            }
+            if (! ~ $_completed_text '') {
+                yield $_completed_text
+            }
+            yield $_delta_text
+        }
+    }
+
+    fn _codex_send_turn {
+        _conn=$1 _cfg=$2 _req=$3 _key='' _tid='' _cwd='' _prompt='' _pol='' _model='' _schema_path='' _s_path='' _schema_doc=() _bfalse=() _btrue=() _rec_auto=() _rules=() _params=() _rid=() _msg=() _spec=() _res=() _resp=() _stop_ev=() _tstatus='' _terr='' _events=() _text='' _doc=() {
+            _key={:get key '' $_conn}
+            _tid={:get resume_session_id '' $_req}
+            if (~ $_tid '') {
+                echo 'ai: codex-app-server send_turn missing thread_id' >[1=2]
+                return 1
+            }
+            _cwd={:get cwd $PWD $_req}
+            _prompt={:get prompt '' $_req}
+            _pol={:get policy 'read-only' $_req}
+            _model={:get model '' $_req}
+            _schema_path={:get schema_path '' $_req}
+            _bfalse={:to-boolean false}
+            _btrue={:to-boolean true}
+
+            _params={{
+                threadId: $_tid,
+                cwd: $_cwd,
+                input: {{
+                    {{type: 'text', text: $_prompt}},
+                }},
+                sandboxPolicy: {{
+                    type: 'readOnly',
+                    networkAccess: $_bfalse,
+                }},
+            }}
+            if (~ $_pol 'read-only') {
+                _params={:assoc approvalPolicy 'never' $_params}
+            }
+            if (! ~ $_model '') {
+                _params={:assoc model $_model $_params}
+            }
+            if (! ~ $_schema_path '') {
+                _s_path={_safe_path $_schema_path}
+                if (test -f $_s_path) {
+                    if (_schema_doc={:read json $_s_path}) {
+                        _params={:assoc outputSchema $_schema_doc $_params}
+                    }
+                }
+            }
+
+            _rules={_codex_auto_reply_rules}
+            _rec_auto=$_bfalse
+            if (~ $#RCRS_AI_CODEX_INBOX_APPROVALS 1 && ! ~ $RCRS_AI_CODEX_INBOX_APPROVALS '' '0' 'false' 'no') {
+                _rec_auto=$_btrue
+            }
+            _transport_req_id=`{expr $_transport_req_id + 1}
+            _rid={:to-integer $_transport_req_id}
+            _msg={{
+                jsonrpc: '2.0',
+                id: $_rid,
+                method: 'turn/start',
+                params: $_params,
+            }}
+            _spec={{
+                message: $_msg,
+                expect_id: $_rid,
+                stop_on_id_response: $_bfalse,
+                stop_methods: {{'turn/completed'}},
+                notify_methods: {{'inbox/count', 'session/request_permission'}},
+                auto_reply: $_rules,
+                record_auto_replied: $_rec_auto,
+            }}
+
+            _res={transport-stream --key $_key $_spec} || return 1
+            _resp={:get response {{:}} $_res}
+            _codex_check_rpc_error $_resp 'turn/start' || return 1
+
+            _stop_ev={:get stop_event {{:}} $_res}
+            _tstatus={:get {{params, turn, status}} '' $_stop_ev}
+            if (~ $_tstatus 'failed' 'interrupted') {
+                _terr={:get {{params, turn, error, message}} '' $_stop_ev}
+                if (! ~ $_terr '') {
+                    echo 'ai: codex-app-server turn '^$_tstatus^': '^$_terr >[1=2]
+                } else {
+                    echo 'ai: codex-app-server turn '^$_tstatus >[1=2]
+                }
+                return 1
+            }
+
+            _events={:get events {{}} $_res}
+            _text={_codex_extract_agent_text $_stop_ev $_events}
+            if (~ $_text '') {
+                echo 'ai: codex-app-server turn completed with empty assistant message' >[1=2]
+                return 1
+            }
+            if (! _doc={:parse json $_text >[2]/dev/null}) {
+                if (whatis 'ai:_acp_parse_json_text' >/dev/null >[2]/dev/null) {
+                    _doc={_acp_parse_json_text $_text} || return 1
+                } else {
+                    echo 'ai: codex-app-server returned non-JSON assistant message' >[1=2]
+                    return 1
+                }
+            }
+            yield {{
+                payload: $_doc,
+                session_id: $_tid,
+                conn: $_conn,
+            }}
+        }
+    }
+
+    # Register native `codex-app-server` wire protocol adapter on load.
+    if (whatis 'ai:register-protocol' >/dev/null >[2]/dev/null) {
+        _cdx_dc=() _cdx_cn=() _cdx_es=() _cdx_st=() {
+            _cdx_dc={:ref _codex_default_cmd}
+            _cdx_cn={:ref _codex_connect}
+            _cdx_es={:ref _codex_ensure_session}
+            _cdx_st={:ref _codex_send_turn}
+            register-protocol 'codex-app-server' {{
+                default_cmd: $_cdx_dc,
+                connect: $_cdx_cn,
+                ensure_session: $_cdx_es,
+                send_turn: $_cdx_st,
+                supports_no_tools: 'no',
+            }}
+        }
+    }
+}

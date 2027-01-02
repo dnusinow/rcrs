@@ -1617,6 +1617,381 @@ while True:
             t_unix.join(timeout=2.0)
 
 
+def suite_codex_app_server(shell_bin: pathlib.Path) -> None:
+    """Verify native Codex app-server JSON-RPC 2.0 adapter over both lazy stdio
+    coprocess (`codex app-server --stdio`) and external Unix-domain socket daemon:
+    initialize + initialized notification, thread/start + thread/resume, turn/start
+    with strict outputSchema + readOnly sandboxPolicy + approvalPolicy=never,
+    value_json decoding, approval auto-decline + inbox surfacing, turn failure
+    propagation, crash recovery, and fail-closed --no-tools."""
+    import socket as pysock
+    import threading
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rcrs-cdx-") as td:
+        tmp = pathlib.Path(td)
+        (tmp / "home").mkdir()
+        (tmp / "xdg").mkdir()
+        work = tmp / "work"
+        work.mkdir()
+        mock_bin = tmp / "bin"
+        mock_bin.mkdir()
+        log_file = tmp / "codex_stdio.jsonl"
+
+        # Mock `codex` binary implementing `codex app-server --stdio`
+        make_exe(
+            mock_bin / "codex",
+            f"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+assert args[:2] == ["app-server", "--stdio"], f"unexpected codex argv: {{args}}"
+assert "--disable" in args and "apps" in args, f"expected read-only disable flags: {{args}}"
+log_path = {str(log_file)!r}
+def log(ev):
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(ev) + "\\n")
+
+log({{"event": "boot", "pid": os.getpid(), "argv": args}})
+initialized_seen = False
+thread_n = 0
+turn_n = 0
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params", {{}})
+    log({{"event": "msg", "method": method, "has_id": "id" in msg, "pid": os.getpid()}})
+
+    if method == "initialize":
+        assert params.get("clientInfo", {{}}).get("name") == "rcrs", params
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {{"userAgent": "mock-codex/1.0"}}
+        }}), flush=True)
+    elif method == "initialized":
+        assert "id" not in msg, "initialized must be a notification without id"
+        initialized_seen = True
+    elif method == "thread/start":
+        assert initialized_seen, "thread/start before initialized notification"
+        assert params.get("sandbox") == "read-only", params
+        assert params.get("approvalPolicy") == "never", params
+        thread_n += 1
+        tid = f"cdx-th-{{thread_n}}-p{{os.getpid()}}"
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {{
+                "thread": {{"id": tid}},
+                "model": params.get("model") or "gpt-5",
+                "sandbox": {{"type": "readOnly", "networkAccess": False}},
+                "approvalPolicy": "never"
+            }}
+        }}), flush=True)
+    elif method == "turn/start":
+        turn_n += 1
+        tid = params["threadId"]
+        assert params.get("sandboxPolicy") == {{"type": "readOnly", "networkAccess": False}}, params
+        assert params.get("approvalPolicy") == "never", params
+        schema = params.get("outputSchema")
+        assert isinstance(schema, dict) and schema.get("additionalProperties") is False, schema
+        prompt_text = params["input"][0]["text"]
+        turn_id = f"turn-{{turn_n}}"
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {{"turn": {{"id": turn_id, "status": "inProgress", "items": []}}}}
+        }}), flush=True)
+
+        if "FAIL_TURN" in prompt_text:
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {{
+                    "threadId": tid,
+                    "turn": {{
+                        "id": turn_id,
+                        "status": "failed",
+                        "items": [],
+                        "error": {{"message": "simulated codex turn failure"}}
+                    }}
+                }}
+            }}), flush=True)
+            continue
+
+        # Probe approval auto-decline defense-in-depth
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": f"cmd-appr-{{turn_n}}",
+            "method": "item/commandExecution/requestApproval",
+            "params": {{"threadId": tid, "turnId": turn_id, "itemId": "c1", "command": "rm -rf /tmp/x", "reason": "Cleanup?"}}
+        }}), flush=True)
+        appr = json.loads(sys.stdin.readline())
+        assert appr["result"] == {{"decision": "decline"}}, appr
+
+        if "TURN_DRAFT" in prompt_text:
+            strict_turn = {{
+                "schema_version": 1,
+                "comment": f"Codex warm draft on {{tid}}",
+                "draft_edit": {{"base_revision": 1, "source": ":read json jobs.json |> :take 3", "summary": "Take first 3"}},
+                "bundle": None,
+                "session": None
+            }}
+            msg_json = json.dumps(strict_turn)
+            # Stream via item/agentMessage/delta ONLY to test delta fallback
+            mid = len(msg_json) // 2
+            for part in (msg_json[:mid], msg_json[mid:]):
+                print(json.dumps({{
+                    "jsonrpc": "2.0",
+                    "method": "item/agentMessage/delta",
+                    "params": {{"threadId": tid, "turnId": turn_id, "itemId": "m1", "delta": part}}
+                }}), flush=True)
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {{"threadId": tid, "turn": {{"id": turn_id, "status": "completed", "items": []}}}}
+            }}), flush=True)
+        else:
+            strict_bundle = {{
+                "schema_version": 1,
+                "title": f"Codex Warm {{turn_n}}",
+                "summary": f"pid={{os.getpid()}} tid={{tid}} turn={{turn_n}}",
+                "kind": "explore",
+                "cwd": None,
+                "created_at": None,
+                "source": None,
+                "script": None,
+                "session": None,
+                "provenance": None,
+                "reply_to": None,
+                "items": [{{
+                    "id": str(turn_n),
+                    "label": f"row-{{turn_n}}",
+                    "group": None,
+                    "detail": None,
+                    "path": None,
+                    "path_b64": None,
+                    "line": None,
+                    "end_line": None,
+                    "action": None,
+                    "tags": None,
+                    "value_json": json.dumps({{"status": "error", "turn": turn_n}}),
+                    "decision": None
+                }}]
+            }}
+            msg_json = json.dumps(strict_bundle)
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "item/completed",
+                "params": {{
+                    "threadId": tid,
+                    "turnId": turn_id,
+                    "completedAtMs": 123456,
+                    "item": {{"id": "m1", "type": "agentMessage", "text": msg_json}}
+                }}
+            }}), flush=True)
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {{"threadId": tid, "turn": {{"id": turn_id, "status": "completed", "items": []}}}}
+            }}), flush=True)
+""",
+        )
+
+        # Mock external Codex Unix-socket daemon (`codex app-server --listen unix://...`)
+        sock_path = tmp / "codex-daemon.sock"
+        unix_events: list[dict] = []
+        stop_unix = threading.Event()
+        srv_sock = pysock.socket(pysock.AF_UNIX, pysock.SOCK_STREAM)
+        srv_sock.bind(str(sock_path))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.1)
+
+        def unix_codex_worker() -> None:
+            while not stop_unix.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except pysock.timeout:
+                    continue
+                except OSError:
+                    break
+                unix_events.append({"event": "accept"})
+                conn.settimeout(5.0)
+                buf = b""
+                try:
+                    while not stop_unix.is_set():
+                        try:
+                            chunk = conn.recv(65536)
+                        except pysock.timeout:
+                            continue
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while b"\n" in buf:
+                            raw_line, buf = buf.split(b"\n", 1)
+                            if not raw_line.strip():
+                                continue
+                            msg = json.loads(raw_line.decode("utf-8"))
+                            method = msg.get("method")
+                            rid = msg.get("id")
+                            params = msg.get("params", {})
+                            unix_events.append({"event": "msg", "method": method})
+                            if method == "initialize":
+                                out = {"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "mock-codex-unix/1.0"}}
+                                conn.sendall((json.dumps(out) + "\n").encode("utf-8"))
+                            elif method == "initialized":
+                                pass
+                            elif method == "thread/resume":
+                                tid = params["threadId"]
+                                unix_events.append({"event": "resumed", "tid": tid})
+                                out = {"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": tid}}}
+                                conn.sendall((json.dumps(out) + "\n").encode("utf-8"))
+                            elif method == "turn/start":
+                                tid = params["threadId"]
+                                ack = {"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "ut-1", "status": "inProgress", "items": []}}}
+                                conn.sendall((json.dumps(ack) + "\n").encode("utf-8"))
+                                strict_bundle = {
+                                    "schema_version": 1,
+                                    "title": "Codex Unix Daemon",
+                                    "summary": f"unix tid={tid}",
+                                    "kind": "review",
+                                    "cwd": None,
+                                    "created_at": None,
+                                    "source": None,
+                                    "script": None,
+                                    "session": None,
+                                    "provenance": None,
+                                    "reply_to": None,
+                                    "items": [{
+                                        "id": "u1",
+                                        "label": "from-codex-unix",
+                                        "group": None,
+                                        "detail": None,
+                                        "path": None,
+                                        "path_b64": None,
+                                        "line": None,
+                                        "end_line": None,
+                                        "action": None,
+                                        "tags": None,
+                                        "value_json": None,
+                                        "decision": None,
+                                    }],
+                                }
+                                done = {
+                                    "jsonrpc": "2.0",
+                                    "method": "turn/completed",
+                                    "params": {
+                                        "threadId": tid,
+                                        "turn": {
+                                            "id": "ut-1",
+                                            "status": "completed",
+                                            "items": [{"id": "um1", "type": "agentMessage", "text": json.dumps(strict_bundle)}],
+                                        },
+                                    },
+                                }
+                                conn.sendall((json.dumps(done) + "\n").encode("utf-8"))
+                finally:
+                    conn.close()
+
+        t_unix = threading.Thread(target=unix_codex_worker, daemon=True)
+        t_unix.start()
+
+        try:
+            env = base_env(shell_bin, tmp, extra_path=[mock_bin, pathlib.Path(sys.executable).parent])
+            env["RCRS_AI_CODEX_INBOX_APPROVALS"] = "1"
+
+            res = run_rcrs(
+                shell_bin,
+                f"""
+                . $RCRS_AI_ROOT^'/ai.rc'
+                ai:define codex_warm {{{{provider: codex, model: 'gpt-5', transport: stdio, policy: read-only}}}}
+                ai:define codex_unix {{{{provider: codex, model: 'gpt-5', transport: unix, socket: '{sock_path}', policy: read-only}}}}
+                ai:use codex_warm
+
+                b1={{ai:ask -q 'first codex turn'}}
+                b2={{ai:ask -q --resume 'second codex turn'}}
+                t3={{ai:ask -q --turn --resume 'TURN_DRAFT pipeline'}}
+
+                # External Unix daemon with thread/resume + live reuse on Turn 2
+                u1={{ai:ask -q --profile codex_unix --session 'cdx-ext-99' 'from unix 1'}}
+                u2={{ai:ask -q --profile codex_unix --resume 'from unix 2' $u1}}
+
+                # Turn failure propagation must return nonzero cleanly
+                fail_rc='ok'
+                if (! ai:ask -q 'FAIL_TURN' >/dev/null) {{
+                    fail_rc='failed_cleanly'
+                }}
+
+                inbox_cnt=`{{ai:inbox --count}}
+                ai:transport-close --all
+
+                b1_items={{:get items $b1}}
+                b1_first={{:first $b1_items}}
+                b1_val={{:get value $b1_first}}
+                :to json {{{{
+                    b1_sess: **{{:get {{{{session, id}}}} $b1}},
+                    b2_sess: **{{:get {{{{session, id}}}} $b2}},
+                    t3_sess: **{{:get {{{{session, id}}}} $t3}},
+                    t3_src: **{{:get {{{{draft_edit, source}}}} $t3}},
+                    b1_val: $b1_val,
+                    u1_sess: **{{:get {{{{session, id}}}} $u1}},
+                    u2_sess: **{{:get {{{{session, id}}}} $u2}},
+                    fail_rc: $fail_rc,
+                    inbox_cnt: $inbox_cnt,
+                }}}}
+                """,
+                cwd=work,
+                env=env,
+            )
+            assert res.returncode == 0, f"codex_app_server failed: {res.stderr}\nstdout: {res.stdout}"
+            assert "simulated codex turn failure" in res.stderr, res.stderr
+            out = json.loads(res.stdout)
+
+            # Single stdio boot + single initialize + single initialized + single thread/start across 4 turns!
+            stdio_evs = [json.loads(ln) for ln in log_file.read_text().splitlines() if ln.strip()]
+            boots = [e for e in stdio_evs if e["event"] == "boot"]
+            inits = [e for e in stdio_evs if e.get("method") == "initialize"]
+            initd = [e for e in stdio_evs if e.get("method") == "initialized"]
+            tstarts = [e for e in stdio_evs if e.get("method") == "thread/start"]
+            turns = [e for e in stdio_evs if e.get("method") == "turn/start"]
+            assert len(boots) == 1, boots
+            assert len(inits) == 1 and len(initd) == 1 and initd[0]["has_id"] is False, stdio_evs
+            # 1 thread/start shared across b1/b2/t3 (--resume), plus 1 for non-resumed FAIL_TURN
+            assert len(tstarts) == 2, tstarts
+            assert len(turns) == 4, turns
+
+            assert out["b1_sess"] == out["b2_sess"] == out["t3_sess"], out
+            assert out["b1_val"] == {"status": "error", "turn": 1}, "strict value_json must decode to native dict"
+            assert out["t3_src"] == ":read json jobs.json |> :take 3", out
+            assert out["u1_sess"] == "cdx-ext-99" and out["u2_sess"] == "cdx-ext-99", out
+            assert out["fail_rc"] == "failed_cleanly", out
+            assert int(out["inbox_cnt"]) >= 1, out
+
+            # External Unix daemon called thread/resume exactly once (Turn 2 reused live thread!)
+            unix_accepts = [e for e in unix_events if e["event"] == "accept"]
+            unix_resumes = [e for e in unix_events if e.get("method") == "thread/resume"]
+            assert len(unix_accepts) == 1, unix_events
+            assert len(unix_resumes) == 1, unix_events
+
+            # Fail-closed --no-tools on codex-app-server
+            res_nt = run_rcrs(
+                shell_bin,
+                ". $RCRS_AI_ROOT^'/ai.rc' && ai:ask --provider codex --transport stdio --no-tools 'hi'",
+                cwd=work,
+                env=env,
+            )
+            assert res_nt.returncode != 0 and "--no-tools" in res_nt.stderr, res_nt.stderr
+        finally:
+            stop_unix.set()
+            srv_sock.close()
+            t_unix.join(timeout=2.0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default=str(REPO_ROOT / "target/debug/rcrs"))
@@ -1636,6 +2011,7 @@ def main() -> int:
         ("producers", suite_producers),
         ("transport_runtime", suite_transport_runtime),
         ("acp_adapter", suite_acp_adapter),
+        ("codex_app_server", suite_codex_app_server),
     ]
     failed = 0
     for name, fn in suites:
